@@ -73,3 +73,7 @@ To patch another library, add its `git` repository and `tag` to `sources.json`.
 4. Compare the versions that GTK's `meson.build` requires with `loader/groups.def` and `sources.json`.
 5. Set `VERSION` to the GNOME release and our own counter, such as `50.1`.
 6. Build and run every test.
+
+## License
+
+The scripts, the loader and the tests are under the [Mozilla Public License 2.0](LICENSE), and each patch keeps the license of the library it changes.
