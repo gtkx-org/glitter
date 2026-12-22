@@ -1,13 +1,14 @@
 #!/bin/bash
-# check <package>: inside a clean distribution, install the package, start its application and inspect the process
+# check: inside a clean distribution, install the package in /package, start its application and inspect the process
 set -euo pipefail
-package=$1
 
 if command -v apt-get > /dev/null; then
+  package=$(echo /package/*.deb)
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y "$package"
-  command=$(dpkg-deb --contents "$package" | grep -o '\./usr/bin/[^ ]*' | cut -c2-)
+  command=/usr/bin/$(dpkg-deb --contents "$package" | grep -oP '\./usr/bin/\K[^ ]+')
 else
+  package=$(echo /package/*.rpm)
   dnf -y install "$package"
   command=$(rpm -qpl "$package" | grep '^/usr/bin/.')
 fi

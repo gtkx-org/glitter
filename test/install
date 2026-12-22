@@ -10,16 +10,16 @@ scripts/base-image "$@"
 mkdir -p "$folder/logs"
 
 run() {
-  local distribution=$1 packages package
+  local distribution=$1 packages
   case $distribution in
-    debian* | ubuntu*) package=deb packages="apt-get update && apt-get install -y xvfb dbus" ;;
-    alma10) package=rpm packages="dnf -y install epel-release && dnf -y install weston dbus-daemon" ;;
-    *) package=rpm packages="dnf -y install xorg-x11-server-Xvfb dbus-daemon" ;;
+    debian* | ubuntu*) packages="apt-get update && apt-get install -y xvfb dbus" ;;
+    alma10) packages="dnf -y install epel-release && dnf -y install weston dbus-daemon" ;;
+    *) packages="dnf -y install xorg-x11-server-Xvfb dbus-daemon" ;;
   esac
   printf 'FROM localhost/glitter-base-%s\nRUN %s\n' "$distribution" "$packages" |
     podman build --quiet --tag "localhost/glitter-test-$distribution" - &&
     podman run --rm --name "glitter-test-$distribution" --security-opt label=disable --volume "$PWD/test:/test:ro" \
-      --volume "$folder:/package:ro" "localhost/glitter-test-$distribution" /test/check "/package/"*."$package"
+      --volume "$folder:/package:ro" "localhost/glitter-test-$distribution" /test/check
 }
 
 declare -A runs
