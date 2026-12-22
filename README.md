@@ -28,6 +28,10 @@ The archives are written to `dist/`, each with its SHA-256 file:
 
 The build uses six jobs. Set `JOBS` to change that. The log of each component is in `build/logs/`.
 
+## Releases
+
+Every push is built and tested for x86-64 and arm64. To release, set `VERSION`, merge, and push a tag with that version: the workflow publishes the archives of both architectures and the sources as a GitHub release.
+
 ## Testing
 
 ```sh
