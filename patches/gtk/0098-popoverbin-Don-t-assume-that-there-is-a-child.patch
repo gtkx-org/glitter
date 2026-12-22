@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:59 +0100
+Subject: [PATCH] popoverbin: Don't assume that there is a child
+
+Closing the popover logged a critical after the child was removed.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2635
+Packet: gtk-popover-bin-without-child
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpopoverbin.c b/gtk/gtkpopoverbin.c
+index 57742deea7bfd84dfc0dc28c7863b88a7c11dbe0..097ebef3acb95aa2e1391b3475efa0d943075a2c 100644
+--- a/gtk/gtkpopoverbin.c
++++ b/gtk/gtkpopoverbin.c
+@@ -122,7 +122,8 @@ on_popover_map (GtkPopoverBin *self)
+ static void
+ on_popover_unmap (GtkPopoverBin *self)
+ {
+-  gtk_widget_remove_css_class (self->child, "has-open-popup");
++  if (self->child)
++    gtk_widget_remove_css_class (self->child, "has-open-popup");
+ }
+ 
+ static void

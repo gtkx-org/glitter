@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:27:52 +0100
+Subject: [PATCH] text: Disable undo and redo when there is nothing to do
+
+The actions were always enabled, so the text took their keys even with
+undo turned off. GtkTextView lets the keys through then.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2780
+Packet: gtk-text-undo-actions-enabled
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktext.c b/gtk/gtktext.c
+index 53c3f71a303ea2535c649207909aaf78c7b0e5a7..d92259241a0bcfd96001e8ad118443bd54c373c1 100644
+--- a/gtk/gtktext.c
++++ b/gtk/gtktext.c
+@@ -2065,6 +2065,8 @@ gtk_text_init (GtkText *self)
+   priv->cursor_alpha = 1.0;
+   priv->invisible_char = 0;
+   priv->history = gtk_text_history_new (&history_funcs, self);
++  gtk_widget_action_set_enabled (GTK_WIDGET (self), "text.undo", FALSE);
++  gtk_widget_action_set_enabled (GTK_WIDGET (self), "text.redo", FALSE);
+   priv->enable_undo = TRUE;
+ 
+   gtk_text_history_set_max_undo_levels (priv->history, DEFAULT_MAX_UNDO);
+@@ -7572,7 +7574,10 @@ gtk_text_history_change_state_cb (gpointer funcs_data,
+                                   gboolean can_undo,
+                                   gboolean can_redo)
+ {
+-  /* Do nothing */
++  GtkWidget *widget = funcs_data;
++
++  gtk_widget_action_set_enabled (widget, "text.undo", can_undo);
++  gtk_widget_action_set_enabled (widget, "text.redo", can_redo);
+ }
+ 
+ static void

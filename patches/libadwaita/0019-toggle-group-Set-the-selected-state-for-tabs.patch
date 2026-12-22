@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:56:51 +0100
+Subject: [PATCH] toggle-group: Set the selected state for tabs
+
+The buttons of an inline view switcher are tabs, but the open one set
+the checked state, which belongs to radio buttons.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2667
+Packet: adw-inline-view-switcher-selected-state
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-toggle-group.c b/src/adw-toggle-group.c
+index 99c9da0218318b9d6a0487ed927ededc4f5a8151..f2c8728384743a7b75048de34faa802cc979c8db 100644
+--- a/src/adw-toggle-group.c
++++ b/src/adw-toggle-group.c
+@@ -710,6 +710,22 @@ adw_toggle_group_toggles_new (AdwToggleGroup *group)
+   return GTK_SELECTION_MODEL (toggles);
+ }
+ 
++static void
++update_accessible_state (AdwToggle *toggle,
++                         gboolean   active)
++{
++  GtkAccessible *button = GTK_ACCESSIBLE (toggle->button);
++
++  /* Special case for AdwInlineViewSwitcher */
++  if (gtk_accessible_get_accessible_role (button) == GTK_ACCESSIBLE_ROLE_TAB)
++    gtk_accessible_update_state (button, GTK_ACCESSIBLE_STATE_SELECTED, active, -1);
++  else
++    gtk_accessible_update_state (button,
++                                 GTK_ACCESSIBLE_STATE_CHECKED,
++                                 active ? GTK_ACCESSIBLE_TRISTATE_TRUE : GTK_ACCESSIBLE_TRISTATE_FALSE,
++                                 -1);
++}
++
+ static void
+ set_active_toggle (AdwToggleGroup *self,
+                    AdwToggle      *toggle)
+@@ -735,16 +751,12 @@ set_active_toggle (AdwToggleGroup *self,
+    * function twice, see toggle_active_cb () */
+   if (toggle && toggle->button) {
+     gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (toggle->button), TRUE);
+-    gtk_accessible_update_state (GTK_ACCESSIBLE (toggle->button),
+-                                 GTK_ACCESSIBLE_STATE_CHECKED, GTK_ACCESSIBLE_TRISTATE_TRUE,
+-                                 -1);
++    update_accessible_state (toggle, TRUE);
+   }
+ 
+   if (prev_toggle && prev_toggle->button) {
+     gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (prev_toggle->button), FALSE);
+-    gtk_accessible_update_state (GTK_ACCESSIBLE (prev_toggle->button),
+-                                 GTK_ACCESSIBLE_STATE_CHECKED, GTK_ACCESSIBLE_TRISTATE_FALSE,
+-                                 -1);
++    update_accessible_state (prev_toggle, FALSE);
+   }
+ 
+   if (self->toggles_model) {

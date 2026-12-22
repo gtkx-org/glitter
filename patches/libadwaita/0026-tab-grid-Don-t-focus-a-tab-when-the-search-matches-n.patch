@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:57:06 +0100
+Subject: [PATCH] tab-grid: Don't focus a tab when the search matches none
+
+The first visible tab was used without checking that there is one, so
+pressing Enter or Down crashed when the search matched no tab.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2821
+Packet: adw-tab-overview-search-without-match
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab-grid.c b/src/adw-tab-grid.c
+index ff677eea87c25d433ce672e0dcebabd53584d3da..8eb30150b5af49b185d8cd10d151be0c37b30950 100644
+--- a/src/adw-tab-grid.c
++++ b/src/adw-tab-grid.c
+@@ -3829,13 +3829,14 @@ adw_tab_grid_focus_first_row (AdwTabGrid *self,
+   TabInfo *info;
+   int n_tabs;
+ 
+-  if (!self->tabs)
++  n_tabs = get_n_visible_tabs (self);
++
++  if (!n_tabs)
+     return FALSE;
+ 
+   if (column < 0)
+     column = MIN (self->n_tabs, self->n_columns) - 1;
+ 
+-  n_tabs = get_n_visible_tabs (self);
+   column = CLAMP (column, 0, MIN (n_tabs, self->n_columns) - 1);
+ 
+   info = find_nth_visible_tab (self, column)->data;
+@@ -3852,13 +3853,14 @@ adw_tab_grid_focus_last_row (AdwTabGrid *self,
+   TabInfo *info;
+   int last_col, n_tabs;
+ 
+-  if (!self->tabs)
+-      return FALSE;
++  n_tabs = get_n_visible_tabs (self);
++
++  if (!n_tabs)
++    return FALSE;
+ 
+   info = g_list_last (self->tabs)->data;
+ 
+   last_col = (int) round (fmod (info->final_index, self->n_columns));
+-  n_tabs = get_n_visible_tabs (self);
+ 
+   if (column < 0)
+     column = (int) round (last_col);

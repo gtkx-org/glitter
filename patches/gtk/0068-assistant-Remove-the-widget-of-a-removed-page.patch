@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:31 +0100
+Subject: [PATCH] assistant: Remove the widget of a removed page
+
+It stayed in the stack of the assistant, so it could not be added again.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2045
+Packet: gtk-assistant-removed-page-parent
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkassistant.c b/gtk/deprecated/gtkassistant.c
+index 3381f79dda5470265a2ddf8c18dd38698d984300..4a1c3b7655305029e81506e5411d8c2275f703ab 100644
+--- a/gtk/deprecated/gtkassistant.c
++++ b/gtk/deprecated/gtkassistant.c
+@@ -1169,6 +1169,8 @@ assistant_remove_page (GtkAssistant *assistant,
+   gtk_size_group_remove_widget (assistant->title_size_group, page_info->regular_title);
+   gtk_size_group_remove_widget (assistant->title_size_group, page_info->current_title);
+ 
++  gtk_stack_remove (GTK_STACK (assistant->content), page_info->page);
++
+   gtk_box_remove (GTK_BOX (assistant->sidebar), page_info->regular_title);
+   gtk_box_remove (GTK_BOX (assistant->sidebar), page_info->current_title);
+ 

@@ -13,6 +13,7 @@ Only check for NULL. The loop handles an empty array.
 Test included.
 
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1844
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1847
 Packet: gtk-recent-manager-groups-first-byte
 Forwarded: no
 Applied-Upstream: no

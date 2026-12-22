@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:55:29 +0100
+Subject: [PATCH] Remove nullable from getters that never return NULL
+
+These properties start as an empty string, and their setters store NULL
+as an empty string or refuse it.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1988
+Packet: adw-getters-never-null
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-action-row.c b/src/adw-action-row.c
+index 83dccbdb02de4d99278e471c43bce4fa917866b6..7af3f6706cb2b174ab3a1e825c4c1e2370fb331b 100644
+--- a/src/adw-action-row.c
++++ b/src/adw-action-row.c
+@@ -553,7 +553,7 @@ adw_action_row_remove (AdwActionRow *self,
+  *
+  * Gets the subtitle for @self.
+  *
+- * Returns: (nullable): the subtitle for @self
++ * Returns: the subtitle for @self
+  */
+ const char *
+ adw_action_row_get_subtitle (AdwActionRow *self)
+diff --git a/src/adw-alert-dialog.c b/src/adw-alert-dialog.c
+index e4d99a74b2d0de6e4f1060b6fa27e18654d34dbd..28e5646795bf01f1288c38e4d590c964465d521f 100644
+--- a/src/adw-alert-dialog.c
++++ b/src/adw-alert-dialog.c
+@@ -1437,7 +1437,7 @@ adw_alert_dialog_new (const char *heading,
+  *
+  * Gets the heading of @self.
+  *
+- * Returns: (nullable): the heading of @self.
++ * Returns: the heading of @self.
+  *
+  * Since: 1.5
+  */
+diff --git a/src/adw-avatar.c b/src/adw-avatar.c
+index f1cf841b516b8ad80b6755634611fb080c530a19..abf2beb92771044b6c5cc1f66c5d40be348df14b 100644
+--- a/src/adw-avatar.c
++++ b/src/adw-avatar.c
+@@ -567,7 +567,7 @@ adw_avatar_set_icon_name (AdwAvatar  *self,
+  *
+  * Gets the text used to generate the fallback initials and color.
+  *
+- * Returns: (nullable): the text used to generate the fallback initials and
++ * Returns: the text used to generate the fallback initials and
+  *   color
+  */
+ const char *
+diff --git a/src/adw-message-dialog.c b/src/adw-message-dialog.c
+index c584d740d874275669e7f79d2278327c02298443..d89c7361192bb62ba38102013887a038a7e81f1b 100644
+--- a/src/adw-message-dialog.c
++++ b/src/adw-message-dialog.c
+@@ -1501,7 +1501,7 @@ adw_message_dialog_new (GtkWindow  *parent,
+  *
+  * Gets the heading of @self.
+  *
+- * Returns: (nullable): the heading of @self.
++ * Returns: the heading of @self.
+  *
+  * Since: 1.2
+  * Deprecated: 1.6: Use [class@AlertDialog].
+diff --git a/src/adw-preferences-group.c b/src/adw-preferences-group.c
+index 62e7577db9866cec0fe6dd0a0587536565d13ae2..a55a2978fa41e055af1626cacc46f86481fb3107 100644
+--- a/src/adw-preferences-group.c
++++ b/src/adw-preferences-group.c
+@@ -509,7 +509,7 @@ adw_preferences_group_set_title (AdwPreferencesGroup *self,
+  *
+  * Gets the description of @self.
+  *
+- * Returns: (nullable): the description of @self
++ * Returns: the description of @self
+  */
+ const char *
+ adw_preferences_group_get_description (AdwPreferencesGroup *self)
+diff --git a/src/adw-status-page.c b/src/adw-status-page.c
+index 6be354e3600532e9327d833616529c82a3210244..5317efbcdcd7d65b9b4b4746dcfcdc60c5061cc5 100644
+--- a/src/adw-status-page.c
++++ b/src/adw-status-page.c
+@@ -479,7 +479,7 @@ adw_status_page_set_title (AdwStatusPage *self,
+  *
+  * Gets the description markup for @self.
+  *
+- * Returns: (nullable): the description
++ * Returns: the description
+  */
+ const char *
+ adw_status_page_get_description (AdwStatusPage *self)
+diff --git a/src/adw-tab-view.c b/src/adw-tab-view.c
+index 0b0ab721eb0d91f5391e36646e53829826ed0627..44076aa32f4a5413ab080395cc35b1b88435ea01 100644
+--- a/src/adw-tab-view.c
++++ b/src/adw-tab-view.c
+@@ -3035,7 +3035,7 @@ adw_tab_page_set_title (AdwTabPage *self,
+  *
+  * Gets the tooltip of @self.
+  *
+- * Returns: (nullable): the tooltip of @self
++ * Returns: the tooltip of @self
+  */
+ const char *
+ adw_tab_page_get_tooltip (AdwTabPage *self)

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:33 +0100
+Subject: [PATCH] widget: Allocate the parent when the alignment changes
+
+GtkOverlay places its children by their alignment. Only the child was
+allocated again, and stayed where it was.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2576
+Packet: gtk-overlay-child-alignment-change
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index 7d0dfe87b1166b20f2dd98bfb635c2e3513955bf..f679c48fc4f085a32ed6d9c308fdf3012bd08a3b 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -9729,6 +9729,9 @@ gtk_widget_set_halign (GtkWidget *widget,
+ 
+   priv->halign = align;
+   gtk_widget_queue_allocate (widget);
++  /* The parent may place the widget by its alignment, as an overlay does */
++  if (priv->parent)
++    gtk_widget_queue_allocate (priv->parent);
+   g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_HALIGN]);
+ }
+ 
+@@ -9770,6 +9773,9 @@ gtk_widget_set_valign (GtkWidget *widget,
+ 
+   priv->valign = align;
+   gtk_widget_queue_allocate (widget);
++  /* The parent may place the widget by its alignment, as an overlay does */
++  if (priv->parent)
++    gtk_widget_queue_allocate (priv->parent);
+   g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_VALIGN]);
+ }
+ 

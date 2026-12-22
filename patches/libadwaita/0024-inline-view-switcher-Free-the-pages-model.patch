@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:56:51 +0100
+Subject: [PATCH] inline-view-switcher: Free the pages model
+
+adw_view_stack_get_pages() returns a full reference, so taking a second
+one leaked the model.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2772
+Packet: adw-inline-view-switcher-pages-leak
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-inline-view-switcher.c b/src/adw-inline-view-switcher.c
+index de093a31033c8cd04704f002fab79c7b099d4ebd..71a09ffab818c38a725b565cc490e1b9da070614 100644
+--- a/src/adw-inline-view-switcher.c
++++ b/src/adw-inline-view-switcher.c
+@@ -462,7 +462,7 @@ set_stack (AdwInlineViewSwitcher *self,
+     return;
+ 
+   self->stack = g_object_ref (stack);
+-  self->pages = g_object_ref (G_LIST_MODEL (adw_view_stack_get_pages (stack)));
++  self->pages = G_LIST_MODEL (adw_view_stack_get_pages (stack));
+ 
+   populate_group (self);
+ 

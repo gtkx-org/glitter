@@ -13,6 +13,7 @@ Focus the item that took its place.
 Test included.
 
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1839
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1845
 Packet: gtk-listview-focused-item-replaced
 Forwarded: no
 Applied-Upstream: no

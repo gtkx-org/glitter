@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:27:53 +0100
+Subject: [PATCH] textiter: Stay in the line when setting the visible index
+
+An index past the visible text went on to count in the next line, and
+then set an index that is off the end of that line, which aborts. Move to
+the start of the next line, as gtk_text_iter_set_visible_line_offset() does.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2796
+Packet: gtk-text-iter-visible-index-past-line
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8346
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10228
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextiter.c b/gtk/gtktextiter.c
+index 985c1441bc847ea30d46e87b5aaf0f3ebc89da7f..da8f3a249b3691696717e07d3d485af903f4570f 100644
+--- a/gtk/gtktextiter.c
++++ b/gtk/gtktextiter.c
+@@ -4010,7 +4010,8 @@ gtk_text_iter_set_visible_line_index (GtkTextIter *iter,
+ 
+   seg = _gtk_text_iter_get_indexable_segment (&pos);
+ 
+-  while (seg != NULL && byte_on_line > 0)
++  while (seg != NULL && byte_on_line > 0 &&
++         _gtk_text_iter_get_text_line (&pos) == _gtk_text_iter_get_text_line (iter))
+     {
+       if (!_gtk_text_btree_char_is_invisible (&pos))
+         {

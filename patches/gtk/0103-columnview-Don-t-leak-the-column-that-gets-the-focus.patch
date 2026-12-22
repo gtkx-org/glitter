@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:27:52 +0100
+Subject: [PATCH] columnview: Don't leak the column that gets the focus
+
+When the focused column was removed, the reference to its neighbor was
+never released.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2750
+Packet: gtk-column-view-focus-column-leak
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnview.c b/gtk/gtkcolumnview.c
+index c3ab5f666c9041bc0d395aabff3ea8f7b823b4d7..f921d91da99d61df2b7f6e82bc195605b2b04176 100644
+--- a/gtk/gtkcolumnview.c
++++ b/gtk/gtkcolumnview.c
+@@ -1747,6 +1747,7 @@ gtk_column_view_remove_column (GtkColumnView       *self,
+         item = NULL;
+ 
+       gtk_column_view_set_focus_column (self, item, TRUE);
++      g_clear_object (&item);
+     }
+ }
+ 

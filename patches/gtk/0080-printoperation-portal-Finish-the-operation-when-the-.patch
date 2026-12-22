@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:18:59 +0100
+Subject: [PATCH] printoperation-portal: Finish the operation when the portal
+ fails
+
+An asynchronous operation did not emit done when the PreparePrint call
+failed or when there is no printer to write the file, so the application
+waited forever.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2399
+Packet: gtk-print-portal-failure
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/print/gtkprintoperation-portal.c b/gtk/print/gtkprintoperation-portal.c
+index 099eaf055a9e73c2e4907ae1138e8fa8f87097d2..c88a8e1953d3868be621334a6a151e9416e73f3c 100644
+--- a/gtk/print/gtkprintoperation-portal.c
++++ b/gtk/print/gtkprintoperation-portal.c
+@@ -497,6 +497,9 @@ prepare_print_response (GDBusConnection *connection,
+         {
+           portal->do_print = FALSE;
+           portal->result = GTK_PRINT_OPERATION_RESULT_ERROR;
++
++          if (portal->print_cb)
++            portal->print_cb (portal->op, portal->parent, portal->do_print, portal->result);
+         }
+     }
+   else
+@@ -534,6 +537,12 @@ prepare_print_called (GObject      *source,
+         portal->op->priv->error = g_error_copy (error);
+       g_error_free (error);
+ 
++      portal->do_print = FALSE;
++      portal->result = GTK_PRINT_OPERATION_RESULT_ERROR;
++
++      if (portal->print_cb)
++        portal->print_cb (portal->op, portal->parent, portal->do_print, portal->result);
++
+       if (portal->loop)
+         g_main_loop_quit (portal->loop);
+ 

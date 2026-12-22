@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:11:36 +0100
+Subject: [PATCH] contentserializer: Use the serializers of parent types
+
+Serializers were matched by the exact type of the value. A GValue that
+holds a texture or a file with the type of the instance, such as
+GdkMemoryTexture or GLocalFile, offered no mime types, so other apps
+could not read it from the clipboard or from a drag.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1301
+Packet: gtk-serialize-subtypes
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/gdkcontentserializer.c b/gdk/gdkcontentserializer.c
+index f466a000d5a8fcd40f739362a94d9c6aee72fd1c..a07c70acf2bb5b3977ae7e447715058c214851e9 100644
+--- a/gdk/gdkcontentserializer.c
++++ b/gdk/gdkcontentserializer.c
+@@ -433,6 +433,7 @@ lookup_serializer (const char *mime_type,
+                    GType       type)
+ {
+   GList *l;
++  Serializer *match = NULL;
+ 
+   g_return_val_if_fail (mime_type != NULL, NULL);
+ 
+@@ -442,12 +443,17 @@ lookup_serializer (const char *mime_type,
+     {
+       Serializer *serializer = l->data;
+ 
+-      if (serializer->mime_type == mime_type &&
+-          serializer->type == type)
++      if (serializer->mime_type != mime_type)
++        continue;
++
++      if (serializer->type == type)
+         return serializer;
++
++      if (match == NULL && g_type_is_a (type, serializer->type))
++        match = serializer;
+     }
+ 
+-  return NULL;
++  return match;
+ }
+ 
+ /**
+@@ -496,6 +502,8 @@ GdkContentFormats *
+ gdk_content_formats_union_serialize_mime_types (GdkContentFormats *formats)
+ {
+   GdkContentFormatsBuilder *builder;
++  const GType *gtypes;
++  gsize i, n_gtypes;
+   GList *l;
+ 
+   g_return_val_if_fail (formats != NULL, NULL);
+@@ -503,12 +511,20 @@ gdk_content_formats_union_serialize_mime_types (GdkContentFormats *formats)
+   builder = gdk_content_formats_builder_new ();
+   gdk_content_formats_builder_add_formats (builder, formats);
+ 
++  gtypes = gdk_content_formats_get_gtypes (formats, &n_gtypes);
++
+   for (l = g_queue_peek_head_link (&serializers); l; l = l->next)
+     {
+       Serializer *serializer = l->data;
+ 
+-      if (gdk_content_formats_contain_gtype (formats, serializer->type))
+-        gdk_content_formats_builder_add_mime_type (builder, serializer->mime_type);
++      for (i = 0; i < n_gtypes; i++)
++        {
++          if (g_type_is_a (gtypes[i], serializer->type))
++            {
++              gdk_content_formats_builder_add_mime_type (builder, serializer->mime_type);
++              break;
++            }
++        }
+     }
+ 
+   gdk_content_formats_unref (formats);

@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:03 +0100
+Subject: [PATCH] fontchooserwidget: Give the filter a Pango context from the
+ start
+
+The filter only got one when the widget was rooted. Setting a language
+before that crashed when the filter loaded fonts.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1937
+Packet: gtk-font-chooser-language-without-parent
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfontchooserwidget.c b/gtk/gtkfontchooserwidget.c
+index d476f98ec21558db64cc9531cf8e7404ac8fc547..191bd80e9138ec46006764588643c052c37e98f8 100644
+--- a/gtk/gtkfontchooserwidget.c
++++ b/gtk/gtkfontchooserwidget.c
+@@ -1307,6 +1307,9 @@ gtk_font_chooser_widget_init (GtkFontChooserWidget *self)
+ {
+   gtk_widget_init_template (GTK_WIDGET (self));
+ 
++  _gtk_font_filter_set_pango_context (self->user_filter,
++                                      gtk_widget_get_pango_context (GTK_WIDGET (self)));
++
+   self->axes = g_hash_table_new_full (axis_hash, axis_equal, NULL, axis_free);
+ 
+   /* Default preview string  */

@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:34 +0100
+Subject: [PATCH] dragsource: Claim the press when a drag begins
+
+The gestures of the parents went on. A GtkWindowHandle around the drag
+source started to move the window.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2602
+Packet: gtk-drag-source-moves-window
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/7113
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10342
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdragsource.c b/gtk/gtkdragsource.c
+index ce649fe083da0f758fab7c350f9d69fb8aa6d032..a649bfb01ce500f1139fdeea5d9c109603b721e4 100644
+--- a/gtk/gtkdragsource.c
++++ b/gtk/gtkdragsource.c
+@@ -614,6 +614,7 @@ gtk_drag_source_drag_begin (GtkDragSource *source)
+   if (source->drag == NULL)
+     return;
+ 
++  gtk_gesture_set_state (GTK_GESTURE (source), GTK_EVENT_SEQUENCE_CLAIMED);
+   gtk_widget_reset_controllers (widget);
+ 
+   g_signal_emit (source, signals[DRAG_BEGIN], 0, source->drag);

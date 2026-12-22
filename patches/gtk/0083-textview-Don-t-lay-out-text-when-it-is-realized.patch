@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:31 +0100
+Subject: [PATCH] textview: Don't lay out text when it is realized
+
+The view has no width then. Finding the cursor for the input method
+wrapped its paragraph after every word, which took seconds for a long
+one.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2520
+Packet: gtk-text-view-realize-long-paragraph
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index eebc353500f459f6245ce8cc04b224f019422034..26c51e7e6935d491295e2333a319f790c0bc86ae 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -5249,8 +5249,10 @@ gtk_text_view_realize (GtkWidget *widget)
+       gtk_text_buffer_add_selection_clipboard (priv->buffer, clipboard);
+     }
+ 
+-  /* Ensure updating the spot location. */
+-  gtk_text_view_update_im_spot_location (text_view);
++  /* Ensure updating the spot location. Not now, the view has no width yet
++   * and would lay out the paragraph of the cursor for that.
++   */
++  queue_update_im_spot_location (text_view);
+ }
+ 
+ static void

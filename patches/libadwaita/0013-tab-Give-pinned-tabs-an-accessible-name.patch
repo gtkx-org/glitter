@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:55:54 +0100
+Subject: [PATCH] tab: Give pinned tabs an accessible name
+
+A tab is named by its title label, which is hidden while the tab is
+pinned, so a pinned tab had no name.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2541
+Packet: adw-pinned-tab-name
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab.c b/src/adw-tab.c
+index 7894054e09a5d15062921373b747a28fdfb2c990..cbf026f67f41cf4ef0fa6838b4b40a9dbd12a210 100644
+--- a/src/adw-tab.c
++++ b/src/adw-tab.c
+@@ -166,6 +166,11 @@ update_title (AdwTab *self)
+     gtk_widget_queue_allocate (GTK_WIDGET (self));
+   }
+ 
++  if (self->pinned)
++    gtk_accessible_update_property (GTK_ACCESSIBLE (self),
++                                    GTK_ACCESSIBLE_PROPERTY_LABEL, title,
++                                    -1);
++
+   update_tooltip (self);
+ }
+ 

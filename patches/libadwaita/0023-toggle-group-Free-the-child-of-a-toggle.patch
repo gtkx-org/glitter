@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:56:51 +0100
+Subject: [PATCH] toggle-group: Free the child of a toggle
+
+adw_toggle_set_child() takes a reference that was never released when
+the toggle was finalized.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2771
+Packet: adw-toggle-child-leak
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-toggle-group.c b/src/adw-toggle-group.c
+index f2c8728384743a7b75048de34faa802cc979c8db..06a3e528ccee3748091efb003cf3a294b9fb7fe0 100644
+--- a/src/adw-toggle-group.c
++++ b/src/adw-toggle-group.c
+@@ -372,6 +372,7 @@ adw_toggle_finalize (GObject *object)
+ {
+   AdwToggle *self = ADW_TOGGLE (object);
+ 
++  g_clear_object (&self->child);
+   g_clear_pointer (&self->name, g_free);
+   g_clear_pointer (&self->label, g_free);
+   g_clear_pointer (&self->icon_name, g_free);

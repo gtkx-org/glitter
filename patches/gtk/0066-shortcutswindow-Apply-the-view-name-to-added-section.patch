@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:30 +0100
+Subject: [PATCH] shortcutswindow: Apply the view name to added sections
+
+Only the sections that were there when the view name was set got it, so
+one that was added later showed the groups of every view.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1978
+Packet: gtk-shortcuts-window-view-of-new-section
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkshortcutswindow.c b/gtk/deprecated/gtkshortcutswindow.c
+index d171cfd58143d25d133b8108beba5f707fe671a1..28bea3a43ec07d269edd87fa57be4552cb3a5abf 100644
+--- a/gtk/deprecated/gtkshortcutswindow.c
++++ b/gtk/deprecated/gtkshortcutswindow.c
+@@ -404,6 +404,9 @@ gtk_shortcuts_window_add_section (GtkShortcutsWindow  *self,
+   if (name == NULL)
+     name = g_strdup ("shortcuts");
+ 
++  if (self->view_name)
++    g_object_set (section, "view-name", self->view_name, NULL);
++
+   gtk_stack_add_titled (self->stack, GTK_WIDGET (section), name, title);
+ 
+   visible_section = gtk_stack_get_visible_child_name (self->stack);

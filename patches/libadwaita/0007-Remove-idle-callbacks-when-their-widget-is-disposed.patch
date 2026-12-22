@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:55:29 +0100
+Subject: [PATCH] Remove idle callbacks when their widget is disposed
+
+These callbacks carry a widget without a reference, so a widget that was
+finalized before its callback ran was written to after it was freed.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1740
+Packet: adw-idle-callbacks-on-freed-widgets
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-navigation-split-view.c b/src/adw-navigation-split-view.c
+index 9a9e7fffde652eac0b6d764cb98161c82fdafde0..1d04bf3ff43a0cae8da5a6d4d3363e41cae443a5 100644
+--- a/src/adw-navigation-split-view.c
++++ b/src/adw-navigation-split-view.c
+@@ -172,6 +172,7 @@ struct _AdwNavigationSplitView
+   gboolean collapsed;
+   gboolean show_content;
+   gboolean changing_page;
++  guint changing_page_done_id;
+ 
+   double min_sidebar_width;
+   double max_sidebar_width;
+@@ -393,6 +394,7 @@ static void
+ changing_page_done_cb (AdwNavigationSplitView *self)
+ {
+   self->changing_page = FALSE;
++  self->changing_page_done_id = 0;
+ }
+ 
+ static gboolean
+@@ -717,6 +719,8 @@ adw_navigation_split_view_dispose (GObject *object)
+ {
+   AdwNavigationSplitView *self = ADW_NAVIGATION_SPLIT_VIEW (object);
+ 
++  g_clear_handle_id (&self->changing_page_done_id, g_source_remove);
++
+   g_clear_pointer (&self->sidebar_bin, gtk_widget_unparent);
+   g_clear_pointer (&self->content_bin, gtk_widget_unparent);
+   g_clear_pointer (&self->navigation_view, gtk_widget_unparent);
+@@ -1394,7 +1398,10 @@ adw_navigation_split_view_set_show_content (AdwNavigationSplitView *self,
+   }
+ 
+   self->changing_page = TRUE;
+-  g_idle_add_once ((GSourceOnceFunc) changing_page_done_cb, self);
++
++  if (!self->changing_page_done_id)
++    self->changing_page_done_id =
++      g_idle_add_once ((GSourceOnceFunc) changing_page_done_cb, self);
+ 
+   if (self->sidebar_position == GTK_PACK_END) {
+     if (show_content)
+diff --git a/src/adw-tab-box.c b/src/adw-tab-box.c
+index bb38476d13bf16133447fd4be41d6a5683106b49..8e3c09a736c76d8936c2b6c2215e8a1ea6be813a 100644
+--- a/src/adw-tab-box.c
++++ b/src/adw-tab-box.c
+@@ -140,6 +140,7 @@ struct _AdwTabBox
+   TabInfo *reorder_placeholder;
+   AdwTabPage *placeholder_page;
+   int placeholder_scroll_offset;
++  guint remove_placeholder_scroll_id;
+   gboolean can_remove_placeholder;
+   DragIcon *drag_icon;
+   gboolean should_detach_into_new_window;
+@@ -2329,6 +2330,8 @@ remove_animation_done_cb (TabInfo *info)
+ static void
+ remove_placeholder_scroll_cb (AdwTabBox *self)
+ {
++  self->remove_placeholder_scroll_id = 0;
++
+   animate_scroll_relative (self, -self->placeholder_scroll_offset, CLOSE_ANIMATION_DURATION);
+   self->placeholder_scroll_offset = 0;
+ }
+@@ -2348,7 +2351,9 @@ remove_placeholder (AdwTabBox *self)
+   if (info->appear_animation)
+     adw_animation_skip (info->appear_animation);
+ 
+-  g_idle_add_once ((GSourceOnceFunc) remove_placeholder_scroll_cb, self);
++  if (!self->remove_placeholder_scroll_id)
++    self->remove_placeholder_scroll_id =
++      g_idle_add_once ((GSourceOnceFunc) remove_placeholder_scroll_cb, self);
+ 
+   target = adw_callback_animation_target_new ((AdwAnimationTargetFunc)
+                                               appear_animation_value_cb,
+@@ -3552,6 +3557,8 @@ adw_tab_box_dispose (GObject *object)
+   AdwTabBox *self = ADW_TAB_BOX (object);
+ 
+   g_clear_handle_id (&self->drop_switch_timeout_id, g_source_remove);
++  g_clear_handle_id (&self->reset_drop_target_tab_id, g_source_remove);
++  g_clear_handle_id (&self->remove_placeholder_scroll_id, g_source_remove);
+ 
+   self->drag_gesture = NULL;
+   self->tab_bar = NULL;
+diff --git a/src/adw-tab-grid.c b/src/adw-tab-grid.c
+index 6d0ee7293f43a07531fff059e3821471400b7c50..ff677eea87c25d433ce672e0dcebabd53584d3da 100644
+--- a/src/adw-tab-grid.c
++++ b/src/adw-tab-grid.c
+@@ -3262,6 +3262,7 @@ adw_tab_grid_dispose (GObject *object)
+   AdwTabGrid *self = ADW_TAB_GRID (object);
+ 
+   g_clear_handle_id (&self->drop_switch_timeout_id, g_source_remove);
++  g_clear_handle_id (&self->reset_drop_target_tab_id, g_source_remove);
+ 
+   self->drag_gesture = NULL;
+   self->tab_overview = NULL;
+diff --git a/src/adw-tab-view.c b/src/adw-tab-view.c
+index 44076aa32f4a5413ab080395cc35b1b88435ea01..f09003c30aa7f811581d6481c2201da6c263e3c3 100644
+--- a/src/adw-tab-view.c
++++ b/src/adw-tab-view.c
+@@ -204,6 +204,7 @@ struct _AdwTabView
+   int transfer_count;
+   int overview_count;
+   gulong unmap_extra_pages_cb;
++  guint draw_overview_pages_id;
+ 
+   GtkSelectionModel *pages;
+ };
+@@ -2355,6 +2356,8 @@ draw_overview_pages_after_map_cb (AdwTabView *self)
+ {
+   int i;
+ 
++  self->draw_overview_pages_id = 0;
++
+   if (!self->overview_count)
+     return;
+ 
+@@ -2377,8 +2380,9 @@ adw_tab_view_map (GtkWidget *widget)
+ 
+   GTK_WIDGET_CLASS (adw_tab_view_parent_class)->map (widget);
+ 
+-  if (self->overview_count)
+-    g_idle_add_once ((GSourceOnceFunc) draw_overview_pages_after_map_cb, self);
++  if (self->overview_count && !self->draw_overview_pages_id)
++    self->draw_overview_pages_id =
++      g_idle_add_once ((GSourceOnceFunc) draw_overview_pages_after_map_cb, self);
+ }
+ 
+ static void
+@@ -2391,6 +2395,8 @@ adw_tab_view_dispose (GObject *object)
+     self->unmap_extra_pages_cb = 0;
+   }
+ 
++  g_clear_handle_id (&self->draw_overview_pages_id, g_source_remove);
++
+   if (self->pages) {
+     g_list_model_items_changed (G_LIST_MODEL (self->pages), 0, self->n_pages, 0);
+     g_object_notify_by_pspec (G_OBJECT (self->pages), pages_props[PAGES_PROP_N_ITEMS]);

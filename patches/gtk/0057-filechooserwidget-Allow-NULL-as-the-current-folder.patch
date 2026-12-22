@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:01 +0100
+Subject: [PATCH] filechooserwidget: Allow NULL as the current folder
+
+gtk_file_chooser_set_current_folder() takes a nullable file, but NULL
+logged criticals. Leave the folder alone and return FALSE.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1896
+Packet: gtk-file-chooser-null-folder
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilechooserwidget.c b/gtk/gtkfilechooserwidget.c
+index c14fb81febecf06391d467bb0b13c563d6795b7f..d684fef3bb223892ae3c0bd75466bd614eed8c54 100644
+--- a/gtk/gtkfilechooserwidget.c
++++ b/gtk/gtkfilechooserwidget.c
+@@ -4381,6 +4381,9 @@ gtk_file_chooser_widget_update_current_folder (GtkFileChooser  *chooser,
+   GtkFileChooserWidget *impl = GTK_FILE_CHOOSER_WIDGET (chooser);
+   struct UpdateCurrentFolderData *data;
+ 
++  if (file == NULL)
++    return FALSE;
++
+   g_object_ref (file);
+ 
+   operation_mode_set (impl, OPERATION_MODE_BROWSE);

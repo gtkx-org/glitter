@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:55:29 +0100
+Subject: [PATCH] alert-dialog, message-dialog: Allow unsetting the default
+ response
+
+The response is nullable, but NULL was looked up in a string hash table,
+which crashed once a default response had been set.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1894
+Packet: adw-dialog-unset-default-response
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-alert-dialog.c b/src/adw-alert-dialog.c
+index 28e5646795bf01f1288c38e4d590c964465d521f..a35c4100884cc994e2b0de7c30d2bcb46369c649 100644
+--- a/src/adw-alert-dialog.c
++++ b/src/adw-alert-dialog.c
+@@ -2411,10 +2411,10 @@ adw_alert_dialog_set_default_response (AdwAlertDialog *self,
+ 
+   priv->default_response = quark;
+ 
+-  info = find_response (self, response);
++  info = response ? find_response (self, response) : NULL;
+ 
+-  if (info)
+-    adw_dialog_set_default_widget (ADW_DIALOG (self), info->button);
++  if (info || !response)
++    adw_dialog_set_default_widget (ADW_DIALOG (self), info ? info->button : NULL);
+ 
+   g_object_notify_by_pspec (G_OBJECT (self), props[PROP_DEFAULT_RESPONSE]);
+ }
+diff --git a/src/adw-message-dialog.c b/src/adw-message-dialog.c
+index d89c7361192bb62ba38102013887a038a7e81f1b..3dbd646b588377c72aaee01e73916c9e0453bd76 100644
+--- a/src/adw-message-dialog.c
++++ b/src/adw-message-dialog.c
+@@ -2433,10 +2433,10 @@ adw_message_dialog_set_default_response (AdwMessageDialog *self,
+ 
+   priv->default_response = quark;
+ 
+-  info = find_response (self, response);
++  info = response ? find_response (self, response) : NULL;
+ 
+-  if (info)
+-    gtk_window_set_default_widget (GTK_WINDOW (self), info->button);
++  if (info || !response)
++    gtk_window_set_default_widget (GTK_WINDOW (self), info ? info->button : NULL);
+ 
+   g_object_notify_by_pspec (G_OBJECT (self), props[PROP_DEFAULT_RESPONSE]);
+ }

@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:14:09 +0100
+Subject: [PATCH] gst-media-file: Drop unused GstBin member
+
+While it was not actually used, source_setup_cb set it on every call
+from file_open, leading to leaks.
+
+Also, it was written from the streaming thread but unsafely freed from
+the main thread.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1895
+Packet: gtk-media-file-clear-before-source
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10872
+Applied-Upstream: main, commit:995b737818f860d4dc4ccb03f0fb8f69370b672d
+
+diff --git a/gtk/media/gtkgstmediafile.c b/gtk/media/gtkgstmediafile.c
+index 1972021b6218c8beae3ca141c43b963510cfa24e..1fb0c3269e3c65c5fb5c29a368befb65862d11be 100644
+--- a/gtk/media/gtkgstmediafile.c
++++ b/gtk/media/gtkgstmediafile.c
+@@ -34,7 +34,6 @@ struct _GtkGstMediaFile
+   GstPlaySignalAdapter *play_adapter;
+   GdkPaintable *paintable;
+   GstElement *playbin;
+-  GtkGstBin *src;
+ };
+ 
+ struct _GtkGstMediaFileClass
+@@ -237,8 +236,6 @@ gtk_gst_media_file_source_setup_cb (GstElement      *playbin,
+ 
+   g_return_if_fail (GTK_IS_GST_BIN (source));
+ 
+-  self->src = GTK_GST_BIN (g_object_ref (source));
+-
+   file = gtk_media_file_get_file (GTK_MEDIA_FILE (self));
+   stream = gtk_media_file_get_input_stream (GTK_MEDIA_FILE (self));
+ 
+@@ -251,7 +248,7 @@ gtk_gst_media_file_source_setup_cb (GstElement      *playbin,
+ 
+   g_return_if_fail (stream != NULL);
+ 
+-  gtk_gst_bin_set_stream (self->src, stream);
++  gtk_gst_bin_set_stream (GTK_GST_BIN (source), stream);
+ 
+   g_clear_object (&stream);
+ }
+@@ -275,7 +272,6 @@ gtk_gst_media_file_destroy_play (GtkGstMediaFile *self)
+   gst_play_stop (self->play);
+   g_object_unref (self->play);
+   g_object_unref (self->playbin);
+-  g_object_unref (self->src);
+   self->play = NULL;
+ }
+ 

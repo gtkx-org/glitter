@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:27:53 +0100
+Subject: [PATCH] textview: Remove overlays
+
+gtk_text_view_remove() only knew the anchored children and the gutters,
+and there is no other function to remove an overlay.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2795
+Packet: gtk-text-view-remove-overlay
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 271c1c7b93094a8fc1942f613983ffee074efcd4..79ec5d68bc695c595df7fc857a2a13598054f8fa 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -6301,6 +6301,13 @@ gtk_text_view_remove (GtkTextView *text_view,
+         }
+     }
+ 
++  if (priv->center_child &&
++      gtk_widget_get_parent (child) == GTK_WIDGET (priv->center_child))
++    {
++      gtk_text_view_child_remove (priv->center_child, child);
++      return;
++    }
++
+   ac = g_object_get_qdata (G_OBJECT (child), quark_text_view_child);
+ 
+   if (ac == NULL)
+diff --git a/gtk/gtktextviewchild.c b/gtk/gtktextviewchild.c
+index 2ff74ba7feb64ae2141e17cc324c0c554bbe81cf..5f9ae32a52be99c632eb176a664f63a438964d1e 100644
+--- a/gtk/gtktextviewchild.c
++++ b/gtk/gtktextviewchild.c
+@@ -422,7 +422,7 @@ gtk_text_view_child_add_overlay (GtkTextViewChild *self,
+   g_return_if_fail (GTK_IS_WIDGET (widget));
+ 
+   overlay = overlay_new (widget, xpos, ypos);
+-  g_queue_push_tail (&self->overlays, &overlay->link);
++  g_queue_push_tail_link (&self->overlays, &overlay->link);
+   gtk_widget_set_parent (widget, GTK_WIDGET (self));
+ }
+ 

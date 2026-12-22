@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:09:58 +0100
+Subject: [PATCH] doc: Mark the arguments of setters that accept NULL as
+ nullable
+
+These setters take NULL to clear or reset their property, but their
+documentation doesn't say so. Language bindings refuse NULL then.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1756
+Packet: gtk-setters-nullable
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/gdktoplevel.c b/gdk/gdktoplevel.c
+index 0f4a8aac300b50b23740fc5ca39e3b52074c9a29..782c89ee563139c49a9b5c835b7f8badf165b9ff 100644
+--- a/gdk/gdktoplevel.c
++++ b/gdk/gdktoplevel.c
+@@ -490,7 +490,7 @@ gdk_toplevel_set_startup_id (GdkToplevel *toplevel,
+ /**
+  * gdk_toplevel_set_transient_for:
+  * @toplevel: a `GdkToplevel`
+- * @parent: another toplevel `GdkSurface`
++ * @parent: (nullable): another toplevel `GdkSurface`
+  *
+  * Sets a transient-for parent.
+  *
+diff --git a/gtk/gtkcolordialogbutton.c b/gtk/gtkcolordialogbutton.c
+index 2f131d84616899f7408bd983c0bb7d52f19f483e..3d0d2b2c1e37042e85c77e676d79d52a4fae8965 100644
+--- a/gtk/gtkcolordialogbutton.c
++++ b/gtk/gtkcolordialogbutton.c
+@@ -486,7 +486,7 @@ gtk_color_dialog_button_get_dialog (GtkColorDialogButton *self)
+ /**
+  * gtk_color_dialog_button_set_dialog:
+  * @self: a `GtkColorDialogButton`
+- * @dialog: the new `GtkColorDialog`
++ * @dialog: (nullable): the new `GtkColorDialog`
+  *
+  * Sets a `GtkColorDialog` object to use for
+  * creating the color chooser dialog that is
+diff --git a/gtk/gtkentry.c b/gtk/gtkentry.c
+index f5b42f27cfe4098869e3b0b6746d752a3292f38c..a41f7ae6f85075ae5837eff7aa39ed3705d015bf 100644
+--- a/gtk/gtkentry.c
++++ b/gtk/gtkentry.c
+@@ -2154,7 +2154,7 @@ gtk_entry_get_buffer (GtkEntry *entry)
+ /**
+  * gtk_entry_set_buffer:
+  * @entry: a `GtkEntry`
+- * @buffer: a `GtkEntryBuffer`
++ * @buffer: (nullable): a `GtkEntryBuffer`
+  *
+  * Set the `GtkEntryBuffer` object which holds the text for
+  * this widget.
+diff --git a/gtk/gtkfontdialogbutton.c b/gtk/gtkfontdialogbutton.c
+index 86d46b28e46af123af1e8961ea31c9a9b1740a46..a1ef396704b7703c9de5d2d1ac0e23c20567f095 100644
+--- a/gtk/gtkfontdialogbutton.c
++++ b/gtk/gtkfontdialogbutton.c
+@@ -766,7 +766,7 @@ gtk_font_dialog_button_new (GtkFontDialog *dialog)
+ /**
+  * gtk_font_dialog_button_set_dialog:
+  * @self: a `GtkFontDialogButton`
+- * @dialog: the new `GtkFontDialog`
++ * @dialog: (nullable): the new `GtkFontDialog`
+  *
+  * Sets a `GtkFontDialog` object to use for
+  * creating the font chooser dialog that is
+diff --git a/gtk/gtkimage.c b/gtk/gtkimage.c
+index 710893f3c1d50278f22ac0769f6a879cb6125ab8..43c17162a517cb6d02a83195844dfd45c0020a1c 100644
+--- a/gtk/gtkimage.c
++++ b/gtk/gtkimage.c
+@@ -788,7 +788,7 @@ gtk_image_set_from_icon_name  (GtkImage    *image,
+ /**
+  * gtk_image_set_from_gicon: (set-property gicon)
+  * @image: a `GtkImage`
+- * @icon: an icon
++ * @icon: (nullable): an icon
+  *
+  * Sets a `GtkImage` to show a `GIcon`.
+  *
+diff --git a/gtk/gtkrange.c b/gtk/gtkrange.c
+index a1ad2544cae07575c73e14eff7beee98f11a71d8..2b81b048f44637f339fee3d3bf9e34b72619af9b 100644
+--- a/gtk/gtkrange.c
++++ b/gtk/gtkrange.c
+@@ -662,7 +662,7 @@ gtk_range_get_adjustment (GtkRange *range)
+ /**
+  * gtk_range_set_adjustment:
+  * @range: a `GtkRange`
+- * @adjustment: a `GtkAdjustment`
++ * @adjustment: (nullable): a `GtkAdjustment`
+  *
+  * Sets the adjustment to be used as the “model” object for the `GtkRange`
+  *
+diff --git a/gtk/gtkscalebutton.c b/gtk/gtkscalebutton.c
+index 90d76c9bb8dda086980839778c190e98e150326e..07b0401b573769c3d326a62bc54e926c16af54c7 100644
+--- a/gtk/gtkscalebutton.c
++++ b/gtk/gtkscalebutton.c
+@@ -725,7 +725,7 @@ gtk_scale_button_get_adjustment	(GtkScaleButton *button)
+ /**
+  * gtk_scale_button_set_adjustment:
+  * @button: a `GtkScaleButton`
+- * @adjustment: a `GtkAdjustment`
++ * @adjustment: (nullable): a `GtkAdjustment`
+  *
+  * Sets the `GtkAdjustment` to be used as a model
+  * for the `GtkScaleButton`’s scale.
+diff --git a/gtk/gtkspinbutton.c b/gtk/gtkspinbutton.c
+index 18fe3077eeaf99e4c900736218c5f221b0a9793b..24eb60fb529da1010db3c79390714384207dfeac 100644
+--- a/gtk/gtkspinbutton.c
++++ b/gtk/gtkspinbutton.c
+@@ -1964,7 +1964,7 @@ gtk_spin_button_get_activates_default (GtkSpinButton *spin_button)
+ /**
+  * gtk_spin_button_set_adjustment:
+  * @spin_button: a `GtkSpinButton`
+- * @adjustment: a `GtkAdjustment` to replace the existing adjustment
++ * @adjustment: (nullable): a `GtkAdjustment` to replace the existing adjustment
+  *
+  * Replaces the `GtkAdjustment` associated with @spin_button.
+  */
+diff --git a/gtk/gtkstacksidebar.c b/gtk/gtkstacksidebar.c
+index 6ab7303c8150b1e85921f668de97fa23908a61bb..627ab7460ab7b44edcb2c96f4283d31e8817eddf 100644
+--- a/gtk/gtkstacksidebar.c
++++ b/gtk/gtkstacksidebar.c
+@@ -411,7 +411,7 @@ gtk_stack_sidebar_new (void)
+ /**
+  * gtk_stack_sidebar_set_stack:
+  * @self: a `GtkStackSidebar`
+- * @stack: a `GtkStack`
++ * @stack: (nullable): a `GtkStack`
+  *
+  * Set the `GtkStack` associated with this `GtkStackSidebar`.
+  *
+diff --git a/gtk/gtktext.c b/gtk/gtktext.c
+index 52902fdb8b5d929b849fc9e46d79fb09b47f9093..2bc47fc64199084dba5b9ae03ab9a25c29132c9f 100644
+--- a/gtk/gtktext.c
++++ b/gtk/gtktext.c
+@@ -5701,7 +5701,7 @@ gtk_text_get_buffer (GtkText *self)
+ /**
+  * gtk_text_set_buffer:
+  * @self: a text widget
+- * @buffer: an entry buffer object
++ * @buffer: (nullable): an entry buffer object
+  *
+  * Set the entry buffer object which holds the text for
+  * this widget.

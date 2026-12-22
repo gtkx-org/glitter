@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:32 +0100
+Subject: [PATCH] modelbutton: Keep the role of check and radio items
+
+The role was only set on the accessible context, and reset to that of a
+plain menu item when the button was rooted.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2252
+Packet: gtk-model-button-accessible-role
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmodelbutton.c b/gtk/gtkmodelbutton.c
+index 9bf2dd9131fdf508e220cd6939f682ec7a9fae8a..f0ad5044793d04b2e9d13e8e0c9df00dc49446e7 100644
+--- a/gtk/gtkmodelbutton.c
++++ b/gtk/gtkmodelbutton.c
+@@ -325,7 +325,7 @@ update_at_context (GtkModelButton *button)
+       break;
+     }
+ 
+-  gtk_at_context_set_accessible_role (context, role);
++  gtk_widget_set_accessible_role (GTK_WIDGET (button), role);
+ 
+   if (was_realized)
+     gtk_at_context_realize (context);

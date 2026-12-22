@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:32 +0100
+Subject: [PATCH] gridlayout: Fix the minimum size without a for-size
+
+It was the size that is needed at the smallest width. The minimum for -1
+must not be larger than the one for any other size, and a box around a
+grid of wrapping labels got far too tall.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2552
+Packet: gtk-grid-minimum-for-any-size
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkgridlayout.c b/gtk/gtkgridlayout.c
+index 41e8448d859ee3ab709a790fe02123f5eff8a83b..eceb1229b5a7373e53e84cddcc4e6d56b2fbe76a 100644
+--- a/gtk/gtkgridlayout.c
++++ b/gtk/gtkgridlayout.c
+@@ -1431,10 +1431,11 @@ gtk_grid_layout_measure (GtkLayoutManager *manager,
+ {
+   GtkGridLayout *self = GTK_GRID_LAYOUT (manager);
+ 
+-  if ((orientation == GTK_ORIENTATION_HORIZONTAL &&
+-       gtk_widget_get_request_mode (widget) == GTK_SIZE_REQUEST_WIDTH_FOR_HEIGHT) ||
+-      (orientation == GTK_ORIENTATION_VERTICAL &&
+-       gtk_widget_get_request_mode (widget) == GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH))
++  if (for_size >= 0 &&
++      ((orientation == GTK_ORIENTATION_HORIZONTAL &&
++        gtk_widget_get_request_mode (widget) == GTK_SIZE_REQUEST_WIDTH_FOR_HEIGHT) ||
++       (orientation == GTK_ORIENTATION_VERTICAL &&
++        gtk_widget_get_request_mode (widget) == GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH)))
+     gtk_grid_layout_get_size_for_size (self, widget, orientation, for_size,
+                                        minimum, natural,
+                                        minimum_baseline, natural_baseline);

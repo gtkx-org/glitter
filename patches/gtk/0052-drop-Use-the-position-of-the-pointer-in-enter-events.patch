@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:13:52 +0100
+Subject: [PATCH] drop: Use the position of the pointer in enter events
+
+Every enter event was at 0, 0. A drop target in the corner of the window
+got an enter and a leave for every drag that entered the window.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1805
+Packet: gtk-drag-enter-position
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/gdkdrop.c b/gdk/gdkdrop.c
+index 65b528c8015f54326bd6cd450490e52e79110bdb..9e56fed3faef0ec2244d8aab1cef238dd83d13f3 100644
+--- a/gdk/gdkdrop.c
++++ b/gdk/gdkdrop.c
+@@ -941,7 +941,7 @@ gdk_drop_emit_enter_event (GdkDrop  *self,
+                              priv->device,
+                              self,
+                              time,
+-                             0, 0);
++                             x, y);
+ 
+   priv->entered = TRUE;
+ 

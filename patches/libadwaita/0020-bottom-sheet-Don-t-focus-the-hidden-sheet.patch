@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:56:51 +0100
+Subject: [PATCH] bottom-sheet: Don't focus the hidden sheet
+
+A closed bottom sheet without a bottom bar took the focus when GTK looked
+for a new place for it, although it was not mapped. The shortcuts of the
+window stopped working from there.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2678
+Packet: adw-bottom-sheet-focus-while-closed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-bottom-sheet.c b/src/adw-bottom-sheet.c
+index 47e6c96f86d729c611109096c1cae13e2fd5b0cd..90ec5c25c57361c349c284cb11c4445f965da110 100644
+--- a/src/adw-bottom-sheet.c
++++ b/src/adw-bottom-sheet.c
+@@ -385,6 +385,16 @@ sheet_close_cb (AdwBottomSheet *self)
+     gtk_widget_activate_action (parent, "sheet.close", NULL);
+ }
+ 
++static gboolean
++grab_focus_sheet_cb (GtkWidget *sheet)
++{
++  /* The sheet is hidden while it's closed and has no bottom bar */
++  if (!gtk_widget_get_child_visible (sheet))
++    return FALSE;
++
++  return adw_widget_grab_focus_child_or_self (sheet);
++}
++
+ static gboolean
+ maybe_close_cb (GtkWidget      *widget,
+                 GVariant       *args,
+@@ -1159,7 +1169,7 @@ adw_bottom_sheet_init (AdwBottomSheet *self)
+ 
+   self->sheet_bin = adw_gizmo_new ("sheet", NULL, NULL, NULL, NULL,
+                                    (AdwGizmoFocusFunc) adw_widget_focus_child,
+-                                   (AdwGizmoGrabFocusFunc) adw_widget_grab_focus_child_or_self);
++                                   (AdwGizmoGrabFocusFunc) grab_focus_sheet_cb);
+   gtk_widget_set_layout_manager (self->sheet_bin, gtk_bin_layout_new ());
+   gtk_widget_add_css_class (self->sheet_bin, "background");
+   gtk_widget_add_css_class (self->sheet_bin, "has-drag-handle");

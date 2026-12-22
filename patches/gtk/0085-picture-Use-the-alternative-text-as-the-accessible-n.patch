@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:32 +0100
+Subject: [PATCH] picture: Use the alternative text as the accessible name
+
+The documentation says that it is like the alt attribute of images on
+websites, which names an image. It was set as the description, and the
+picture had no name.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2540
+Packet: gtk-picture-alternative-text-name
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpicture.c b/gtk/gtkpicture.c
+index 6eb31106a2b8228f4b7375a5f2d82cc38c8b0f11..2e695a0956550f0e84f561fccc7d6ca0d1cf659f 100644
+--- a/gtk/gtkpicture.c
++++ b/gtk/gtkpicture.c
+@@ -1229,7 +1229,7 @@ gtk_picture_set_alternative_text (GtkPicture *self,
+   self->alternative_text = g_strdup (alternative_text);
+ 
+   gtk_accessible_update_property (GTK_ACCESSIBLE (self),
+-                                  GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, alternative_text,
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, alternative_text,
+                                   -1);
+ 
+   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_ALTERNATIVE_TEXT]);

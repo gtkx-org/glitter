@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:14:09 +0100
+Subject: [PATCH] gst-media-file: Keep the volume that is set before a file is
+ open
+
+Setting muted or volume without a file logged criticals, because there is
+no player yet, and the player that was created for the file did not get
+them.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1572
+Packet: gtk-media-file-audio-before-open
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/media/gtkgstmediafile.c b/gtk/media/gtkgstmediafile.c
+index 1fb0c3269e3c65c5fb5c29a368befb65862d11be..6a6ae907c6bc8527515d157d006d7344c74fca9b 100644
+--- a/gtk/media/gtkgstmediafile.c
++++ b/gtk/media/gtkgstmediafile.c
+@@ -300,13 +300,25 @@ gtk_gst_media_file_create_play (GtkGstMediaFile *file)
+ #endif
+ }
+ 
++static void gtk_gst_media_file_update_audio (GtkMediaStream *stream,
++                                             gboolean        muted,
++                                             double          volume);
++
+ static void
+ gtk_gst_media_file_open (GtkMediaFile *media_file)
+ {
+   GtkGstMediaFile *self = GTK_GST_MEDIA_FILE (media_file);
+ 
++  GtkMediaStream *stream = GTK_MEDIA_STREAM (media_file);
++  gboolean muted = gtk_media_stream_get_muted (stream);
++  double volume = gtk_media_stream_get_volume (stream);
++
+   gtk_gst_media_file_create_play (self);
+ 
++  /* Without a volume set, the sink may restore the one of the last run */
++  if (muted || volume != 1.0)
++    gtk_gst_media_file_update_audio (stream, muted, volume);
++
+   gst_play_set_uri (self->play, "gtk-media-stream://");
+ 
+   gst_play_pause (self->play);
+@@ -357,6 +369,9 @@ gtk_gst_media_file_update_audio (GtkMediaStream *stream,
+ {
+   GtkGstMediaFile *self = GTK_GST_MEDIA_FILE (stream);
+ 
++  if (self->play == NULL)
++    return;
++
+   gst_play_set_mute (self->play, muted);
+   gst_play_set_volume (self->play, volume * volume * volume);
+ }

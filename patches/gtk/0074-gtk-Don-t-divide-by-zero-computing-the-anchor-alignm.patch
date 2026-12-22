@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:18:41 +0100
+Subject: [PATCH] gtk: Don't divide by zero computing the anchor alignment
+
+An empty viewport makes both of these alignment computations 0/0, and
+the resulting NaN is then converted to an unsigned int in
+gtk_list_base_set_anchor(), which is undefined behavior.
+
+Use an alignment of 0 when there is nothing to align against.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1802
+Packet: gtk-list-anchor-empty-viewport
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/6178
+Applied-Upstream: main, commit:f28d2ae931fa076b3dd59679dbba8a57c2ba23a3
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 78ad3d3721d8957ba817f3ad6d049db34492a264..fcbce6ca3bd63b3c873be96ddd1bb0f600ae3a6d 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -247,12 +247,17 @@ gtk_list_base_adjustment_value_changed_cb (GtkAdjustment *adjustment,
+   else
+     side_along = GTK_PACK_START;
+ 
+-  /* Compute the align based on side to keep the values identical */
+-  if (side_across == GTK_PACK_START)
++  /* Compute the align based on side to keep the values identical.
++   * The viewport can be empty, so avoid dividing by zero. */
++  if (area.width == 0)
++    align_across = 0;
++  else if (side_across == GTK_PACK_START)
+     align_across = (double) (cell_area.x - area.x) / area.width;
+   else
+     align_across = (double) (cell_area.x + cell_area.width - area.x) / area.width;
+-  if (side_along == GTK_PACK_START)
++  if (area.height == 0)
++    align_along = 0;
++  else if (side_along == GTK_PACK_START)
+     align_along = (double) (cell_area.y - area.y) / area.height;
+   else
+     align_along = (double) (cell_area.y + cell_area.height - area.y) / area.height;
+@@ -856,7 +861,12 @@ gtk_list_base_compute_scroll_align (int            cell_start,
+     }
+   else if (cell_size <= visible_size)
+     {
+-      if (cell_start < visible_start)
++      if (visible_size <= 0)
++        {
++          *new_align = current_align;
++          *new_side = current_side;
++        }
++      else if (cell_start < visible_start)
+         {
+           *new_align = 0.0;
+           *new_side = GTK_PACK_START;

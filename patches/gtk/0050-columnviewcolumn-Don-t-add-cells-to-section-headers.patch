@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:13:51 +0100
+Subject: [PATCH] columnviewcolumn: Don't add cells to section headers
+
+A column that was added to a column view with rows created a cell for
+every child of the list, including the section headers. The headers were
+finalized with the cell still in them, and the column kept a pointer to
+the freed cell.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1700
+Packet: gtk-column-view-cells-in-headers
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnviewcolumn.c b/gtk/gtkcolumnviewcolumn.c
+index 31b51c45085c1d5ae04a5ab615a1e2f398f2a6e7..6d0b9672ed0ea41fd6b645e70f637558bd327449 100644
+--- a/gtk/gtkcolumnviewcolumn.c
++++ b/gtk/gtkcolumnviewcolumn.c
+@@ -535,6 +535,10 @@ gtk_column_view_column_create_cells (GtkColumnViewColumn *self)
+       GtkListItemBase *base;
+       GtkWidget *cell;
+ 
++      /* The list has section headers as well */
++      if (!GTK_IS_COLUMN_VIEW_ROW_WIDGET (row))
++        continue;
++
+       list_item = GTK_COLUMN_VIEW_ROW_WIDGET (row);
+       base = GTK_LIST_ITEM_BASE (row);
+       cell = gtk_column_view_cell_widget_new (self, gtk_column_view_is_inert (self->view));

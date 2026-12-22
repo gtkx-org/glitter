@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:19:00 +0100
+Subject: [PATCH] editablelabel: Leave the focus where it went
+
+When the label loses the focus, it stops editing a moment later, and
+grabbed the focus back from the widget that the user had moved to.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2448
+Packet: gtk-editable-label-steals-focus
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkeditablelabel.c b/gtk/gtkeditablelabel.c
+index 30aa2ccb5f3e608a76d14378a779e4479ddf564d..13cb76d2f3ebd64e62c91627ebd67c0a85b305e3 100644
+--- a/gtk/gtkeditablelabel.c
++++ b/gtk/gtkeditablelabel.c
+@@ -651,11 +651,15 @@ void
+ gtk_editable_label_stop_editing (GtkEditableLabel *self,
+                                  gboolean          commit)
+ {
++  gboolean had_focus;
++
+   g_return_if_fail (GTK_IS_EDITABLE_LABEL (self));
+ 
+   if (!gtk_editable_label_get_editing (self))
+     return;
+ 
++  had_focus = gtk_widget_get_focus_child (GTK_WIDGET (self)) != NULL;
++
+   if (commit)
+     {
+       gtk_label_set_label (GTK_LABEL (self->label),
+@@ -669,7 +673,8 @@ gtk_editable_label_stop_editing (GtkEditableLabel *self,
+                              gtk_label_get_label (GTK_LABEL (self->label)));
+     }
+ 
+-  gtk_widget_grab_focus (GTK_WIDGET (self));
++  if (had_focus)
++    gtk_widget_grab_focus (GTK_WIDGET (self));
+ 
+   gtk_widget_remove_css_class (GTK_WIDGET (self), "editing");
+ 

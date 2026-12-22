@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:18:59 +0100
+Subject: [PATCH] menutracker: Don't leak section links
+
+They were only released when the tracker merges sections, which the one
+of a popover menu does not.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2343
+Packet: gtk-menu-section-leak
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10785
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmenutracker.c b/gtk/gtkmenutracker.c
+index 9c9a23b8ca1cf6437ced8b5899f9e489ba948f6e..bcaf7b1e5d5a68a4e3226c0ce9fad557eb7d89e6 100644
+--- a/gtk/gtkmenutracker.c
++++ b/gtk/gtkmenutracker.c
+@@ -342,7 +342,6 @@ gtk_menu_tracker_add_items (GtkMenuTracker         *tracker,
+ 
+           *change_point = g_slist_prepend (*change_point, subsection);
+           g_free (action_namespace);
+-          g_object_unref (submenu);
+         }
+       else
+         {
+@@ -407,6 +406,8 @@ gtk_menu_tracker_add_items (GtkMenuTracker         *tracker,
+ 
+           g_object_unref (item);
+         }
++
++      g_clear_object (&submenu);
+     }
+ }
+ 

@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:11:37 +0100
+Subject: [PATCH] flowbox: Fix a crash when focusing a child without a flow box
+
+A GtkFlowBoxChild that is not in a GtkFlowBox tried to update the
+selection of its flow box when it took the focus.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1579
+Packet: gtk-flow-box-child-without-box
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkflowbox.c b/gtk/gtkflowbox.c
+index 309555104c71ccb60fb2f29e1ac73b63fed9e2b7..6787e22e5548235c2d0f5dfbecd036536c5170f8 100644
+--- a/gtk/gtkflowbox.c
++++ b/gtk/gtkflowbox.c
+@@ -317,7 +317,10 @@ gtk_flow_box_child_set_focus (GtkFlowBoxChild *child)
+ {
+   GtkFlowBox *box = gtk_flow_box_child_get_box (child);
+ 
+-  gtk_flow_box_update_selection (box, child, FALSE, FALSE);
++  if (box)
++    gtk_flow_box_update_selection (box, child, FALSE, FALSE);
++  else
++    gtk_widget_grab_focus (GTK_WIDGET (child));
+ }
+ 
+ /* GtkWidget implementation {{{2 */

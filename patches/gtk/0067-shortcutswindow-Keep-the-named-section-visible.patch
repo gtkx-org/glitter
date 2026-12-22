@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:31 +0100
+Subject: [PATCH] shortcutswindow: Keep the named section visible
+
+When a section was added, the section name was compared with the visible
+section instead of the new one. The window switched away from the named
+section then.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1979
+Packet: gtk-shortcuts-window-named-section
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkshortcutswindow.c b/gtk/deprecated/gtkshortcutswindow.c
+index 28bea3a43ec07d269edd87fa57be4552cb3a5abf..c4ee42bf97ffb417d49737225126506d20a796b0 100644
+--- a/gtk/deprecated/gtkshortcutswindow.c
++++ b/gtk/deprecated/gtkshortcutswindow.c
+@@ -411,7 +411,7 @@ gtk_shortcuts_window_add_section (GtkShortcutsWindow  *self,
+ 
+   visible_section = gtk_stack_get_visible_child_name (self->stack);
+   if (strcmp (visible_section, "internal-search") == 0 ||
+-      (self->initial_section && strcmp (self->initial_section, visible_section) == 0))
++      (self->initial_section && strcmp (self->initial_section, name) == 0))
+     gtk_stack_set_visible_child (self->stack, GTK_WIDGET (section));
+ 
+   row = g_object_new (GTK_TYPE_LIST_BOX_ROW,

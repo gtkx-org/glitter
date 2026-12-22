@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:55:29 +0100
+Subject: [PATCH] tab: Don't update the icon of a tab without a page
+
+A tab that is still animating out has no page, but keeps its handler for
+the default icon of the view. Changing the icon then logged criticals.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2373
+Packet: adw-tab-default-icon-while-closing
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab.c b/src/adw-tab.c
+index 0b626294664c60175aa0e7b35f8ada428656dda9..7894054e09a5d15062921373b747a28fdfb2c990 100644
+--- a/src/adw-tab.c
++++ b/src/adw-tab.c
+@@ -172,9 +172,16 @@ update_title (AdwTab *self)
+ static void
+ update_icons (AdwTab *self)
+ {
+-  GIcon *gicon = adw_tab_page_get_icon (self->page);
+-  gboolean loading = adw_tab_page_get_loading (self->page);
+-  GIcon *indicator = adw_tab_page_get_indicator_icon (self->page);
++  GIcon *gicon, *indicator;
++  gboolean loading;
++
++  /* The page is gone while the tab is closing */
++  if (!self->page)
++    return;
++
++  gicon = adw_tab_page_get_icon (self->page);
++  loading = adw_tab_page_get_loading (self->page);
++  indicator = adw_tab_page_get_indicator_icon (self->page);
+ 
+   if (loading && !self->loading) {
+     AdwSpinnerPaintable *paintable = adw_spinner_paintable_new (self->icon);

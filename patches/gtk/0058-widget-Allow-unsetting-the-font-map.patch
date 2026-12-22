@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:02 +0100
+Subject: [PATCH] widget: Allow unsetting the font map
+
+gtk_widget_set_font_map() takes NULL to unset the font map, but logged a
+critical for it.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1930
+Packet: gtk-widget-unset-font-map
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index e881cb326bd6530d8155803a609d29214309c75a..7d0dfe87b1166b20f2dd98bfb635c2e3513955bf 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -6843,7 +6843,7 @@ gtk_widget_set_font_map (GtkWidget    *widget,
+ 
+   g_object_set_qdata_full (G_OBJECT (widget),
+                            quark_font_map,
+-                           g_object_ref (font_map),
++                           font_map ? g_object_ref (font_map) : NULL,
+                            g_object_unref);
+ 
+   gtk_widget_update_default_pango_context (widget);

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:55:53 +0100
+Subject: [PATCH] sidebar: Take the suffix of an item from its previous row
+
+An item that was removed and inserted again while its row had the focus
+lost its suffix. The window keeps the old row until the focus moves, so
+the suffix still belonged to it when the new row was created.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2443
+Packet: adw-sidebar-suffix-of-moved-item
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-sidebar.c b/src/adw-sidebar.c
+index 32e4c2965e90054cbd17a8dec896cc0b36087d15..99ee0f0386859cf4e6f3b70508d99c1caf5d6d9c 100644
+--- a/src/adw-sidebar.c
++++ b/src/adw-sidebar.c
+@@ -1336,6 +1336,20 @@ section_menu_model_notify_cb (AdwSidebarSection *section,
+   update_has_popup (self, item, row);
+ }
+ 
++static void
++release_suffix (AdwSidebarItem *item)
++{
++  GtkWidget *suffix = adw_sidebar_item_get_suffix (item);
++  GtkWidget *row = suffix ? gtk_widget_get_ancestor (suffix, GTK_TYPE_LIST_BOX_ROW) : NULL;
++
++  /* The window holds a removed row until it moves the focus away from it */
++  if (row && g_object_get_data (G_OBJECT (row), "-adw-sidebar-item") == item) {
++    g_signal_handlers_disconnect_by_data (item, row);
++    gtk_box_remove (GTK_BOX (gtk_widget_get_parent (suffix)), suffix);
++    g_object_set_data (G_OBJECT (row), "-adw-sidebar-item-suffix", NULL);
++  }
++}
++
+ static GtkWidget *
+ create_row (AdwSidebarItem *item,
+             AdwSidebar     *self)
+@@ -1392,6 +1406,7 @@ create_row (AdwSidebarItem *item,
+ 
+   g_object_set_data (G_OBJECT (row), "-adw-sidebar-box", box);
+ 
++  release_suffix (item);
+   g_signal_connect_object (item, "notify::suffix",
+                            G_CALLBACK (notify_suffix_cb), row, 0);
+   notify_suffix_cb (item, NULL, GTK_LIST_BOX_ROW (row));
+@@ -1617,6 +1632,7 @@ create_boxed_row (AdwSidebarItem *item,
+   notify_icon_cb (item, NULL, icon);
+   adw_action_row_add_prefix (ADW_ACTION_ROW (row), icon);
+ 
++  release_suffix (item);
+   g_signal_connect_object (item, "notify::suffix",
+                            G_CALLBACK (boxed_notify_suffix_cb), row, 0);
+   boxed_notify_suffix_cb (item, NULL, ADW_ACTION_ROW (row));

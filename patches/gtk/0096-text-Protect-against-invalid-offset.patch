@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:27:23 +0100
+Subject: [PATCH] text: Protect against invalid offset
+
+Avoid accessing invalid memory past the buffer size
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2630
+Packet: gtk-accessible-text-extents-end
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8400
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10409
+Applied-Upstream: main, commit:74fdfb104b64927a04bfd253c2be6070b0970f0c
+
+diff --git a/gtk/gtktext.c b/gtk/gtktext.c
+index 2bc47fc64199084dba5b9ae03ab9a25c29132c9f..70714035fea4bf127b7247f98a24481be82992bd 100644
+--- a/gtk/gtktext.c
++++ b/gtk/gtktext.c
+@@ -7762,15 +7762,22 @@ gtk_text_accessible_text_get_extents (GtkAccessibleText *self,
+                                       unsigned int       end,
+                                       graphene_rect_t   *extents)
+ {
+-  PangoLayout *layout = gtk_text_get_layout (GTK_TEXT (self));
++  PangoLayout *layout;
++  GtkEntryBuffer *buffer;
+   const char *text;
++  unsigned int length;
+   int lx, ly;
+   int range[2];
+   cairo_region_t *range_clip;
+   cairo_rectangle_int_t clip_rect;
+ 
++  buffer = get_buffer (GTK_TEXT (self));
++  length = gtk_entry_buffer_get_length (buffer);
++  if (start >= length || end >= length)
++    return FALSE;
++
+   layout = gtk_text_get_layout (GTK_TEXT (self));
+-  text = gtk_entry_buffer_get_text (get_buffer (GTK_TEXT (self)));
++  text = gtk_entry_buffer_get_text (buffer);
+   get_layout_position (GTK_TEXT (self), &lx, &ly);
+ 
+   range[0] = g_utf8_pointer_to_offset (text, text + start);

@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:59 +0100
+Subject: [PATCH] notebook: Rename the tab when its label changes
+
+The accessible name was only set when a page was inserted. With a label
+that was set later, the tab was still called Page 2.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2649
+Packet: gtk-notebook-tab-name-after-label-change
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtknotebook.c b/gtk/gtknotebook.c
+index 630605a21cbb05e43c4044194c299ab5c10e4d38..92b79620e1f6fa0f27244ccff7ffbc0bf349df7e 100644
+--- a/gtk/gtknotebook.c
++++ b/gtk/gtknotebook.c
+@@ -443,6 +443,8 @@ gtk_notebook_page_finalize (GObject *object)
+ }
+ 
+ 
++static void gtk_notebook_update_labels (GtkNotebook *notebook);
++
+ static void
+ gtk_notebook_page_set_property (GObject      *object,
+                                 guint         property_id,
+@@ -472,6 +474,8 @@ gtk_notebook_page_set_property (GObject      *object,
+       page->tab_text = g_value_dup_string (value);
+       if (page->default_tab && GTK_IS_LABEL (page->tab_label))
+         gtk_label_set_label (GTK_LABEL (page->tab_label), page->tab_text);
++      if (page->tab_widget)
++        gtk_notebook_update_labels (g_object_get_data (G_OBJECT (page->tab_widget), "notebook"));
+       break;
+ 
+     case CHILD_PROP_MENU_LABEL:
+@@ -904,7 +908,6 @@ static void     gtk_notebook_snapshot_tabs   (GtkGizmo         *gizmo,
+ /*** GtkNotebook Private Functions ***/
+ static void gtk_notebook_real_remove         (GtkNotebook      *notebook,
+                                               GList            *list);
+-static void gtk_notebook_update_labels       (GtkNotebook      *notebook);
+ static int gtk_notebook_timer                (GtkNotebook      *notebook);
+ static void gtk_notebook_set_scroll_timer    (GtkNotebook *notebook);
+ static int gtk_notebook_page_compare         (gconstpointer     a,
+@@ -4392,7 +4395,7 @@ gtk_notebook_real_remove (GtkNotebook *notebook,
+       page->last_focus_child = NULL;
+     }
+ 
+-  gtk_widget_unparent (page->tab_widget);
++  g_clear_pointer (&page->tab_widget, gtk_widget_unparent);
+ 
+   g_object_unref (page);
+ 
+@@ -6639,6 +6642,14 @@ gtk_notebook_set_tab_label (GtkNotebook *notebook,
+         }
+     }
+ 
++  if (page->tab_label)
++    gtk_accessible_update_relation (GTK_ACCESSIBLE (page->tab_widget),
++                                    GTK_ACCESSIBLE_RELATION_LABELLED_BY, page->tab_label, NULL,
++                                    -1);
++  else
++    gtk_accessible_reset_relation (GTK_ACCESSIBLE (page->tab_widget),
++                                   GTK_ACCESSIBLE_RELATION_LABELLED_BY);
++
+   if (page->tab_label)
+     page->mnemonic_activate_signal =
+       g_signal_connect (page->tab_label,

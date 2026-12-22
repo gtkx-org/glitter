@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:56:51 +0100
+Subject: [PATCH] sidebar, tab: Only prefer actions that the drop target takes
+
+Without a handler that returns an action, every action was preferred,
+which became a copy even when the target only takes a move. GDK then
+canceled the drop.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2721
+Packet: adw-drop-target-move-only
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-sidebar.c b/src/adw-sidebar.c
+index 99ee0f0386859cf4e6f3b70508d99c1caf5d6d9c..1c56044fae346b794f6d9d1ac4baca69055eccf9 100644
+--- a/src/adw-sidebar.c
++++ b/src/adw-sidebar.c
+@@ -969,7 +969,8 @@ drop_enter_cb (AdwSidebar    *self,
+   g_signal_emit (self, signals[SIGNAL_DROP_ENTER], 0,
+                  index, &self->preferred_action);
+ 
+-  self->preferred_action = make_action_unique (self->preferred_action);
++  self->preferred_action = make_action_unique (self->preferred_action &
++                                               gtk_drop_target_get_actions (target));
+ 
+   return self->preferred_action;
+ }
+@@ -996,7 +997,8 @@ drop_notify_value_cb (AdwSidebar    *self,
+                    index, value, &self->preferred_action);
+   }
+ 
+-  self->preferred_action = make_action_unique (self->preferred_action);
++  self->preferred_action = make_action_unique (self->preferred_action &
++                                               gtk_drop_target_get_actions (target));
+ }
+ 
+ static void
+diff --git a/src/adw-tab-thumbnail.c b/src/adw-tab-thumbnail.c
+index 0aabd0972155a999af7d968c3a7f5572396b735b..d53b117463c2ef55c78c9d3a153c1b34d2b43e05 100644
+--- a/src/adw-tab-thumbnail.c
++++ b/src/adw-tab-thumbnail.c
+@@ -234,7 +234,8 @@ extra_drag_enter_cb (AdwTabThumbnail *self)
+   const GValue *value = gtk_drop_target_get_value (self->drop_target);
+ 
+   g_signal_emit (self, signals[SIGNAL_EXTRA_DRAG_VALUE], 0, value, &self->preferred_action);
+-  self->preferred_action = make_action_unique (self->preferred_action);
++  self->preferred_action = make_action_unique (self->preferred_action &
++                                               gtk_drop_target_get_actions (self->drop_target));
+ 
+   return self->preferred_action;
+ }
+@@ -251,7 +252,8 @@ extra_drag_notify_value_cb (AdwTabThumbnail *self)
+   const GValue *value = gtk_drop_target_get_value (self->drop_target);
+ 
+   g_signal_emit (self, signals[SIGNAL_EXTRA_DRAG_VALUE], 0, value, &self->preferred_action);
+-  self->preferred_action = make_action_unique (self->preferred_action);
++  self->preferred_action = make_action_unique (self->preferred_action &
++                                               gtk_drop_target_get_actions (self->drop_target));
+ }
+ 
+ static void
+diff --git a/src/adw-tab.c b/src/adw-tab.c
+index 896982bed9bb1d56a6e35c6d64224d53c1585b0a..f09cac585902e26e1f67bce1f72f7ebbe487e6f3 100644
+--- a/src/adw-tab.c
++++ b/src/adw-tab.c
+@@ -373,7 +373,8 @@ extra_drag_enter_cb (AdwTab *self)
+   const GValue *value = gtk_drop_target_get_value (self->drop_target);
+ 
+   g_signal_emit (self, signals[SIGNAL_EXTRA_DRAG_VALUE], 0, value, &self->preferred_action);
+-  self->preferred_action = make_action_unique (self->preferred_action);
++  self->preferred_action = make_action_unique (self->preferred_action &
++                                               gtk_drop_target_get_actions (self->drop_target));
+ 
+   return self->preferred_action;
+ }
+@@ -390,7 +391,8 @@ extra_drag_notify_value_cb (AdwTab *self)
+   const GValue *value = gtk_drop_target_get_value (self->drop_target);
+ 
+   g_signal_emit (self, signals[SIGNAL_EXTRA_DRAG_VALUE], 0, value, &self->preferred_action);
+-  self->preferred_action = make_action_unique (self->preferred_action);
++  self->preferred_action = make_action_unique (self->preferred_action &
++                                               gtk_drop_target_get_actions (self->drop_target));
+ }
+ 
+ static gboolean

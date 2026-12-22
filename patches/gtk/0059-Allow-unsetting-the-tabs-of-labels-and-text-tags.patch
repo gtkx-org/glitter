@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:02 +0100
+Subject: [PATCH] Allow unsetting the tabs of labels and text tags
+
+Both take NULL, but logged a critical for it.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1931
+Packet: gtk-unset-tabs
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklabel.c b/gtk/gtklabel.c
+index 51b1c65067dc193a1beb12163444824c2fe6b4dc..c60d22610548932ce62bead5da262742d9e14f04 100644
+--- a/gtk/gtklabel.c
++++ b/gtk/gtklabel.c
+@@ -6270,7 +6270,7 @@ gtk_label_set_tabs (GtkLabel      *self,
+ 
+   if (self->tabs)
+     pango_tab_array_free (self->tabs);
+-  self->tabs = pango_tab_array_copy (tabs);
++  self->tabs = tabs ? pango_tab_array_copy (tabs) : NULL;
+ 
+   gtk_label_clear_layout (self);
+   g_object_notify_by_pspec (G_OBJECT (self), label_props[PROP_TABS]);
+diff --git a/gtk/gtktextattributes.c b/gtk/gtktextattributes.c
+index 5c56c1aa4c54dd6a70262c8764190d3c954c8459..32a8fdd39d34784c28636909fb33406d0fded83b 100644
+--- a/gtk/gtktextattributes.c
++++ b/gtk/gtktextattributes.c
+@@ -394,7 +394,7 @@ _gtk_text_attributes_fill_from_tags (GtkTextAttributes *dest,
+         {
+           if (dest->tabs)
+             pango_tab_array_free (dest->tabs);
+-          dest->tabs = pango_tab_array_copy (vals->tabs);
++          dest->tabs = vals->tabs ? pango_tab_array_copy (vals->tabs) : NULL;
+         }
+ 
+       if (tag->priv->wrap_mode_set)
+diff --git a/gtk/gtktexttag.c b/gtk/gtktexttag.c
+index 838d407ccccebafc925ec0dfc0897a29ce330099..a83e33bb4cbaa6955971e49acded59ecbba17e13 100644
+--- a/gtk/gtktexttag.c
++++ b/gtk/gtktexttag.c
+@@ -1795,8 +1795,7 @@ gtk_text_tag_set_property (GObject      *object,
+         pango_tab_array_free (priv->values->tabs);
+ 
+       /* FIXME I'm not sure if this is a memleak or not */
+-      priv->values->tabs =
+-        pango_tab_array_copy (g_value_get_boxed (value));
++      priv->values->tabs = g_value_dup_boxed (value);
+ 
+       g_object_notify (object, "tabs-set");
+       

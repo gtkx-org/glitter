@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:09:58 +0100
+Subject: [PATCH] builderscope: Mark the object of create_closure as nullable
+
+GtkBuilder passes NULL for every signal that has no object attribute, but
+the virtual function has no annotations. Implementations in language
+bindings expect an object then.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2125
+Packet: gtk-builder-scope-closure-object
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkbuilderscope.h b/gtk/gtkbuilderscope.h
+index d1a005993f4c84798352d138b5b144cf6b0cc92e..cf71589745f8e18064576541454cde2ba8787948 100644
+--- a/gtk/gtkbuilderscope.h
++++ b/gtk/gtkbuilderscope.h
+@@ -83,6 +83,21 @@ struct _GtkBuilderScopeInterface
+                                                                  GtkBuilder             *builder,
+                                                                  const char             *function_name);
+ 
++  /**
++   * GtkBuilderScopeInterface::create_closure:
++   * @self: the builder scope
++   * @builder: the builder
++   * @function_name: name of the function to look up
++   * @flags: closure creation flags
++   * @object: (nullable): object to create the closure with
++   * @error: return location for an error
++   *
++   * Creates a closure with the given arguments.
++   *
++   * See [method@Gtk.Builder.create_closure] for more details on those.
++   *
++   * Returns: (transfer full): a new closure for invoking @function_name
++   */
+   GClosure *            (* create_closure)                      (GtkBuilderScope        *self,
+                                                                  GtkBuilder             *builder,
+                                                                  const char             *function_name,

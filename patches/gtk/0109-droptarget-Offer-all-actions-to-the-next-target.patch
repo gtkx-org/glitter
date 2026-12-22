@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:30:04 +0100
+Subject: [PATCH] droptarget: Offer all actions to the next target
+
+On Wayland, the actions of a drop are the one that the compositor
+selected last. A target that only takes another action refused the drop
+when the pointer came from a target in the same window.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2282
+Packet: gtk-drop-actions-after-other-target
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/wayland/gdkdrop-wayland.c b/gdk/wayland/gdkdrop-wayland.c
+index 78f9b4810fc70f5dc146203f25e709553464f431..ca18ce065c9c7b57e51653eb21501a8372068ae8 100644
+--- a/gdk/wayland/gdkdrop-wayland.c
++++ b/gdk/wayland/gdkdrop-wayland.c
+@@ -143,6 +143,8 @@ gdk_wayland_drop_commit_status (GdkWaylandDrop *wayland_drop,
+   gdk_wayland_drop_drop_set_status (wayland_drop, actions != 0);
+ }
+ 
++static void gdk_wayland_drop_update_actions (GdkWaylandDrop *drop);
++
+ static void
+ gdk_wayland_drop_status (GdkDrop       *drop,
+                          GdkDragAction  actions,
+@@ -151,6 +153,12 @@ gdk_wayland_drop_status (GdkDrop       *drop,
+   GdkWaylandDrop *wayland_drop = GDK_WAYLAND_DROP (drop);
+ 
+   gdk_wayland_drop_commit_status (wayland_drop, actions, preferred);
++
++  if (actions == 0)
++    {
++      wayland_drop->action = 0;
++      gdk_wayland_drop_update_actions (wayland_drop);
++    }
+ }
+ 
+ static void
+diff --git a/gtk/gtkdrop.c b/gtk/gtkdrop.c
+index ee3788aae8205005cf930748d3467ff404449c47..f06d4f974529808933f951e6b4d6504f6f467861 100644
+--- a/gtk/gtkdrop.c
++++ b/gtk/gtkdrop.c
+@@ -110,4 +110,18 @@ gtk_drop_status (GdkDrop       *drop,
+   self->waiting = FALSE;
+   return TRUE;
+ }
++
++/* The actions of a drop are narrowed to the one that was selected for the
++ * target the pointer leaves. Let the next target see all of them.
++ */
++void
++gtk_drop_reset_status (GdkDrop *drop)
++{
++  GtkDrop *self;
++
++  self = gtk_drop_lookup (drop);
++
++  if (self->waiting)
++    gdk_drop_status (drop, 0, 0);
++}
+                      
+diff --git a/gtk/gtkdropprivate.h b/gtk/gtkdropprivate.h
+index 0296af6bfc2b9335ff41339428b402232434b0e4..babc30d83928644cdb526979e359e559d9c76f13 100644
+--- a/gtk/gtkdropprivate.h
++++ b/gtk/gtkdropprivate.h
+@@ -31,6 +31,7 @@ void                    gtk_drop_end_event                      (GdkDrop
+ gboolean                gtk_drop_status                         (GdkDrop                *drop,
+                                                                  GdkDragAction           actions,
+                                                                  GdkDragAction           preferred_action);
++void                    gtk_drop_reset_status                   (GdkDrop                *drop);
+ 
+ G_END_DECLS
+ 
+diff --git a/gtk/gtkdroptarget.c b/gtk/gtkdroptarget.c
+index db4d13c10fc4cec4f58fe2c78e60aae14e594722..3c7889e0cbecf6e5b13a97ff6d4a0ca82725afe8 100644
+--- a/gtk/gtkdroptarget.c
++++ b/gtk/gtkdroptarget.c
+@@ -561,7 +561,10 @@ gtk_drop_target_handle_crossing (GtkEventController    *controller,
+         return;
+ 
+       if (!self->dropping)
+-        gtk_drop_target_end_drop (self);
++        {
++          gtk_drop_reset_status (self->drop);
++          gtk_drop_target_end_drop (self);
++        }
+ 
+       gtk_widget_unset_state_flags (widget, GTK_STATE_FLAG_DROP_ACTIVE);
+     }
+diff --git a/gtk/gtkdroptargetasync.c b/gtk/gtkdroptargetasync.c
+index aa1602146b8889b83abd18cb208c69eacd360278..7accb35ec1c0f0ba5e44aa1014e826bf2e5aa923 100644
+--- a/gtk/gtkdroptargetasync.c
++++ b/gtk/gtkdroptargetasync.c
+@@ -308,6 +308,7 @@ gtk_drop_target_async_handle_crossing (GtkEventController    *controller,
+         return;
+ 
+       g_signal_emit (self, signals[DRAG_LEAVE], 0, self->drop);
++      gtk_drop_reset_status (self->drop);
+       g_clear_object (&self->drop);
+       gtk_widget_unset_state_flags (widget, GTK_STATE_FLAG_DROP_ACTIVE);
+     }

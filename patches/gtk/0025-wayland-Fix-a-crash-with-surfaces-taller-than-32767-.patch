@@ -10,6 +10,7 @@ drawing to it crashes.
 Clamp the size of the image surface. The buffer keeps the full size, so
 the part of the surface beyond the limit is transparent.
 
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1508
 Packet: gtk-wayland-shm-oversized-buffer-crash
 Forwarded: no
 Applied-Upstream: no

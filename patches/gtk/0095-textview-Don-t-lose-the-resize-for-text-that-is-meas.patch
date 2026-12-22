@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:58 +0100
+Subject: [PATCH] textview: Don't lose the resize for text that is measured
+ late
+
+The view measures its text while it is allocated, and a resize that is
+queued then is lost. A view with a single paragraph had no height until
+something else resized it.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2616
+Packet: gtk-text-view-single-paragraph-height
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/4841
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 26c51e7e6935d491295e2333a319f790c0bc86ae..fada3ddce1e5f9165adeabc0cfcd66702a6cade3 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -271,6 +271,10 @@ struct _GtkTextViewPrivate
+ 
+   guint scroll_timeout;
+ 
++  /* Whether a resize has to wait until the view is allocated */
++  guint in_size_allocate : 1;
++  guint needs_resize : 1;
++
+   guint first_validate_idle;        /* Idle to revalidate onscreen portion, runs before resize */
+   guint incremental_validate_idle;  /* Idle to revalidate offscreen portions, runs after redraw */
+ 
+@@ -4864,6 +4868,8 @@ gtk_text_view_size_allocate (GtkWidget *widget,
+ 
+   DV(g_print(G_STRLOC"\n"));
+ 
++  priv->in_size_allocate = TRUE;
++
+   gtk_text_view_measure_borders (text_view, &priv->border_window_size);
+ 
+   /* distribute width/height among child windows. Ensure all
+@@ -4958,6 +4964,8 @@ gtk_text_view_size_allocate (GtkWidget *widget,
+    */
+   gtk_text_view_flush_first_validate (text_view);
+ 
++  priv->in_size_allocate = FALSE;
++
+   chooser = g_object_get_data (G_OBJECT (text_view), "gtk-emoji-chooser");
+   if (chooser)
+     gtk_popover_present (GTK_POPOVER (chooser));
+@@ -5101,6 +5109,12 @@ incremental_validate_callback (gpointer data)
+ 
+   gtk_text_view_update_adjustments (text_view);
+ 
++  if (text_view->priv->needs_resize)
++    {
++      text_view->priv->needs_resize = FALSE;
++      gtk_widget_queue_resize (GTK_WIDGET (text_view));
++    }
++
+   if (gtk_text_layout_is_valid (text_view->priv->layout))
+     {
+       text_view->priv->incremental_validate_idle = 0;
+@@ -5219,7 +5233,13 @@ changed_handler (GtkTextLayout     *layout,
+           gtk_text_view_update_child_allocation (text_view, ac, x_offset, y_offset);
+         }
+ 
+-      gtk_widget_queue_resize (widget);
++      /* A resize that is queued during an allocation is lost. The idle that
++       * validates the rest of the text queues it.
++       */
++      if (priv->in_size_allocate)
++        priv->needs_resize = TRUE;
++      else
++        gtk_widget_queue_resize (widget);
+     }
+ }
+ 

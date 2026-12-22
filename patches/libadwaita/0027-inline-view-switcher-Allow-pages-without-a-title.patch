@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:57:06 +0100
+Subject: [PATCH] inline-view-switcher: Allow pages without a title
+
+The title of a page is nullable and unset by default, but showing only
+icons escaped it for the tooltip without checking it.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2828
+Packet: adw-inline-view-switcher-untitled-page
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-inline-view-switcher.c b/src/adw-inline-view-switcher.c
+index 71a09ffab818c38a725b565cc490e1b9da070614..506f7cabe0d689cfbdc2793ca3683b9f37f6ee21 100644
+--- a/src/adw-inline-view-switcher.c
++++ b/src/adw-inline-view-switcher.c
+@@ -172,13 +172,13 @@ update_tooltip (AdwToggle        *toggle,
+   if (!toggle)
+     return;
+ 
+-  if (self->display_mode != ADW_INLINE_VIEW_SWITCHER_ICONS) {
++  title = adw_view_stack_page_get_title (page);
++
++  if (!title || self->display_mode != ADW_INLINE_VIEW_SWITCHER_ICONS) {
+     adw_toggle_set_tooltip (toggle, "");
+     return;
+   }
+ 
+-  title = adw_view_stack_page_get_title (page);
+-
+   if (adw_view_stack_page_get_use_underline (page))
+     stripped_title = adw_strip_mnemonic (title);
+   else

@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:55:29 +0100
+Subject: [PATCH] animation: Fix the transfer annotation of the constructors
+
+adw_timed_animation_new() and adw_spring_animation_new() return the new
+reference from g_object_new(), which the caller owns.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1370
+Packet: adw-animation-constructor-transfer
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-spring-animation.c b/src/adw-spring-animation.c
+index 481af8051ac5cfacd27b27f2eb1c63596faf61ce..308f0e89fbb72a3d441795146c8c89c142caf929 100644
+--- a/src/adw-spring-animation.c
++++ b/src/adw-spring-animation.c
+@@ -541,7 +541,7 @@ adw_spring_animation_init (AdwSpringAnimation *self)
+  * The animation will animate @target from @from to @to with the dynamics of a
+  * spring described by @spring_params.
+  *
+- * Returns: (transfer none): the newly created animation
++ * Returns: (transfer full): the newly created animation
+  */
+ AdwAnimation *
+ adw_spring_animation_new (GtkWidget         *widget,
+diff --git a/src/adw-timed-animation.c b/src/adw-timed-animation.c
+index 6a8e9711fff43e323d067418e52d19d304a6abe9..2c7343090a5d1bce6b0909e456e795e3dcbd5620 100644
+--- a/src/adw-timed-animation.c
++++ b/src/adw-timed-animation.c
+@@ -328,7 +328,7 @@ adw_timed_animation_init (AdwTimedAnimation *self)
+  * Creates a new `AdwTimedAnimation` on @widget to animate @target from @from
+  * to @to.
+  *
+- * Returns: (transfer none): the newly created animation
++ * Returns: (transfer full): the newly created animation
+  */
+ AdwAnimation *
+ adw_timed_animation_new (GtkWidget          *widget,

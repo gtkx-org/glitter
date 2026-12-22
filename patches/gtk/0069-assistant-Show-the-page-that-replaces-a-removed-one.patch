@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:32 +0100
+Subject: [PATCH] assistant: Show the page that replaces a removed one
+
+When the last page was removed while it was current, the first page
+became the current one, but the title and the contents did not change and
+prepare was not emitted.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2046
+Packet: gtk-assistant-page-after-removal
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkassistant.c b/gtk/deprecated/gtkassistant.c
+index 4a1c3b7655305029e81506e5411d8c2275f703ab..3c3922cc6513105733f486df17ba619f677d5d63 100644
+--- a/gtk/deprecated/gtkassistant.c
++++ b/gtk/deprecated/gtkassistant.c
+@@ -1150,14 +1150,12 @@ assistant_remove_page (GtkAssistant *assistant,
+           page_node = assistant->pages;
+ 
+           while (page_node &&
+-                 !gtk_widget_get_visible (((GtkAssistantPage *) page_node->data)->page))
+-            page_node = page_node->next;
+-
+-          if (page_node == element)
++                 (page_node == element ||
++                  !gtk_widget_get_visible (((GtkAssistantPage *) page_node->data)->page)))
+             page_node = page_node->next;
+ 
+           if (page_node)
+-            assistant->current_page = page_node->data;
++            set_current_page (assistant, g_list_position (assistant->pages, page_node));
+           else
+             assistant->current_page = NULL;
+         }

@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:34 +0100
+Subject: [PATCH] filedialog: Return NULL if no encoding was selected
+
+That is what the documentation says, but the functions returned
+"automatic", which is not an encoding. Annotate the parameters as
+nullable too.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2595
+Packet: gtk-file-dialog-automatic-encoding
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfiledialog.c b/gtk/gtkfiledialog.c
+index 37001747deb4c10124634543f6386d425a742f3d..661aae98e63565f881269e4937a330a814098aa3 100644
+--- a/gtk/gtkfiledialog.c
++++ b/gtk/gtkfiledialog.c
+@@ -1440,7 +1440,7 @@ G_GNUC_END_IGNORE_DEPRECATIONS
+  * gtk_file_dialog_open_text_file_finish:
+  * @self: a `GtkFileDialog`
+  * @result: a `GAsyncResult`
+- * @encoding: (out) (transfer none): return location for the text encoding to use
++ * @encoding: (out) (nullable) (transfer none): return location for the text encoding to use
+  * @error: return location for a [enum@Gtk.DialogError] error
+  *
+  * Finishes the [method@Gtk.FileDialog.open_text_file] call
+@@ -1560,7 +1560,7 @@ G_GNUC_END_IGNORE_DEPRECATIONS
+  * gtk_file_dialog_open_multiple_text_files_finish:
+  * @self: a file dialog
+  * @result: the result
+- * @encoding: (out) (transfer none): return location for the text encoding to use
++ * @encoding: (out) (nullable) (transfer none): return location for the text encoding to use
+  * @error: return location for a [enum@Gtk.DialogError] error
+  *
+  * Finishes the [method@Gtk.FileDialog.open] call.
+@@ -1686,7 +1686,7 @@ G_GNUC_END_IGNORE_DEPRECATIONS
+  * gtk_file_dialog_save_text_file_finish:
+  * @self: a `GtkFileDialog`
+  * @result: a `GAsyncResult`
+- * @encoding: (out) (transfer none): return location for the text encoding to use
++ * @encoding: (out) (nullable) (transfer none): return location for the text encoding to use
+  * @line_ending: (out) (transfer none): return location for the line endings to use
+  * @error: return location for a [enum@Gtk.DialogError] error
+  *
+diff --git a/gtk/gtktextencoding.c b/gtk/gtktextencoding.c
+index 5826cd235250b5a2c7b004f162fc02fb3b0e1621..e4923504a628d53cdd9cf3be2f4e90d771981d38 100644
+--- a/gtk/gtktextencoding.c
++++ b/gtk/gtktextencoding.c
+@@ -144,7 +144,8 @@ gtk_text_encoding_get_labels (void)
+ const char *
+ gtk_text_encoding_from_name (const char *name)
+ {
+-  for (guint i = 0; i < G_N_ELEMENTS (gtk_text_encodings); i++)
++  /* The first one is not an encoding */
++  for (guint i = 1; i < G_N_ELEMENTS (gtk_text_encodings); i++)
+     {
+       if (strcmp (name, gtk_text_encodings[i].charset) == 0)
+         return gtk_text_encodings[i].charset;

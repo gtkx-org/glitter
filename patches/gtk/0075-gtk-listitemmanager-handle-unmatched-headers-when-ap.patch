@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:18:58 +0100
+Subject: [PATCH] gtk/listitemmanager: handle unmatched headers when appending
+ to sections
+
+Fixes: #8542
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2731
+Packet: gtk-list-append-to-section
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8542
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10674
+Applied-Upstream: main, commit:fd669bc80530023544398ef12978386ab9bfe6fb
+
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index e843d9045692040cb5ce2e9113e63598c65f2791..3233db7d544e49a65b0e93df22ec062d50206e56 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -982,7 +982,7 @@ gtk_list_item_manager_add_items (GtkListItemManager *self,
+     {
+       GtkListTile *section = gtk_list_tile_get_previous_skip (tile);
+ 
+-      if (section != NULL && section->type == GTK_LIST_TILE_HEADER)
++      if (section != NULL && gtk_list_tile_is_header (section))
+         {
+           guint start, end;
+           GtkListTile *footer = gtk_list_tile_get_footer (self, section);
+diff --git a/testsuite/gtk/listitemmanager.c b/testsuite/gtk/listitemmanager.c
+index 99e8fddb6d79936d3e8d3716276bc7d28ad9b2d7..fe9055abfebad42eb4f965fdb2947c288a7e21b5 100644
+--- a/testsuite/gtk/listitemmanager.c
++++ b/testsuite/gtk/listitemmanager.c
+@@ -379,6 +379,50 @@ test_create_with_items (void)
+   gtk_window_destroy (GTK_WINDOW (widget));
+ }
+ 
++static void
++test_append_to_section (void)
++{
++  const char *strings[] = { "A", "B", "C", NULL };
++  GtkListItemTracker *tracker;
++  GtkListItemManager *items;
++  GtkStringList *source;
++  GtkNoSelection *selection;
++  GListStore *store;
++  GtkWidget *widget;
++  guint i;
++
++  widget = gtk_window_new ();
++  items = gtk_list_item_manager_new (widget,
++                                     split_simple,
++                                     create_simple_item,
++                                     prepare_simple,
++                                     create_simple_header);
++  g_object_set_data_full (G_OBJECT (widget), "the-items", items, g_object_unref);
++
++  store = g_list_store_new (G_TYPE_OBJECT);
++  for (i = 0; i < 3; i++)
++    {
++      source = gtk_string_list_new (strings);
++      g_list_store_append (store, source);
++      g_object_unref (source);
++    }
++  source = g_list_model_get_item (G_LIST_MODEL (store), 1);
++  selection = gtk_no_selection_new (G_LIST_MODEL (gtk_flatten_list_model_new (G_LIST_MODEL (store))));
++  gtk_list_item_manager_set_model (items, GTK_SELECTION_MODEL (selection));
++  gtk_list_item_manager_set_has_sections (items, TRUE);
++  tracker = gtk_list_item_tracker_new (items);
++  gtk_list_item_tracker_set_position (items, tracker, 5, 0, 0);
++  check_list_item_manager (items, widget, &tracker, 1);
++
++  gtk_string_list_append (source, "D");
++  check_list_item_manager (items, widget, &tracker, 1);
++
++  gtk_list_item_tracker_free (items, tracker);
++  g_object_unref (source);
++  g_object_unref (selection);
++  gtk_window_destroy (GTK_WINDOW (widget));
++}
++
+ #define N_TRACKERS 3
+ #define N_WIDGETS_PER_TRACKER 10
+ #define N_RUNS 500
+@@ -712,6 +756,7 @@ main (int argc, char *argv[])
+ 
+   g_test_add_func ("/listitemmanager/create", test_create);
+   g_test_add_func ("/listitemmanager/create_with_items", test_create_with_items);
++  g_test_add_func ("/listitemmanager/append-to-section", test_append_to_section);
+   g_test_add_func ("/listitemmanager/exhaustive", test_exhaustive);
+   g_test_add_func ("/listitemmanager/scroll-in-notify-upper", test_scroll_in_notify_upper);
+   g_test_add_func ("/listitemmanager/scroll-to-higher-item", test_scroll_to_higher_item);

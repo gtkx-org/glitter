@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:55:53 +0100
+Subject: [PATCH] sidebar: Open the menu of a section from the keyboard
+
+The menu.popup action was only enabled when the sidebar itself had a
+menu model, so Shift+F10 and the Menu key could not open a menu that
+only a section has.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2392
+Packet: adw-sidebar-section-menu-keys
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-sidebar.c b/src/adw-sidebar.c
+index 69db0e650b1c3d3dae783e76e031ac5576ebf7d1..51093bdc94e3dd020021fcf5d94c7c5b11d47d4c 100644
+--- a/src/adw-sidebar.c
++++ b/src/adw-sidebar.c
+@@ -1232,6 +1232,18 @@ setup_context_menu (AdwSidebar     *self,
+   update_has_popup (self, item, row);
+ }
+ 
++static void
++update_menu_popup_enabled (AdwSidebar *self)
++{
++  gboolean enabled = self->menu_model != NULL;
++  guint i;
++
++  for (i = 0; i < self->sections->len && !enabled; i++)
++    enabled = adw_sidebar_section_get_menu_model (g_ptr_array_index (self->sections, i)) != NULL;
++
++  gtk_widget_action_set_enabled (GTK_WIDGET (self), "menu.popup", enabled);
++}
++
+ static void
+ popup_menu_cb (GtkWidget  *widget,
+                const char *action_name,
+@@ -3076,6 +3088,10 @@ adw_sidebar_insert (AdwSidebar        *self,
+ 
+   adw_sidebar_section_set_sidebar (section, self);
+ 
++  g_signal_connect_object (section, "notify::menu-model",
++                           G_CALLBACK (update_menu_popup_enabled), self,
++                           G_CONNECT_SWAPPED);
++
+   if (position < 0 || position >= self->sections->len) {
+     g_ptr_array_add (self->sections, section);
+     g_list_model_items_changed (self->sections_model, self->sections->len - 1, 0, 1);
+@@ -3085,6 +3101,8 @@ adw_sidebar_insert (AdwSidebar        *self,
+   }
+ 
+   g_object_notify_by_pspec (G_OBJECT (self->sections_model), sections_props[SECTIONS_PROP_N_ITEMS]);
++
++  update_menu_popup_enabled (self);
+ }
+ 
+ /**
+@@ -3120,10 +3138,13 @@ adw_sidebar_remove (AdwSidebar        *self,
+   g_list_model_items_changed (self->sections_model, index, 1, 0);
+   g_object_notify_by_pspec (G_OBJECT (self->sections_model), sections_props[SECTIONS_PROP_N_ITEMS]);
+ 
++  g_signal_handlers_disconnect_by_func (section, update_menu_popup_enabled, self);
+   adw_sidebar_section_set_sidebar (section, NULL);
+   adw_sidebar_section_set_first_index (section, 0);
+ 
+   g_object_unref (section);
++
++  update_menu_popup_enabled (self);
+ }
+ 
+ /**
+@@ -3153,11 +3174,14 @@ adw_sidebar_remove_all (AdwSidebar *self)
+   for (i = 0; i < len; i++) {
+     AdwSidebarSection *section = g_ptr_array_index (old_sections, i);
+ 
++    g_signal_handlers_disconnect_by_func (section, update_menu_popup_enabled, self);
+     adw_sidebar_section_set_sidebar (section, NULL);
+     adw_sidebar_section_set_first_index (section, 0);
+   }
+ 
+   g_ptr_array_unref (old_sections);
++
++  update_menu_popup_enabled (self);
+ }
+ 
+ /**
+@@ -3286,7 +3310,7 @@ adw_sidebar_set_menu_model (AdwSidebar *self,
+ 
+   g_set_object (&self->menu_model, menu_model);
+ 
+-  gtk_widget_action_set_enabled (GTK_WIDGET (self), "menu.popup", !!self->menu_model);
++  update_menu_popup_enabled (self);
+ 
+   foreach_row (self, update_has_popup);
+ 

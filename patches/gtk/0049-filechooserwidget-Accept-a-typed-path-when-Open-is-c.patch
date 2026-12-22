@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:13:51 +0100
+Subject: [PATCH] filechooserwidget: Accept a typed path when Open is clicked
+
+A click moves the focus to the button, so the file chooser looks at the
+widget that had the focus before. It compared it with the location entry,
+but the text inside of the entry has the focus. The path was ignored
+then.
+
+The same goes for the search entry.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1346
+Packet: gtk-file-chooser-open-typed-path
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilechooserwidget.c b/gtk/gtkfilechooserwidget.c
+index dcdba297019d4ce073021280e06f7bbc8e23d104..c14fb81febecf06391d467bb0b13c563d6795b7f 100644
+--- a/gtk/gtkfilechooserwidget.c
++++ b/gtk/gtkfilechooserwidget.c
+@@ -3143,6 +3143,18 @@ gtk_file_chooser_widget_dispose (GObject *object)
+   G_OBJECT_CLASS (gtk_file_chooser_widget_parent_class)->dispose (object);
+ }
+ 
++/* Whether the last-focused widget is @widget or inside of it, as the text
++ * of an entry is.
++ */
++static gboolean
++last_focus_is_within (GtkFileChooserWidget *impl,
++                      GtkWidget            *widget)
++{
++  return impl->toplevel_last_focus_widget != NULL &&
++         (impl->toplevel_last_focus_widget == widget ||
++          gtk_widget_is_ancestor (impl->toplevel_last_focus_widget, widget));
++}
++
+ /* Handler for GtkWindow::set-focus; this is where we save the last-focused
+  * widget on our toplevel.  See gtk_file_chooser_widget_hierarchy_changed()
+  */
+@@ -4787,7 +4799,7 @@ gtk_file_chooser_widget_get_files (GtkFileChooser *chooser)
+     }
+   else if (impl->toplevel_last_focus_widget == get_current_view_widget (impl))
+     goto file_list;
+-  else if (impl->location_entry && impl->toplevel_last_focus_widget == impl->location_entry)
++  else if (impl->location_entry && last_focus_is_within (impl, impl->location_entry))
+     goto file_entry;
+   else
+     {
+@@ -5620,12 +5632,12 @@ gtk_file_chooser_widget_should_respond (GtkFileChooserWidget *impl)
+        */
+       goto file_list;
+     }
+-  else if (impl->operation_mode == OPERATION_MODE_SEARCH && impl->toplevel_last_focus_widget == impl->search_entry)
++  else if (impl->operation_mode == OPERATION_MODE_SEARCH && last_focus_is_within (impl, impl->search_entry))
+     {
+       search_entry_activate_cb (impl);
+       return FALSE;
+     }
+-  else if (impl->location_entry && impl->toplevel_last_focus_widget == impl->location_entry)
++  else if (impl->location_entry && last_focus_is_within (impl, impl->location_entry))
+     {
+       /* The focus is on a dialog's action area button, *and* the widget that
+        * was focused immediately before it is the location entry.

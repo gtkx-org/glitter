@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:56:51 +0100
+Subject: [PATCH] Empty list models before they report the removal in dispose
+
+The models of the tab view, the navigation view and the toggle group
+emitted items-changed for the removal of every item while they still
+counted them, which crashed a list view that showed them.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2658
+Packet: adw-pages-removed-in-dispose
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-navigation-view.c b/src/adw-navigation-view.c
+index b99d34bd3f69891d24baf1edc4a8b9cbec0afddd..ac5e379abb583ea692273b2d6c3489ab0ba82244 100644
+--- a/src/adw-navigation-view.c
++++ b/src/adw-navigation-view.c
+@@ -1775,8 +1775,10 @@ adw_navigation_view_dispose (GObject *object)
+   GtkWidget *child;
+ 
+   if (self->navigation_stack_model) {
+-    g_list_model_items_changed (self->navigation_stack_model, 0,
+-                                g_list_model_get_n_items (G_LIST_MODEL (self->navigation_stack)), 0);
++    guint n_items = g_list_model_get_n_items (G_LIST_MODEL (self->navigation_stack));
++
++    g_list_store_remove_all (self->navigation_stack);
++    g_list_model_items_changed (self->navigation_stack_model, 0, n_items, 0);
+     g_object_notify_by_pspec (G_OBJECT (self->navigation_stack_model), model_props[MODEL_PROP_N_ITEMS]);
+   }
+ 
+diff --git a/src/adw-tab-view.c b/src/adw-tab-view.c
+index f09003c30aa7f811581d6481c2201da6c263e3c3..336ef28642a710e2f774a661e97b047dda1b2de6 100644
+--- a/src/adw-tab-view.c
++++ b/src/adw-tab-view.c
+@@ -2389,6 +2389,7 @@ static void
+ adw_tab_view_dispose (GObject *object)
+ {
+   AdwTabView *self = ADW_TAB_VIEW (object);
++  int n_pages;
+ 
+   if (self->unmap_extra_pages_cb) {
+     g_source_remove (self->unmap_extra_pages_cb);
+@@ -2397,10 +2398,7 @@ adw_tab_view_dispose (GObject *object)
+ 
+   g_clear_handle_id (&self->draw_overview_pages_id, g_source_remove);
+ 
+-  if (self->pages) {
+-    g_list_model_items_changed (G_LIST_MODEL (self->pages), 0, self->n_pages, 0);
+-    g_object_notify_by_pspec (G_OBJECT (self->pages), pages_props[PAGES_PROP_N_ITEMS]);
+-  }
++  n_pages = self->n_pages;
+ 
+   while (self->n_pages) {
+     AdwTabPage *page = adw_tab_view_get_nth_page (self, 0);
+@@ -2408,6 +2406,11 @@ adw_tab_view_dispose (GObject *object)
+     detach_page (self, page, TRUE);
+   }
+ 
++  if (self->pages) {
++    g_list_model_items_changed (G_LIST_MODEL (self->pages), 0, n_pages, 0);
++    g_object_notify_by_pspec (G_OBJECT (self->pages), pages_props[PAGES_PROP_N_ITEMS]);
++  }
++
+   g_clear_object (&self->children);
+ 
+   G_OBJECT_CLASS (adw_tab_view_parent_class)->dispose (object);
+diff --git a/src/adw-toggle-group.c b/src/adw-toggle-group.c
+index e1f64402d2703da28e9efba1c599b06a6f84e93c..99c9da0218318b9d6a0487ed927ededc4f5a8151 100644
+--- a/src/adw-toggle-group.c
++++ b/src/adw-toggle-group.c
+@@ -1010,13 +1010,6 @@ adw_toggle_group_dispose (GObject *object)
+   AdwToggleGroup *self = ADW_TOGGLE_GROUP (object);
+   int i;
+ 
+-  if (self->toggles_model) {
+-    g_list_model_items_changed (G_LIST_MODEL (self->toggles_model), 0,
+-                                self->toggles->len, 0);
+-    g_object_notify_by_pspec (G_OBJECT (self->toggles_model),
+-                              toggle_props[TOGGLES_PROP_N_ITEMS]);
+-  }
+-
+   for (i = 0; i < self->toggles->len; i++) {
+     AdwToggle *toggle = g_ptr_array_index (self->toggles, i);
+ 
+@@ -1024,6 +1017,15 @@ adw_toggle_group_dispose (GObject *object)
+     g_clear_pointer (&toggle->separator, gtk_widget_unparent);
+   }
+ 
++  if (self->toggles_model) {
++    guint n_toggles = self->toggles->len;
++
++    g_ptr_array_set_size (self->toggles, 0);
++    g_list_model_items_changed (G_LIST_MODEL (self->toggles_model), 0, n_toggles, 0);
++    g_object_notify_by_pspec (G_OBJECT (self->toggles_model),
++                              toggle_props[TOGGLES_PROP_N_ITEMS]);
++  }
++
+   g_clear_object (&self->size_group);
+   g_clear_pointer (&self->toggles, g_ptr_array_unref);
+   g_clear_pointer (&self->name_to_toggle, g_hash_table_unref);

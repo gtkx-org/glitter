@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:56:51 +0100
+Subject: [PATCH] bottom-sheet: Only handle Escape while open
+
+With the focus in the bottom bar of a closed sheet, Escape emitted
+close-attempt and went no further.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2704
+Packet: adw-bottom-sheet-escape-while-closed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-bottom-sheet.c b/src/adw-bottom-sheet.c
+index 90ec5c25c57361c349c284cb11c4445f965da110..5f42f90111381da56cde746d1a23b507a1b9eaf9 100644
+--- a/src/adw-bottom-sheet.c
++++ b/src/adw-bottom-sheet.c
+@@ -400,7 +400,10 @@ maybe_close_cb (GtkWidget      *widget,
+                 GVariant       *args,
+                 AdwBottomSheet *self)
+ {
+-  if (self->can_close && self->open) {
++  if (!self->open)
++    return GDK_EVENT_PROPAGATE;
++
++  if (self->can_close) {
+     adw_bottom_sheet_set_open (self, FALSE);
+     return GDK_EVENT_STOP;
+   }

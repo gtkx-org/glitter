@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:11:37 +0100
+Subject: [PATCH] editable: Keep the direction of the selection of a delegate
+
+Editables that delegate to a GtkText asked it for the sorted bounds of
+the selection. gtk_editable_get_position() returned the end of the
+selection then, and the cursor-position and selection-bound properties
+its start and its end, wherever the cursor was.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1328
+Packet: gtk-editable-selection-direction
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkeditable.c b/gtk/gtkeditable.c
+index c2c247b813a8b7efa93568a5ef43e6cf6a02153d..2fe5b6c3300667afc651f27d696d0e84bc7fbb2a 100644
+--- a/gtk/gtkeditable.c
++++ b/gtk/gtkeditable.c
+@@ -268,7 +268,7 @@ gtk_editable_default_get_selection_bounds (GtkEditable *editable,
+   GtkEditable *delegate = get_delegate (editable);
+ 
+   if (delegate)
+-    return gtk_editable_get_selection_bounds (delegate, start_pos, end_pos);
++    return GTK_EDITABLE_GET_IFACE (delegate)->get_selection_bounds (delegate, start_pos, end_pos);
+   else
+     warn_no_delegate ("select_region");
+ 
+@@ -1157,12 +1157,12 @@ gtk_editable_delegate_get_property (GObject    *object,
+       break;
+ 
+     case GTK_EDITABLE_PROP_CURSOR_POSITION:
+-      gtk_editable_get_selection_bounds (delegate, &cursor_position, &selection_bound);
++      GTK_EDITABLE_GET_IFACE (delegate)->get_selection_bounds (delegate, &selection_bound, &cursor_position);
+       g_value_set_int (value, cursor_position);
+       break;
+ 
+     case GTK_EDITABLE_PROP_SELECTION_BOUND:
+-      gtk_editable_get_selection_bounds (delegate, &cursor_position, &selection_bound);
++      GTK_EDITABLE_GET_IFACE (delegate)->get_selection_bounds (delegate, &selection_bound, &cursor_position);
+       g_value_set_int (value, selection_bound);
+       break;
+ 

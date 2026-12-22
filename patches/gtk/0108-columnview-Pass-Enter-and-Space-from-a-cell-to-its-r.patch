@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:28:27 +0100
+Subject: [PATCH] columnview: Pass Enter and Space from a cell to its row
+
+A cell inherits the bindings of a row, but it can't be activated or
+selected. The bindings did nothing and kept the keys from the row.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2822
+Packet: gtk-column-view-cell-keys
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnviewcellwidget.c b/gtk/gtkcolumnviewcellwidget.c
+index e820e9c0b01ef060ae6329dbb27c7f61ed289d18..8c82cc64a4e7c6c2b90ee83fa7e7dd48fca4ba0d 100644
+--- a/gtk/gtkcolumnviewcellwidget.c
++++ b/gtk/gtkcolumnviewcellwidget.c
+@@ -49,6 +49,20 @@ struct _GtkColumnViewCellWidgetClass
+ 
+ G_DEFINE_TYPE (GtkColumnViewCellWidget, gtk_column_view_cell_widget, GTK_TYPE_LIST_FACTORY_WIDGET)
+ 
++static void
++gtk_column_view_cell_widget_activate_signal (GtkListFactoryWidget *self)
++{
++  gtk_widget_activate (gtk_widget_get_parent (GTK_WIDGET (self)));
++}
++
++static void
++gtk_column_view_cell_widget_select_action (GtkWidget  *widget,
++                                           const char *action_name,
++                                           GVariant   *parameter)
++{
++  gtk_widget_activate_action_variant (gtk_widget_get_parent (widget), action_name, parameter);
++}
++
+ static gboolean
+ gtk_column_view_cell_widget_focus (GtkWidget        *widget,
+                                    GtkDirectionType  direction)
+@@ -326,6 +340,7 @@ gtk_column_view_cell_widget_class_init (GtkColumnViewCellWidgetClass *klass)
+   GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
+   GObjectClass *gobject_class = G_OBJECT_CLASS (klass);
+ 
++  factory_class->activate_signal = gtk_column_view_cell_widget_activate_signal;
+   factory_class->create_object = gtk_column_view_cell_widget_create_object;
+   factory_class->setup_object = gtk_column_view_cell_widget_setup_object;
+   factory_class->update_object = gtk_column_view_cell_widget_update_object;
+@@ -339,6 +354,11 @@ gtk_column_view_cell_widget_class_init (GtkColumnViewCellWidgetClass *klass)
+ 
+   gobject_class->dispose = gtk_column_view_cell_widget_dispose;
+ 
++  gtk_widget_class_install_action (widget_class,
++                                   "listitem.select",
++                                   "(bb)",
++                                   gtk_column_view_cell_widget_select_action);
++
+   gtk_widget_class_set_css_name (widget_class, I_("cell"));
+   gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_GRID_CELL);
+ }

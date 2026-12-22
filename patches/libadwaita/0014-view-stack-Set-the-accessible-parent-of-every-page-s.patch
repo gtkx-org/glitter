@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:55:54 +0100
+Subject: [PATCH] view-stack: Set the accessible parent of every page's child
+
+It was only set for pages created through their child property, so
+assistive technologies found the content of a page under every earlier
+page too.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2560
+Packet: adw-view-stack-page-accessible-parent
+Bug: https://gitlab.gnome.org/GNOME/libadwaita/-/issues/1178
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-view-stack.c b/src/adw-view-stack.c
+index 1c059d3bb9f67632dbad24b7cab8d7ff489fcf26..9ceae36a99bae5746aa2a1ebc24ed1d7ce7c6d20 100644
+--- a/src/adw-view-stack.c
++++ b/src/adw-view-stack.c
+@@ -1167,6 +1167,8 @@ add_internal (AdwViewStack *self,
+ 
+   page = g_object_new (ADW_TYPE_VIEW_STACK_PAGE, NULL);
+   page->widget = g_object_ref (child);
++  gtk_accessible_set_accessible_parent (GTK_ACCESSIBLE (child),
++                                        GTK_ACCESSIBLE (page), NULL);
+   page->name = g_strdup (name);
+   page->title = g_strdup (title);
+   page->icon_name = g_strdup (icon_name);

@@ -12,6 +12,7 @@ Only stop at a labelled-by or described-by relation that adds text.
 Test included.
 
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1867
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1947
 Packet: gtk-dropdown-label-ignored
 Forwarded: no
 Applied-Upstream: no

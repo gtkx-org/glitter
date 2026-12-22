@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:55:54 +0100
+Subject: [PATCH] tab: Set the accessible selected state
+
+Assistive technologies could not tell which tab of a tab bar is
+selected.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2585
+Packet: adw-tab-selected-state
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab.c b/src/adw-tab.c
+index cbf026f67f41cf4ef0fa6838b4b40a9dbd12a210..896982bed9bb1d56a6e35c6d64224d53c1585b0a 100644
+--- a/src/adw-tab.c
++++ b/src/adw-tab.c
+@@ -249,6 +249,11 @@ update_selected (AdwTab *self)
+   if (self->page)
+     self->selected |= adw_tab_page_get_selected (self->page);
+ 
++  gtk_accessible_update_state (GTK_ACCESSIBLE (self),
++                               GTK_ACCESSIBLE_STATE_SELECTED,
++                               self->page && adw_tab_page_get_selected (self->page),
++                               -1);
++
+   update_state (self);
+   update_indicator (self);
+ }

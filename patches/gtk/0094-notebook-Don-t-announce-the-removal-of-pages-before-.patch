@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:58 +0100
+Subject: [PATCH] notebook: Don't announce the removal of pages before it
+ happens
+
+When the notebook was disposed, the pages model emitted items-changed
+for all pages while it still had them, and again for every page. A list
+view of the pages crashed.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2658
+Packet: gtk-notebook-pages-removed-in-dispose
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtknotebook.c b/gtk/gtknotebook.c
+index f4627728c4d21c4e3e4097be3511a9ba22aabb4e..630605a21cbb05e43c4044194c299ab5c10e4d38 100644
+--- a/gtk/gtknotebook.c
++++ b/gtk/gtknotebook.c
+@@ -2069,9 +2069,6 @@ gtk_notebook_dispose (GObject *object)
+   GtkNotebook *notebook = GTK_NOTEBOOK (object);
+   GList *l = notebook->children;
+ 
+-  if (notebook->pages)
+-    g_list_model_items_changed (G_LIST_MODEL (notebook->pages), 0, g_list_length (notebook->children), 0);
+-
+   while (l != NULL)
+     {
+       GtkNotebookPage *page = l->data;

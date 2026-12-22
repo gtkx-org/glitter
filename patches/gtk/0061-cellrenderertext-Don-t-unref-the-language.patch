@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:02 +0100
+Subject: [PATCH] cellrenderertext: Don't unref the language
+
+A PangoLanguage is not an object, and is never freed.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1934
+Packet: gtk-cell-renderer-text-language
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkcellrenderertext.c b/gtk/deprecated/gtkcellrenderertext.c
+index 6ee6c557a5b0edc36bafe98901275acb3172040f..047a251bf72a23ff773256f0769626c4e06aab6a 100644
+--- a/gtk/deprecated/gtkcellrenderertext.c
++++ b/gtk/deprecated/gtkcellrenderertext.c
+@@ -562,9 +562,6 @@ gtk_cell_renderer_text_finalize (GObject *object)
+   if (priv->extra_attrs)
+     pango_attr_list_unref (priv->extra_attrs);
+ 
+-  if (priv->language)
+-    g_object_unref (priv->language);
+-
+   g_clear_object (&priv->entry);
+ 
+   G_OBJECT_CLASS (gtk_cell_renderer_text_parent_class)->finalize (object);
+@@ -1165,8 +1162,6 @@ gtk_cell_renderer_text_set_property (GObject      *object,
+ 
+     case PROP_LANGUAGE:
+       priv->language_set = TRUE;
+-      if (priv->language)
+-        g_object_unref (priv->language);
+       priv->language = pango_language_from_string (g_value_get_string (value));
+       g_object_notify_by_pspec (object, text_cell_renderer_props[PROP_LANGUAGE_SET]);
+       break;

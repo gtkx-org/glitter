@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:33 +0100
+Subject: [PATCH] native: Unrealize without the frame clock of the surface
+
+A surface has no frame clock once it is destroyed. If a drag icon was
+kept after the drag, unrealizing it logged a critical and left the
+signal handlers connected.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2562
+Packet: gtk-native-unrealize-without-clock
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtknative.c b/gtk/gtknative.c
+index d14b96d255ba8dacaad36532de7e97b8739aa74f..4eae8fe1d7737e69abf004afb269b7dc0d646361 100644
+--- a/gtk/gtknative.c
++++ b/gtk/gtknative.c
+@@ -34,6 +34,7 @@
+ 
+ typedef struct _GtkNativePrivate
+ {
++  GdkFrameClock *clock;
+   gulong update_handler_id;
+   gulong layout_handler_id;
+   gulong scale_changed_handler_id;
+@@ -177,6 +178,7 @@ gtk_native_realize (GtkNative *self)
+   g_return_if_fail (clock != NULL);
+ 
+   priv = g_new0 (GtkNativePrivate, 1);
++  priv->clock = g_object_ref (clock);
+   priv->update_handler_id = g_signal_connect_after (clock, "update",
+                                               G_CALLBACK (frame_clock_update_cb),
+                                               self);
+@@ -214,16 +216,18 @@ gtk_native_unrealize (GtkNative *self)
+ {
+   GtkNativePrivate *priv;
+   GdkSurface *surface;
+-  GdkFrameClock *clock;
+ 
+   priv = g_object_get_qdata (G_OBJECT (self), quark_gtk_native_private);
+   g_return_if_fail (priv != NULL);
+ 
+   surface = gtk_native_get_surface (self);
+-  clock = gdk_surface_get_frame_clock (surface);
+-  g_return_if_fail (clock != NULL);
+ 
+-  g_clear_signal_handler (&priv->update_handler_id, clock);
++  /* Not the clock of the surface, which has none once it is destroyed.
++   * Destroying the surface may have disposed the clock with its handlers.
++   */
++  g_signal_handlers_disconnect_by_func (priv->clock, frame_clock_update_cb, self);
++  priv->update_handler_id = 0;
++  g_clear_object (&priv->clock);
+   g_clear_signal_handler (&priv->layout_handler_id, surface);
+   g_clear_signal_handler (&priv->scale_changed_handler_id, surface);
+   g_clear_signal_handler (&priv->enter_monitor_handler_id, surface);

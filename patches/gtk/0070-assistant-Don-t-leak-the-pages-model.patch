@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:32 +0100
+Subject: [PATCH] assistant: Don't leak the pages model
+
+gtk_assistant_get_pages() returns a reference, and the property added
+another one.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2659
+Packet: gtk-assistant-pages-leak
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkassistant.c b/gtk/deprecated/gtkassistant.c
+index 3c3922cc6513105733f486df17ba619f677d5d63..0c1f090eafda86a181632631f0511298909262bb 100644
+--- a/gtk/deprecated/gtkassistant.c
++++ b/gtk/deprecated/gtkassistant.c
+@@ -402,7 +402,7 @@ gtk_assistant_get_property (GObject      *object,
+       break;
+ 
+     case PROP_PAGES:
+-      g_value_set_object (value, gtk_assistant_get_pages (assistant));
++      g_value_take_object (value, gtk_assistant_get_pages (assistant));
+       break;
+ 
+     default:

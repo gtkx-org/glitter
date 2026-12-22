@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:57:06 +0100
+Subject: [PATCH] expander-row: Show prefixes box again when adding a prefix
+
+When a prefix widget is removed via adw_expander_row_remove(), it hides
+the box once it is empty. Unlike adw_expander_row_add_suffix(),
+adw_expander_row_add_prefix() never sets the box's visibility back to
+`TRUE` leaving prefixes always hidden.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2808
+Packet: adw-expander-row-prefix-after-removal
+Forwarded: not-needed
+Applied-Upstream: main, commit:124b5e24cef49fff3d750b52fd4337108b7b715a
+
+diff --git a/src/adw-expander-row.c b/src/adw-expander-row.c
+index 135a21430157bf5a11daf57e209cb7fd2853facc..72e4a9914de0f3beadd59fa2699d878b51f84d45 100644
+--- a/src/adw-expander-row.c
++++ b/src/adw-expander-row.c
+@@ -424,6 +424,7 @@ adw_expander_row_add_prefix (AdwExpanderRow *self,
+     adw_action_row_add_prefix (ADW_ACTION_ROW (priv->action_row), GTK_WIDGET (priv->prefixes));
+   }
+   gtk_box_append (priv->prefixes, widget);
++  gtk_widget_set_visible (GTK_WIDGET (priv->prefixes), TRUE);
+ }
+ 
+ /**

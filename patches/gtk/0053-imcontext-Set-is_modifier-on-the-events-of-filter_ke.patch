@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:14:09 +0100
+Subject: [PATCH] imcontext: Set is_modifier on the events of filter_key
+
+gtk_im_context_filter_key() created key events that said that no key is
+a modifier. Ask the keymap, as the backends do.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1843
+Packet: gtk-im-context-is-modifier
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/gdkkeys.c b/gdk/gdkkeys.c
+index a6ff278ea8d4ea6a414b3dd0aa849312a603899d..0096195b8655c258691e2867c711814753854e2b 100644
+--- a/gdk/gdkkeys.c
++++ b/gdk/gdkkeys.c
+@@ -394,6 +394,27 @@ gdk_keymap_get_modifier_state (GdkKeymap *keymap)
+   return 0;
+ }
+ 
++/*< private >
++ * gdk_keymap_key_is_modifier:
++ * @keymap: a `GdkKeymap`
++ * @hardware_keycode: a keycode
++ *
++ * Returns whether the key with the given keycode is a modifier.
++ *
++ * Returns: %TRUE if the key is a modifier
++ */
++gboolean
++gdk_keymap_key_is_modifier (GdkKeymap *keymap,
++                            guint      hardware_keycode)
++{
++  g_return_val_if_fail (GDK_IS_KEYMAP (keymap), FALSE);
++
++  if (GDK_KEYMAP_GET_CLASS (keymap)->key_is_modifier)
++    return GDK_KEYMAP_GET_CLASS (keymap)->key_is_modifier (keymap, hardware_keycode);
++
++  return FALSE;
++}
++
+ /*< private >
+  * gdk_keymap_get_active_layout_index:
+  * @keymap: a `GdkKeymap`
+diff --git a/gdk/gdkkeysprivate.h b/gdk/gdkkeysprivate.h
+index 8c43037bb5514cf40454c32a774171d478469501..ce247f01fbd1afd9c8c4338522b2385c0f38dd1f 100644
+--- a/gdk/gdkkeysprivate.h
++++ b/gdk/gdkkeysprivate.h
+@@ -63,6 +63,8 @@ struct _GdkKeymapClass
+   guint (* get_modifier_state)          (GdkKeymap *keymap);
+   gint (* get_active_layout_index)      (GdkKeymap *keymap);
+   gchar ** (* get_layout_names)         (GdkKeymap *keymap);
++  gboolean (* key_is_modifier)          (GdkKeymap *keymap,
++                                         guint      hardware_keycode);
+ 
+ 
+   /* Signals */
+@@ -118,6 +120,8 @@ gboolean       gdk_keymap_get_scroll_lock_state    (GdkKeymap           *keymap)
+ guint          gdk_keymap_get_modifier_state       (GdkKeymap           *keymap);
+ gchar **       gdk_keymap_get_layout_names         (GdkKeymap           *keymap);
+ gint           gdk_keymap_get_active_layout_index  (GdkKeymap           *keymap);
++gboolean       gdk_keymap_key_is_modifier          (GdkKeymap           *keymap,
++                                                    guint                hardware_keycode);
+ 
+ void           gdk_keymap_get_cached_entries_for_keyval (GdkKeymap     *keymap,
+                                                          guint          keyval,
+diff --git a/gdk/wayland/gdkkeymap-wayland.c b/gdk/wayland/gdkkeymap-wayland.c
+index 8afa5939ac0353561936d2d5f3620ba79c3b758c..07ecb50f82674203e0a68160bfae1ecb4112a3ca 100644
+--- a/gdk/wayland/gdkkeymap-wayland.c
++++ b/gdk/wayland/gdkkeymap-wayland.c
+@@ -428,6 +428,7 @@ _gdk_wayland_keymap_class_init (GdkWaylandKeymapClass *klass)
+   keymap_class->get_modifier_state = gdk_wayland_keymap_get_modifier_state;
+   keymap_class->get_active_layout_index = gdk_wayland_keymap_get_active_layout_index;
+   keymap_class->get_layout_names = gdk_wayland_keymap_get_layout_names;
++  keymap_class->key_is_modifier = _gdk_wayland_keymap_key_is_modifier;
+ }
+ 
+ static void
+diff --git a/gdk/x11/gdkkeys-x11.c b/gdk/x11/gdkkeys-x11.c
+index e558a78bfcb5550080d89f18daa4b2e9e3a0a3e7..7a3d204dd3ea956657568da8f0632828cf969540 100644
+--- a/gdk/x11/gdkkeys-x11.c
++++ b/gdk/x11/gdkkeys-x11.c
+@@ -1611,4 +1611,5 @@ gdk_x11_keymap_class_init (GdkX11KeymapClass *klass)
+   keymap_class->translate_keyboard_state = gdk_x11_keymap_translate_keyboard_state;
+   keymap_class->get_active_layout_index = gdk_x11_keymap_get_active_layout_index;
+   keymap_class->get_layout_names = gdk_x11_keymap_get_layout_names;
++  keymap_class->key_is_modifier = gdk_x11_keymap_key_is_modifier;
+ }
+diff --git a/gtk/gtkimcontext.c b/gtk/gtkimcontext.c
+index bf3f9de7961b7410babf01220cd84e5e02b807a4..adf843a11102b0982ec76c3fe87f988129d41251 100644
+--- a/gtk/gtkimcontext.c
++++ b/gtk/gtkimcontext.c
+@@ -22,6 +22,7 @@
+ #include "gtktypebuiltins.h"
+ #include "gtkmarshalers.h"
+ 
++#include "gdk/gdkdisplayprivate.h"
+ #include "gdk/gdkeventsprivate.h"
+ 
+ /**
+@@ -629,7 +630,7 @@ gtk_im_context_filter_key (GtkIMContext    *context,
+                            time,
+                            keycode,
+                            state,
+-                           FALSE, /* FIXME */
++                           gdk_keymap_key_is_modifier (gdk_display_get_keymap (gdk_surface_get_display (surface)), keycode),
+                            &translated,
+                            &no_lock,
+                            NULL);

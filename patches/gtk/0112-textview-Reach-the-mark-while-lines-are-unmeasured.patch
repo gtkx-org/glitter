@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:51:42 +0100
+Subject: [PATCH] textview: Reach the mark while lines are unmeasured
+
+A scroll to a mark stopped far from it while the view had not measured all
+its lines, as when a long text had just been set. Wait until the view has a
+size, and keep the position when lines above it are measured.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2607
+Packet: gtk-text-view-scroll-to-unmeasured-lines
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/7507
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/5065
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 79ec5d68bc695c595df7fc857a2a13598054f8fa..13355303a001a8402eaa9f05501d0e838c9ffbf0 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -2852,7 +2852,11 @@ _gtk_text_view_scroll_to_iter (GtkTextView   *text_view,
+ 
+   if (screen_dest.y != screen.y)
+     {
+-      gtk_adjustment_animate_to_value (priv->vadjustment, screen_dest.y  + priv->top_margin);
++      /* Lines that are measured later would move the target of an animation */
++      if (gtk_text_layout_is_valid (priv->layout))
++        gtk_adjustment_animate_to_value (priv->vadjustment, screen_dest.y  + priv->top_margin);
++      else
++        gtk_adjustment_set_value (priv->vadjustment, screen_dest.y  + priv->top_margin);
+ 
+       DV (g_print (" vert increment %d\n", screen_dest.y - screen.y));
+     }
+@@ -3020,6 +3024,12 @@ gtk_text_view_flush_scroll (GtkTextView *text_view)
+       return FALSE;
+     }
+ 
++  /* Without a size, there is nothing to scroll. Keep the request until the
++   * view is allocated.
++   */
++  if (gtk_widget_get_height (widget) == 0)
++    return FALSE;
++
+   scroll = text_view->priv->pending_scroll;
+ 
+   /* avoid recursion */
+@@ -5222,6 +5232,10 @@ changed_handler (GtkTextLayout     *layout,
+         {
+           priv->yoffset += new_first_para_top - old_first_para_top + priv->top_margin;
+ 
++          /* The range does not include the new height yet, and would clamp the value */
++          if (gtk_adjustment_get_upper (priv->vadjustment) < priv->yoffset + gtk_adjustment_get_page_size (priv->vadjustment))
++            gtk_adjustment_set_upper (priv->vadjustment, priv->yoffset + gtk_adjustment_get_page_size (priv->vadjustment));
++
+           gtk_adjustment_set_value (text_view->priv->vadjustment, priv->yoffset);
+         }
+ 

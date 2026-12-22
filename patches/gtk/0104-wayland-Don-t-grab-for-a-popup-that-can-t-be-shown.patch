@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:27:52 +0100
+Subject: [PATCH] wayland: Don't grab for a popup that can't be shown
+
+A popup with a grab must be a child of the topmost one that has a grab.
+If it was not, it was not shown, but its grab stayed and no click reached
+the application anymore.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2754
+Packet: gtk-refused-popup-keeps-grab
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10715
+Applied-Upstream: no
+
+diff --git a/gdk/wayland/gdkpopup-wayland.c b/gdk/wayland/gdkpopup-wayland.c
+index e50d102b3821b94f14a32aacaa3b37e4e4e3f3eb..e2fbcb138b55b7a33f8d70617a5121ed72a11c65 100644
+--- a/gdk/wayland/gdkpopup-wayland.c
++++ b/gdk/wayland/gdkpopup-wayland.c
+@@ -1363,6 +1363,14 @@ gdk_wayland_surface_present_popup (GdkWaylandPopup *wayland_popup,
+         {
+           GdkSeat *seat;
+ 
++          /* Check before the grab, which would outlast the failure */
++          if (surface->parent &&
++              !can_map_grabbing_popup (surface, surface->parent))
++            {
++              g_warning ("Tried to map a grabbing popup with a non-top most parent");
++              return FALSE;
++            }
++
+           seat = gdk_display_get_default_seat (surface->display);
+           if (seat)
+             {

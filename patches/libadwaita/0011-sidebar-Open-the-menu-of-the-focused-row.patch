@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:55:53 +0100
+Subject: [PATCH] sidebar: Open the menu of the focused row
+
+Shift+F10 and the Menu key opened the menu for the selected item, not
+for the row that has the keyboard focus. Only page mode used the focused
+row.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2431
+Packet: adw-sidebar-menu-of-focused-row
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-sidebar.c b/src/adw-sidebar.c
+index 51093bdc94e3dd020021fcf5d94c7c5b11d47d4c..32e4c2965e90054cbd17a8dec896cc0b36087d15 100644
+--- a/src/adw-sidebar.c
++++ b/src/adw-sidebar.c
+@@ -1251,21 +1251,15 @@ popup_menu_cb (GtkWidget  *widget,
+ {
+   AdwSidebar *self = ADW_SIDEBAR (widget);
+   AdwSidebarItem *item;
++  GtkRoot *root = gtk_widget_get_root (widget);
++  GtkWidget *focus = root ? gtk_root_get_focus (root) : NULL;
+   GtkWidget *row = NULL;
+ 
+-  if (self->selected == GTK_INVALID_LIST_POSITION)
+-    return;
+-
+-  if (self->page) {
+-    // We don't update selection in page mode, so get the focused row instead
+-    GtkRoot *root = gtk_widget_get_root (widget);
++  if (focus && gtk_widget_is_ancestor (focus, widget))
++    row = gtk_widget_get_ancestor (focus, GTK_TYPE_LIST_BOX_ROW);
+ 
+-    if (root)
+-      row = gtk_root_get_focus (root);
+-
+-    if (row && !gtk_widget_is_ancestor (row, GTK_WIDGET (self)))
+-      row = NULL;
+-  } else {
++  // We don't update selection in page mode
++  if (!row && !self->page) {
+     AdwSidebarItem *selected = adw_sidebar_get_selected_item (self);
+ 
+     if (selected)

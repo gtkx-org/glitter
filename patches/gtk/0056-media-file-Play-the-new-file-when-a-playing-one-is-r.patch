@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:01 +0100
+Subject: [PATCH] media-file: Play the new file when a playing one is replaced
+
+The stream stayed prepared with the duration of the old file, and said
+that it was playing while the pipeline for the new file was paused.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1573
+Packet: gtk-media-file-replaced-file
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmediafile.c b/gtk/gtkmediafile.c
+index 103354722ad929535ca7f97b989c8891bb01bb14..afc55c77a2bccb91a3050ca36be2566e37fa447b 100644
+--- a/gtk/gtkmediafile.c
++++ b/gtk/gtkmediafile.c
+@@ -536,6 +536,7 @@ gtk_media_file_set_file (GtkMediaFile *self,
+                          GFile        *file)
+ {
+   GtkMediaFilePrivate *priv = gtk_media_file_get_instance_private (self);
++  gboolean playing;
+ 
+   g_return_if_fail (GTK_IS_MEDIA_FILE (self));
+   g_return_if_fail (file == NULL || G_IS_FILE (file));
+@@ -545,6 +546,8 @@ gtk_media_file_set_file (GtkMediaFile *self,
+ 
+   g_object_freeze_notify (G_OBJECT (self));
+ 
++  playing = gtk_media_stream_get_playing (GTK_MEDIA_STREAM (self));
++
+   gtk_media_file_clear (self);
+ 
+   if (file)
+@@ -553,6 +556,9 @@ gtk_media_file_set_file (GtkMediaFile *self,
+       g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_FILE]);
+ 
+       GTK_MEDIA_FILE_GET_CLASS (self)->open (self);
++
++      if (playing)
++        gtk_media_stream_play (GTK_MEDIA_STREAM (self));
+     }
+ 
+   g_object_thaw_notify (G_OBJECT (self));
+@@ -596,6 +602,7 @@ gtk_media_file_set_input_stream (GtkMediaFile *self,
+                                  GInputStream *stream)
+ {
+   GtkMediaFilePrivate *priv = gtk_media_file_get_instance_private (self);
++  gboolean playing;
+ 
+   g_return_if_fail (GTK_IS_MEDIA_FILE (self));
+   g_return_if_fail (stream == NULL || G_IS_INPUT_STREAM (stream));
+@@ -605,6 +612,8 @@ gtk_media_file_set_input_stream (GtkMediaFile *self,
+ 
+   g_object_freeze_notify (G_OBJECT (self));
+ 
++  playing = gtk_media_stream_get_playing (GTK_MEDIA_STREAM (self));
++
+   gtk_media_file_clear (self);
+ 
+   if (stream)
+@@ -613,6 +622,9 @@ gtk_media_file_set_input_stream (GtkMediaFile *self,
+       g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_INPUT_STREAM]);
+ 
+       GTK_MEDIA_FILE_GET_CLASS (self)->open (self);
++
++      if (playing)
++        gtk_media_stream_play (GTK_MEDIA_STREAM (self));
+     }
+ 
+   g_object_thaw_notify (G_OBJECT (self));
+diff --git a/gtk/media/gtkgstmediafile.c b/gtk/media/gtkgstmediafile.c
+index 6a6ae907c6bc8527515d157d006d7344c74fca9b..61dc8632d0d864978aab15caac54e9c7e4623bd1 100644
+--- a/gtk/media/gtkgstmediafile.c
++++ b/gtk/media/gtkgstmediafile.c
+@@ -329,6 +329,11 @@ gtk_gst_media_file_close (GtkMediaFile *file)
+ {
+   GtkGstMediaFile *self = GTK_GST_MEDIA_FILE (file);
+ 
++  if (gtk_media_stream_is_prepared (GTK_MEDIA_STREAM (self)))
++    gtk_media_stream_stream_unprepared (GTK_MEDIA_STREAM (self));
++  else
++    gtk_media_stream_pause (GTK_MEDIA_STREAM (self));
++
+   gtk_gst_media_file_destroy_play (self);
+ }
+ 

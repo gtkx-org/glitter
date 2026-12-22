@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:56:13 +0100
+Subject: [PATCH] carousel: Keep the shown page when pages are reordered
+
+The new position was worked out from page positions that only a layout
+updates, so the carousel could show another page, or end up past its last
+page. Update the page positions first.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2642
+Packet: adw-carousel-reorder-keeps-page
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-carousel.c b/src/adw-carousel.c
+index 47615c47429b54d5b675a063ac5d86781cb09ebe..96537f2b541f6df02c5885d59502181ac95d74f6 100644
+--- a/src/adw-carousel.c
++++ b/src/adw-carousel.c
+@@ -238,6 +238,25 @@ get_page_at_position (AdwCarousel *self,
+   return child->widget;
+ }
+ 
++static void
++update_snap_points (AdwCarousel *self)
++{
++  GList *children;
++  double snap_point = 0;
++
++  for (children = self->children; children; children = children->next) {
++    ChildInfo *child_info = children->data;
++
++    child_info->snap_point = snap_point + child_info->size - 1;
++
++    snap_point += child_info->size;
++
++    if (child_info == self->animation_target_child)
++      adw_spring_animation_set_value_to (ADW_SPRING_ANIMATION (self->animation),
++                                         child_info->snap_point);
++  }
++}
++
+ static void
+ update_shift_position_flag (AdwCarousel *self,
+                             ChildInfo   *child)
+@@ -727,7 +746,6 @@ adw_carousel_size_allocate (GtkWidget *widget,
+   GList *children;
+   double x, y, offset;
+   gboolean is_rtl;
+-  double snap_point;
+ 
+   if (!G_APPROX_VALUE (self->position_shift, 0, DBL_EPSILON)) {
+     set_position (self, self->position + self->position_shift);
+@@ -774,19 +792,7 @@ adw_carousel_size_allocate (GtkWidget *widget,
+     child_height = size;
+   }
+ 
+-  snap_point = 0;
+-
+-  for (children = self->children; children; children = children->next) {
+-    ChildInfo *child_info = children->data;
+-
+-    child_info->snap_point = snap_point + child_info->size - 1;
+-
+-    snap_point += child_info->size;
+-
+-    if (child_info == self->animation_target_child)
+-      adw_spring_animation_set_value_to (ADW_SPRING_ANIMATION (self->animation),
+-                                         child_info->snap_point);
+-  }
++  update_snap_points (self);
+ 
+   x = 0;
+   y = 0;
+@@ -1421,17 +1427,15 @@ adw_carousel_reorder (AdwCarousel *self,
+                       GtkWidget   *child,
+                       int          position)
+ {
+-  ChildInfo *info, *next_info = NULL;
++  ChildInfo *info, *closest_child;
+   GList *link, *next_link;
+   int old_position, n_pages;
+-  double closest_point, old_point, new_point;
++  double old_point, shift;
+ 
+   g_return_if_fail (ADW_IS_CAROUSEL (self));
+   g_return_if_fail (GTK_IS_WIDGET (child));
+   g_return_if_fail (position >= -1);
+ 
+-  closest_point = get_closest_snap_point (self);
+-
+   info = find_child_info (self, child);
+   link = g_list_find (self->children, info);
+   old_position = g_list_position (self->children, link);
+@@ -1439,7 +1443,6 @@ adw_carousel_reorder (AdwCarousel *self,
+   if (position == old_position)
+     return;
+ 
+-  old_point = info->snap_point;
+   n_pages = adw_carousel_get_n_pages (self);
+ 
+   if (position < 0 || position > n_pages)
+@@ -1455,26 +1458,15 @@ adw_carousel_reorder (AdwCarousel *self,
+   else
+     next_link = get_nth_link (self, position);
+ 
+-  if (next_link) {
+-    next_info = next_link->data;
+-    new_point = next_info->snap_point;
+-
+-    /* Since we know position > old_position, it's not 0 so prev_info exists */
+-    if (position > old_position) {
+-      ChildInfo *prev_info = next_link->prev->data;
+-
+-      new_point = prev_info->snap_point;
+-    }
+-  } else {
+-    GList *last_link = g_list_last (self->children);
+-    ChildInfo *last_info = last_link->data;
+-
+-    new_point = last_info->snap_point;
+-  }
++  update_snap_points (self);
++  closest_child = get_closest_child_at (self, self->position + self->position_shift, TRUE, TRUE);
++  old_point = closest_child->snap_point;
+ 
+   self->children = g_list_remove_link (self->children, link);
+ 
+   if (next_link) {
++    ChildInfo *next_info = next_link->data;
++
+     self->children = g_list_insert_before_link (self->children, next_link, link);
+ 
+     gtk_widget_insert_before (child, GTK_WIDGET (self), next_info->widget);
+@@ -1485,14 +1477,12 @@ adw_carousel_reorder (AdwCarousel *self,
+     gtk_widget_insert_before (child, GTK_WIDGET (self), NULL);
+   }
+ 
+-  if (G_APPROX_VALUE (closest_point, old_point, DBL_EPSILON))
+-    self->position_shift += new_point - old_point;
+-  else if ((G_APPROX_VALUE (old_point, closest_point, DBL_EPSILON) || old_point > closest_point) &&
+-           (G_APPROX_VALUE (closest_point, new_point, DBL_EPSILON) || closest_point > new_point))
+-    self->position_shift += info->size;
+-  else if ((G_APPROX_VALUE (new_point, closest_point, DBL_EPSILON) || new_point > closest_point) &&
+-           (G_APPROX_VALUE (closest_point, old_point, DBL_EPSILON) || closest_point > old_point))
+-    self->position_shift -= info->size;
++  /* Keep showing the same page */
++  update_snap_points (self);
++  shift = self->position_shift + closest_child->snap_point - old_point;
++  self->position_shift = 0;
++  set_position (self, self->position + shift);
++  adw_swipe_tracker_shift_position (self->tracker, shift);
+ 
+   self->is_being_allocated = TRUE;
+   gtk_widget_queue_allocate (GTK_WIDGET (self));

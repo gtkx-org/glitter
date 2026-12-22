@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:13:52 +0100
+Subject: [PATCH] textchild: Give every child anchor a replacement character
+
+Only gtk_text_child_anchor_new_with_replacement() set it. Inserting an
+anchor that was created with g_object_new() crashed, which is how language
+bindings create one.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1741
+Packet: gtk-text-child-anchor-replacement
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextchild.c b/gtk/gtktextchild.c
+index a19cef412944548a9e8468fbf78a66c4caee1e88..5ff01d62bb0641222404909ac8a9cd5393e24b92 100644
+--- a/gtk/gtktextchild.c
++++ b/gtk/gtktextchild.c
+@@ -397,7 +397,10 @@ static void gtk_text_child_anchor_finalize (GObject *obj);
+ static void
+ gtk_text_child_anchor_init (GtkTextChildAnchor *child_anchor)
+ {
++  GtkTextChildAnchorPrivate *priv = gtk_text_child_anchor_get_instance_private (child_anchor);
++
+   child_anchor->segment = NULL;
++  priv->replacement = g_strdup (_gtk_text_unknown_char_utf8);
+ }
+ 
+ static void
+@@ -452,7 +455,7 @@ gtk_text_child_anchor_new_with_replacement (const char *replacement_character)
+ 
+   priv = gtk_text_child_anchor_get_instance_private (anchor);
+ 
+-  priv->replacement = g_strdup (replacement_character);
++  g_set_str (&priv->replacement, replacement_character);
+ 
+   return anchor;
+ }

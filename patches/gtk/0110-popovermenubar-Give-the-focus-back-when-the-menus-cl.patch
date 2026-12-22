@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:30:04 +0100
+Subject: [PATCH] popovermenubar: Give the focus back when the menus close
+
+A popover moves the focus to its parent when it closes, which is an item
+of the bar here. What the user typed after a menu was lost.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2804
+Packet: gtk-menu-bar-gives-focus-back
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpopovermenubar.c b/gtk/gtkpopovermenubar.c
+index 662ee6ecbe6d0c35957a36b7e13dc112e4712de9..1640b6592331608ab25b360411f0fbfe6665c5f1 100644
+--- a/gtk/gtkpopovermenubar.c
++++ b/gtk/gtkpopovermenubar.c
+@@ -92,6 +92,7 @@ struct _GtkPopoverMenuBar
+   GtkMenuTracker *tracker;
+ 
+   GtkPopoverMenuBarItem *active_item;
++  GtkWidget *previous_focus; /* weak, gets the focus back when the menus close */
+ };
+ 
+ typedef struct _GtkPopoverMenuBarClass GtkPopoverMenuBarClass;
+@@ -131,6 +132,16 @@ close_submenu (GtkPopoverMenuBarItem *item)
+   gtk_popover_popdown (item->popover);
+ }
+ 
++static void
++remember_focus (GtkPopoverMenuBar *bar)
++{
++  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (bar));
++  GtkWidget *focus = root ? gtk_root_get_focus (root) : NULL;
++
++  if (focus && !gtk_widget_is_ancestor (focus, GTK_WIDGET (bar)))
++    g_set_weak_pointer (&bar->previous_focus, focus);
++}
++
+ static void
+ set_active_item (GtkPopoverMenuBar     *bar,
+                  GtkPopoverMenuBarItem *item,
+@@ -146,16 +157,18 @@ set_active_item (GtkPopoverMenuBar     *bar,
+   else
+     was_popup = FALSE;
+ 
+-  if (was_popup && changed)
+-    close_submenu (bar->active_item);
+-
+   if (changed)
+     {
+-      if (bar->active_item)
+-        gtk_widget_unset_state_flags (GTK_WIDGET (bar->active_item), GTK_STATE_FLAG_SELECTED);
++      GtkPopoverMenuBarItem *old_item = bar->active_item;
+ 
+       bar->active_item = item;
+ 
++      if (was_popup)
++        close_submenu (old_item);
++
++      if (old_item)
++        gtk_widget_unset_state_flags (GTK_WIDGET (old_item), GTK_STATE_FLAG_SELECTED);
++
+       if (bar->active_item)
+         gtk_widget_set_state_flags (GTK_WIDGET (bar->active_item), GTK_STATE_FLAG_SELECTED, FALSE);
+     }
+@@ -165,7 +178,12 @@ set_active_item (GtkPopoverMenuBar     *bar,
+       GtkStateFlags state = gtk_widget_get_state_flags (GTK_WIDGET (bar));
+ 
+       if (popup || (was_popup && changed))
+-        open_submenu (bar->active_item);
++        {
++          if (!was_popup)
++            g_clear_weak_pointer (&bar->previous_focus);
++          remember_focus (bar);
++          open_submenu (bar->active_item);
++        }
+       else if (changed && (state & GTK_STATE_FLAG_FOCUS_WITHIN))
+         gtk_widget_grab_focus (GTK_WIDGET (bar->active_item));
+     }
+@@ -281,6 +299,32 @@ gtk_popover_menu_bar_item_init (GtkPopoverMenuBarItem *item)
+   gtk_widget_add_controller (GTK_WIDGET (item), controller);
+ }
+ 
++/* A popover that closes moves the focus to its parent. Give it back to the
++ * widget that had it, unless another menu opens.
++ */
++static gboolean
++gtk_popover_menu_bar_item_grab_focus (GtkWidget *widget)
++{
++  GtkPopoverMenuBar *bar = GTK_POPOVER_MENU_BAR (gtk_widget_get_ancestor (widget, GTK_TYPE_POPOVER_MENU_BAR));
++
++  if (bar && !bar->active_item && bar->previous_focus)
++    {
++      GtkWidget *focus = bar->previous_focus;
++
++      g_clear_weak_pointer (&bar->previous_focus);
++
++      if (gtk_widget_get_mapped (focus) && gtk_widget_get_focusable (focus) &&
++          gtk_widget_get_root (focus) == gtk_widget_get_root (widget))
++        {
++          /* Not gtk_widget_grab_focus(), an entry would select its text */
++          gtk_root_set_focus (gtk_widget_get_root (focus), focus);
++          return TRUE;
++        }
++    }
++
++  return GTK_WIDGET_CLASS (gtk_popover_menu_bar_item_parent_class)->grab_focus (widget);
++}
++
+ static void
+ gtk_popover_menu_bar_item_dispose (GObject *object)
+ {
+@@ -336,6 +380,7 @@ gtk_popover_menu_bar_item_class_init (GtkPopoverMenuBarItemClass *klass)
+   object_class->finalize = gtk_popover_menu_bar_item_finalize;
+ 
+   widget_class->root = gtk_popover_menu_bar_item_root;
++  widget_class->grab_focus = gtk_popover_menu_bar_item_grab_focus;
+ 
+   klass->activate = gtk_popover_menu_bar_item_activate;
+ 
+@@ -393,7 +438,11 @@ popover_unmap (GtkPopover        *popover,
+                GtkPopoverMenuBar *bar)
+ {
+   if (bar->active_item && bar->active_item->popover == popover)
+-    set_active_item (bar, NULL, FALSE);
++    {
++      /* An item of the menu may have moved the focus */
++      remember_focus (bar);
++      set_active_item (bar, NULL, FALSE);
++    }
+ }
+ 
+ static void
+@@ -518,6 +567,7 @@ gtk_popover_menu_bar_dispose (GObject *object)
+ 
+   g_clear_pointer (&bar->tracker, gtk_menu_tracker_free);
+   g_clear_object (&bar->model);
++  g_clear_weak_pointer (&bar->previous_focus);
+ 
+   while ((child = gtk_widget_get_first_child (GTK_WIDGET (bar))))
+     gtk_widget_unparent (child);

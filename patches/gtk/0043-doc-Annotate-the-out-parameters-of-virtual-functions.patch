@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:09:58 +0100
+Subject: [PATCH] doc: Annotate the out parameters of virtual functions
+
+GtkWidgetClass.compute_expand and GtkRangeClass.get_range_border have no
+annotations, and those of GtkAccessibleTextInterface.get_extents are
+malformed. Language bindings pass the return locations as input values
+then.
+
+Also mark the surface of gdk_surface_destroy() as transferred, because the
+function drops the caller's reference.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2006
+Packet: gtk-out-parameter-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/gdksurface.c b/gdk/gdksurface.c
+index 7e8a1063838544fcc27e4a465129aa07e3baa59b..27c0d37866f5ce38f4bc95f944725fb98139791b 100644
+--- a/gdk/gdksurface.c
++++ b/gdk/gdksurface.c
+@@ -1058,7 +1058,7 @@ _gdk_surface_destroy (GdkSurface *surface,
+ 
+ /**
+  * gdk_surface_destroy:
+- * @surface: a `GdkSurface`
++ * @surface: (transfer full): a `GdkSurface`
+  *
+  * Destroys the window system resources associated with @surface and
+  * decrements @surface's reference count.
+diff --git a/gtk/gtkaccessibletext.h b/gtk/gtkaccessibletext.h
+index 029439fcb47c2533bdaa035ba64a2f51290e599d..ced16c49d64f240adabfec1cf5ab8f1971297c06 100644
+--- a/gtk/gtkaccessibletext.h
++++ b/gtk/gtkaccessibletext.h
+@@ -261,8 +261,8 @@ struct _GtkAccessibleTextInterface
+    * GtkAccessibleTextInterface::get_extents:
+    * @self: the accessible object
+    * @start: the start offset, in characters
+-   * @end: the end offset, in characters,
+-   * @extents (out caller-allocates): return location for the extents
++   * @end: the end offset, in characters
++   * @extents: (out caller-allocates): return location for the extents
+    *
+    * Obtains the extents of a range of text, in widget coordinates.
+    *
+diff --git a/gtk/gtkrange.h b/gtk/gtkrange.h
+index cc396eb2383c673b15e083dbce2df5afb47a9f4c..b513cbccd4020e29b9dc9ccb4ed48c13deb15edf 100644
+--- a/gtk/gtkrange.h
++++ b/gtk/gtkrange.h
+@@ -64,6 +64,13 @@ struct _GtkRangeClass
+                              GtkScrollType scroll);
+ 
+   /* Virtual functions */
++  /**
++   * GtkRangeClass::get_range_border:
++   * @range: the range
++   * @border_: (out caller-allocates): return location for the border
++   *
++   * Obtains the space that the range needs around its trough.
++   */
+   void (* get_range_border) (GtkRange     *range,
+                              GtkBorder    *border_);
+ 
+diff --git a/gtk/gtkwidget.h b/gtk/gtkwidget.h
+index 69a76c8c5cabc09ae1c46f664a3fb6eec494cf3b..250cc296a4d90a76057c47b282194cf6d4be8af4 100644
+--- a/gtk/gtkwidget.h
++++ b/gtk/gtkwidget.h
+@@ -241,6 +241,15 @@ struct _GtkWidgetClass
+                                        gboolean    keyboard_tooltip,
+                                        GtkTooltip *tooltip);
+ 
++  /**
++   * GtkWidgetClass::compute_expand:
++   * @widget: the widget
++   * @hexpand_p: (out): return location for whether to expand horizontally
++   * @vexpand_p: (out): return location for whether to expand vertically
++   *
++   * Computes whether a container should give this widget extra space
++   * when possible.
++   */
+   void         (* compute_expand)     (GtkWidget  *widget,
+                                        gboolean   *hexpand_p,
+                                        gboolean   *vexpand_p);

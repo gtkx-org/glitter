@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:02 +0100
+Subject: [PATCH] cellrendererpixbuf: Fix setting the expander pixbufs
+
+The texture for the closed expander was made from the pixbuf for the open
+one, and NULL logged criticals.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1933
+Packet: gtk-cell-renderer-expander-pixbufs
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkcellrendererpixbuf.c b/gtk/deprecated/gtkcellrendererpixbuf.c
+index 68ba47ec1bd10644ef9fff96574a437bc63aad53..a974e896dc4eaaf83df83afefb6b85f3d768b2e7 100644
+--- a/gtk/deprecated/gtkcellrendererpixbuf.c
++++ b/gtk/deprecated/gtkcellrendererpixbuf.c
+@@ -376,13 +376,15 @@ gtk_cell_renderer_pixbuf_set_property (GObject      *object,
+       g_clear_object (&priv->pixbuf_expander_open);
+       g_clear_object (&priv->texture_expander_open);
+       priv->pixbuf_expander_open = (GdkPixbuf*) g_value_dup_object (value);
+-      priv->texture_expander_open = gdk_texture_new_for_pixbuf (priv->pixbuf_expander_open);
++      if (priv->pixbuf_expander_open)
++        priv->texture_expander_open = gdk_texture_new_for_pixbuf (priv->pixbuf_expander_open);
+       break;
+     case PROP_PIXBUF_EXPANDER_CLOSED:
+       g_clear_object (&priv->pixbuf_expander_closed);
+       g_clear_object (&priv->texture_expander_closed);
+       priv->pixbuf_expander_closed = (GdkPixbuf*) g_value_dup_object (value);
+-      priv->texture_expander_closed = gdk_texture_new_for_pixbuf (priv->pixbuf_expander_open);
++      if (priv->pixbuf_expander_closed)
++        priv->texture_expander_closed = gdk_texture_new_for_pixbuf (priv->pixbuf_expander_closed);
+       break;
+     case PROP_TEXTURE:
+       take_image_definition (cellpixbuf, gtk_image_definition_new_paintable (g_value_get_object (value)));

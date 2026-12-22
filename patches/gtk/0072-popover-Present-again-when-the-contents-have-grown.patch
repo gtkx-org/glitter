@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:33 +0100
+Subject: [PATCH] popover: Present again when the contents have grown
+
+A popover that is too small for its contents was popped down. That is
+right if the compositor made it too small, but not if the contents have
+grown since the popover was presented, as a text view does in its first
+layout.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2255
+Packet: gtk-popover-grown-content
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpopover.c b/gtk/gtkpopover.c
+index 5b16f41eec89a8df3056bd781990de1a45574385..23aefa04c917930768b141124ddbab5a16c43ee7 100644
+--- a/gtk/gtkpopover.c
++++ b/gtk/gtkpopover.c
+@@ -189,6 +189,7 @@ typedef struct {
+   GskRenderNode *arrow_render_node;
+ 
+   GdkPopupLayout *layout;
++  GtkRequisition requested_size;
+   GdkRectangle final_rect;
+   GtkPositionType final_position;
+ } GtkPopoverPrivate;
+@@ -650,6 +651,8 @@ present_popup (GtkPopover *popover)
+   layout = create_popup_layout (popover);
+   gtk_widget_get_preferred_size (GTK_WIDGET (popover), NULL, &nat);
+ 
++  priv->requested_size = nat;
++
+   if (gdk_popup_present (GDK_POPUP (priv->surface), nat.width, nat.height, layout))
+     {
+       update_popover_layout (popover, layout, nat.width, nat.height);
+@@ -756,6 +759,13 @@ gtk_popover_native_layout (GtkNative *native,
+ 
+   if (!is_acceptable_size (widget, width, height))
+     {
++      /* The popover may have grown since it was presented */
++      if (!is_acceptable_size (widget,
++                               priv->requested_size.width,
++                               priv->requested_size.height) &&
++          present_popup (popover))
++        return;
++
+       gtk_popover_popdown (popover);
+       return;
+     }

@@ -7,6 +7,7 @@ gtk_search_bar_connect_entry() already accepts NULL, which disconnects
 the entry. Mark the argument nullable.
 
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1484
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1569
 Packet: gtk-search-bar-connect-entry-nullable
 Forwarded: no
 Applied-Upstream: no

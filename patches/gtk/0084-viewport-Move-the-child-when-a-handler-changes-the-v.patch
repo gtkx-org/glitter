@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:32 +0100
+Subject: [PATCH] viewport: Move the child when a handler changes the value
+
+A value that was set in GtkAdjustment::changed was kept, but the child
+stayed at the old offset. The viewport emits that signal while it is
+being allocated, and an allocation that is queued then is lost.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2522
+Packet: gtk-viewport-value-set-in-changed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkviewport.c b/gtk/gtkviewport.c
+index bba454d3c15d75dc7e0efda7108aba0cb43b564d..2bdf73201786c86896f027cf5da256b2c6f12233 100644
+--- a/gtk/gtkviewport.c
++++ b/gtk/gtkviewport.c
+@@ -492,6 +492,23 @@ viewport_set_adjustment (GtkViewport    *viewport,
+   gtk_viewport_adjustment_value_changed (adjustment, viewport);
+ }
+ 
++static void
++viewport_allocate_child (GtkViewport *viewport,
++                         const int    child_size[2])
++{
++  GtkAllocation child_allocation;
++
++  if (!viewport->child || !gtk_widget_get_visible (viewport->child))
++    return;
++
++  child_allocation.width = child_size[GTK_ORIENTATION_HORIZONTAL];
++  child_allocation.height = child_size[GTK_ORIENTATION_VERTICAL];
++  child_allocation.x = - gtk_adjustment_get_value (viewport->adjustment[GTK_ORIENTATION_HORIZONTAL]);
++  child_allocation.y = - gtk_adjustment_get_value (viewport->adjustment[GTK_ORIENTATION_VERTICAL]);
++
++  gtk_widget_size_allocate (viewport->child, &child_allocation, -1);
++}
++
+ static void
+ gtk_viewport_size_allocate (GtkWidget *widget,
+                             int        width,
+@@ -540,20 +557,15 @@ gtk_viewport_size_allocate (GtkWidget *widget,
+   viewport_set_adjustment_values (viewport, GTK_ORIENTATION_HORIZONTAL, width, child_size[GTK_ORIENTATION_HORIZONTAL]);
+   viewport_set_adjustment_values (viewport, GTK_ORIENTATION_VERTICAL, height, child_size[GTK_ORIENTATION_VERTICAL]);
+ 
+-  if (viewport->child && gtk_widget_get_visible (viewport->child))
+-    {
+-      GtkAllocation child_allocation;
+-
+-      child_allocation.width = child_size[GTK_ORIENTATION_HORIZONTAL];
+-      child_allocation.height = child_size[GTK_ORIENTATION_VERTICAL];
+-      child_allocation.x = - gtk_adjustment_get_value (viewport->adjustment[GTK_ORIENTATION_HORIZONTAL]);
+-      child_allocation.y = - gtk_adjustment_get_value (viewport->adjustment[GTK_ORIENTATION_VERTICAL]);
+-
+-      gtk_widget_size_allocate (viewport->child, &child_allocation, -1);
+-    }
++  viewport_allocate_child (viewport, child_size);
+ 
+   g_object_thaw_notify (G_OBJECT (viewport->adjustment[GTK_ORIENTATION_HORIZONTAL]));
+   g_object_thaw_notify (G_OBJECT (viewport->adjustment[GTK_ORIENTATION_VERTICAL]));
++
++  /* A handler may have changed the value. The allocation which that
++   * queued is lost, because this one is not done yet.
++   */
++  viewport_allocate_child (viewport, child_size);
+ }
+ 
+ static void

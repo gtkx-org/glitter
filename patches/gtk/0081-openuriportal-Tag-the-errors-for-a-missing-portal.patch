@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:19:00 +0100
+Subject: [PATCH] openuriportal: Tag the errors for a missing portal
+
+The finish functions check the source tag, and returned no error without
+one. The launchers never finished then.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2400
+Packet: gtk-openuri-portal-unavailable
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkopenuriportal.c b/gtk/gtkopenuriportal.c
+index 603e92a75122541000e6671d90748b5310023280..085c43a95e1a6a7fde8038118cb6ae3f0001446d 100644
+--- a/gtk/gtkopenuriportal.c
++++ b/gtk/gtkopenuriportal.c
+@@ -500,7 +500,7 @@ gtk_openuri_portal_open_async (GFile               *file,
+ 
+   if (!init_openuri_portal ())
+     {
+-      g_task_report_new_error (NULL, callback, user_data, NULL,
++      g_task_report_new_error (NULL, callback, user_data, gtk_openuri_portal_open_async,
+                                GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_FAILED,
+                                "The OpenURI portal is not available");
+       return;
+@@ -540,7 +540,7 @@ gtk_openuri_portal_open_uri_async (const char          *uri,
+ 
+   if (!init_openuri_portal ())
+     {
+-      g_task_report_new_error (NULL, callback, user_data, NULL,
++      g_task_report_new_error (NULL, callback, user_data, gtk_openuri_portal_open_uri_async,
+                                GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_FAILED,
+                                "The OpenURI portal is not available");
+       return;

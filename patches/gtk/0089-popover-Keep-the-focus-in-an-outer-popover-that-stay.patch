@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:34 +0100
+Subject: [PATCH] popover: Keep the focus in an outer popover that stays open
+
+When a popover closed, the focus went to the parent of the popover
+around it, even if that one stays open.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2589
+Packet: gtk-popover-nested-focus
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpopover.c b/gtk/gtkpopover.c
+index 23aefa04c917930768b141124ddbab5a16c43ee7..6f65188b649ad11ac2adf54cc57e81e1c2922380 100644
+--- a/gtk/gtkpopover.c
++++ b/gtk/gtkpopover.c
+@@ -2443,11 +2443,11 @@ cascade_popdown (GtkPopover *popover)
+     {
+       if (GTK_IS_POPOVER (parent))
+         {
+-          new_focus = gtk_widget_get_parent (parent);
+-          if (gtk_popover_get_cascade_popdown (GTK_POPOVER (parent)))
+-            gtk_widget_set_visible (parent, FALSE);
+-          else
++          if (!gtk_popover_get_cascade_popdown (GTK_POPOVER (parent)))
+             break;
++
++          new_focus = gtk_widget_get_parent (parent);
++          gtk_widget_set_visible (parent, FALSE);
+         }
+ 
+       parent = gtk_widget_get_parent (parent);

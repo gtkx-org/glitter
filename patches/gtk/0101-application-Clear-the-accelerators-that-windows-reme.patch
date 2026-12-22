@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:27:51 +0100
+Subject: [PATCH] application: Clear the accelerators that windows remember
+
+Every window keeps the accelerators of the application for its menus, and
+nothing removed them. A menu went on to show an accelerator after it had
+been removed.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2692
+Packet: gtk-menu-shows-removed-accel
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkapplication.c b/gtk/gtkapplication.c
+index eb2675d2529a9ea060db2ea7da22c4e91aa0a933..fb80fc4af5d2ce35dafbf00fddf606f76d5990bc 100644
+--- a/gtk/gtkapplication.c
++++ b/gtk/gtkapplication.c
+@@ -37,6 +37,7 @@
+ #include "gtkbuilder.h"
+ #include "gtkprivate.h"
+ #include "gtktypebuiltins.h"
++#include "gtkwidgetprivate.h"
+ 
+ /* NB: please do not add backend-specific GDK headers here.  This should
+  * be abstracted via GtkApplicationImpl.
+@@ -1210,6 +1211,7 @@ gtk_application_set_accels_for_action (GtkApplication      *application,
+ {
+   GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
+   char *action_and_target;
++  GList *l;
+ 
+   g_return_if_fail (GTK_IS_APPLICATION (application));
+   g_return_if_fail (detailed_action_name != NULL);
+@@ -1221,6 +1223,12 @@ gtk_application_set_accels_for_action (GtkApplication      *application,
+ 
+   action_and_target = gtk_normalise_detailed_action_name (detailed_action_name);
+   gtk_action_muxer_set_primary_accel (priv->muxer, action_and_target, accels[0]);
++
++  /* The shortcut controllers of the windows only add accelerators */
++  for (l = priv->windows; l != NULL; l = l->next)
++    gtk_action_muxer_set_primary_accel (_gtk_widget_get_action_muxer (l->data, TRUE),
++                                        action_and_target, NULL);
++
+   g_free (action_and_target);
+ 
+   gtk_application_update_accels (application);

@@ -14,6 +14,8 @@ Anchor the end of the item in that case.
 Test included.
 
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1816
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1840
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2515
 Packet: gtk-listview-end-key-estimate
 Forwarded: no
 Applied-Upstream: no

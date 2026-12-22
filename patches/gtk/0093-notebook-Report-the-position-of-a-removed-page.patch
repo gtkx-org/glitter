@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:25:58 +0100
+Subject: [PATCH] notebook: Report the position of a removed page
+
+The page was looked up after it had been taken out of the list, so the
+pages model emitted items-changed for position 4294967295. A list view
+of the pages crashed.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2615
+Packet: gtk-notebook-removed-page-position
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtknotebook.c b/gtk/gtknotebook.c
+index 4637c1625e6570ba8533f37e2e0f0f792890e82d..f4627728c4d21c4e3e4097be3511a9ba22aabb4e 100644
+--- a/gtk/gtknotebook.c
++++ b/gtk/gtknotebook.c
+@@ -4335,6 +4335,7 @@ gtk_notebook_real_remove (GtkNotebook *notebook,
+   if (!next_list)
+     next_list = gtk_notebook_search_page (notebook, list, STEP_PREV, TRUE);
+ 
++  position = g_list_position (notebook->children, list);
+   notebook->children = g_list_remove_link (notebook->children, list);
+ 
+   if (notebook->cur_page == list->data)
+@@ -4357,8 +4358,6 @@ gtk_notebook_real_remove (GtkNotebook *notebook,
+   if (list == notebook->focus_tab && !destroying)
+     gtk_notebook_switch_focus_tab (notebook, next_list);
+ 
+-  position = g_list_index (notebook->children, page);
+-
+   g_signal_handler_disconnect (page->child, page->notify_visible_handler);
+ 
+   if (gtk_widget_get_visible (page->child) &&

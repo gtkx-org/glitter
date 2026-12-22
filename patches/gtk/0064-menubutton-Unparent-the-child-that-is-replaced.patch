@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:16:03 +0100
+Subject: [PATCH] menubutton: Unparent the child that is replaced
+
+It kept its parent until the old contents of the button were finalized.
+While something held a reference to them, the child could not be used
+again.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1976
+Packet: gtk-menu-button-replaced-child
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmenubutton.c b/gtk/gtkmenubutton.c
+index 9e21b69c4fab67d9b8ea39b320b2bdb9fe9e271f..f42196dc695f8e27ed9b30391787552d7ab38997 100644
+--- a/gtk/gtkmenubutton.c
++++ b/gtk/gtkmenubutton.c
+@@ -1048,6 +1048,8 @@ gtk_menu_button_set_icon_name (GtkMenuButton *menu_button,
+   if (gtk_menu_button_get_child (menu_button))
+     g_object_notify_by_pspec (G_OBJECT (menu_button), menu_button_props[PROP_CHILD]);
+ 
++  g_clear_pointer (&menu_button->child, gtk_widget_unparent);
++
+   box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+   gtk_widget_set_halign (box, GTK_ALIGN_CENTER);
+ 
+@@ -1065,7 +1067,6 @@ gtk_menu_button_set_icon_name (GtkMenuButton *menu_button,
+   gtk_button_set_child (GTK_BUTTON (menu_button->button), box);
+ 
+   menu_button->label_widget = NULL;
+-  menu_button->child = NULL;
+ 
+   update_arrow (menu_button);
+ 
+@@ -1172,6 +1173,8 @@ gtk_menu_button_set_label (GtkMenuButton *menu_button,
+   if (gtk_menu_button_get_child (menu_button))
+     g_object_notify_by_pspec (G_OBJECT (menu_button), menu_button_props[PROP_CHILD]);
+ 
++  g_clear_pointer (&menu_button->child, gtk_widget_unparent);
++
+   box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+   gtk_widget_set_hexpand (box, FALSE);
+   label_widget = gtk_label_new (label);
+@@ -1189,7 +1192,6 @@ gtk_menu_button_set_label (GtkMenuButton *menu_button,
+   menu_button->label_widget = label_widget;
+ 
+   menu_button->image_widget = NULL;
+-  menu_button->child = NULL;
+ 
+   update_arrow (menu_button);
+ 
+@@ -1508,6 +1510,8 @@ gtk_menu_button_set_child (GtkMenuButton *menu_button,
+   if (gtk_menu_button_get_icon_name (menu_button))
+     g_object_notify_by_pspec (G_OBJECT (menu_button), menu_button_props[PROP_ICON_NAME]);
+ 
++  g_clear_pointer (&menu_button->child, gtk_widget_unparent);
++
+   box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+   gtk_widget_set_hexpand (box, FALSE);
+ 

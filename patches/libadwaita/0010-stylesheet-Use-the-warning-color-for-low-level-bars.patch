@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:55:53 +0100
+Subject: [PATCH] stylesheet: Use the warning color for low level bars
+
+The rule for filled blocks has the same specificity as the one for low
+blocks and came after it, so low blocks got the accent color.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2398
+Packet: adw-level-bar-low-color
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/stylesheet/widgets/_level-bar.scss b/src/stylesheet/widgets/_level-bar.scss
+index 8887deb4d91cd7a7a05b993a521ee9fa14cef3ff..43f7d12dabe3879d8eb0a22a0860ff2f0b5b8b4d 100644
+--- a/src/stylesheet/widgets/_level-bar.scss
++++ b/src/stylesheet/widgets/_level-bar.scss
+@@ -69,15 +69,15 @@ levelbar {
+ 
+     // level bar colours
+     > block {
+-      &.low {
+-        background-color: var(--warning-bg-color);
+-      }
+-
+       &.high,
+       &:not(.empty) {
+         background-color: var(--accent-bg-color);
+       }
+ 
++      &.low {
++        background-color: var(--warning-bg-color);
++      }
++
+       &.full {
+         background-color: var(--success-bg-color);
+       }

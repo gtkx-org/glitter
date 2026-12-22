@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 21:47:09 +0100
+Subject: [PATCH] dropdown: Don't use a freed drop-down for rows that outlive
+ it
+
+The row that had the focus is still held by the window when the model is
+cleared while the popup is open. Unbinding it later logged criticals.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1549
+Packet: gtk-drop-down-model-cleared-while-open
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdropdown.c b/gtk/gtkdropdown.c
+index 45fc221299df3c626f89af70a2969c80288ad760..0a9b2fbfda7622a86445a8c94fba7b2474947364 100644
+--- a/gtk/gtkdropdown.c
++++ b/gtk/gtkdropdown.c
+@@ -840,8 +840,8 @@ bind_item (GtkSignalListItemFactory *factory,
+                     G_CALLBACK (selected_item_changed), list_item);
+   selected_item_changed (self, NULL, list_item);
+ 
+-  g_signal_connect (box, "notify::root",
+-                    G_CALLBACK (root_changed), self);
++  g_signal_connect_object (box, "notify::root",
++                           G_CALLBACK (root_changed), self, 0);
+   root_changed (box, NULL, self);
+ }
+ 
+@@ -866,9 +866,10 @@ set_default_factory (GtkDropDown *self)
+ 
+   factory = gtk_signal_list_item_factory_new ();
+ 
+-  g_signal_connect (factory, "setup", G_CALLBACK (setup_item), self);
+-  g_signal_connect (factory, "bind", G_CALLBACK (bind_item), self);
+-  g_signal_connect (factory, "unbind", G_CALLBACK (unbind_item), self);
++  /* The rows can outlive the drop-down, a window holds the one that had the focus */
++  g_signal_connect_object (factory, "setup", G_CALLBACK (setup_item), self, 0);
++  g_signal_connect_object (factory, "bind", G_CALLBACK (bind_item), self, 0);
++  g_signal_connect_object (factory, "unbind", G_CALLBACK (unbind_item), self, 0);
+ 
+   gtk_drop_down_set_factory (self, factory);
+   self->uses_default_factory = TRUE;
