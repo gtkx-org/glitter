@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:28 +0100
+Subject: [PATCH] listitemmanager: Keep the focus when the focused item is
+ removed
+
+Removing or replacing the focused item destroyed the focus widget. The
+window then moved the focus to the first item of the list, and that
+scrolled the list to the start.
+
+Focus the item that took its place.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1839
+Packet: gtk-listview-focused-item-replaced
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index 1fc1105aa21724eff3c655f4755eed39c0cf3f51..e843d9045692040cb5ce2e9113e63598c65f2791 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -1468,9 +1468,14 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+                                               GtkListItemManager *self)
+ {
+   GtkListItemChange change;
++  GtkWidget *focus_child;
+   GSList *l;
+   guint n_items;
+ 
++  focus_child = gtk_widget_get_focus_child (self->widget);
++  if (focus_child)
++    g_object_ref (focus_child);
++
+   gtk_list_item_change_init (&change);
+   n_items = g_list_model_get_n_items (G_LIST_MODEL (self->model));
+ 
+@@ -1630,6 +1635,13 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+ 
+   gtk_list_item_change_finish (&change);
+ 
++  /* If the focused item was removed, keep the focus in the list. Otherwise, the
++   * window moves it to the first item and that scrolls the list.
++   */
++  if (focus_child && gtk_widget_get_parent (focus_child) != self->widget)
++    gtk_widget_grab_focus (self->widget);
++  g_clear_object (&focus_child);
++
+   gtk_widget_queue_resize (self->widget);
+ }
+ 
+diff --git a/testsuite/gtk/listitemmanager.c b/testsuite/gtk/listitemmanager.c
+index fefe4d34b4e4cc2e9bead5c599fcafdb59d9b03d..99e8fddb6d79936d3e8d3716276bc7d28ad9b2d7 100644
+--- a/testsuite/gtk/listitemmanager.c
++++ b/testsuite/gtk/listitemmanager.c
+@@ -18,6 +18,7 @@
+ #include <locale.h>
+ 
+ #include <gtk/gtk.h>
++#include "gtk/gtklistitembaseprivate.h"
+ #include "gtk/gtklistitemmanagerprivate.h"
+ #include "gtk/gtklistbaseprivate.h"
+ 
+@@ -674,6 +675,36 @@ test_scroll_to_higher_item (void)
+   g_object_unref (model);
+ }
+ 
++static void
++test_replace_focused_item (void)
++{
++  GtkStringList *model = create_heights (100, "40");
++  GtkAdjustment *adjustment;
++  GtkWidget *view, *focus;
++  double value;
++
++  view = create_list_view (model, &adjustment);
++  allocate_list_view (view);
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (view), 50, GTK_LIST_SCROLL_NONE, NULL);
++  allocate_list_view (view);
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (view), 50, GTK_LIST_SCROLL_FOCUS, NULL);
++  g_assert_true (gtk_widget_grab_focus (view));
++  allocate_list_view (view);
++  value = gtk_adjustment_get_value (adjustment);
++
++  gtk_string_list_splice (model, 50, 1, (const char *[]) { "40", NULL });
++  allocate_list_view (view);
++
++  focus = gtk_root_get_focus (gtk_widget_get_root (view));
++  g_assert_nonnull (focus);
++  g_assert_true (gtk_widget_get_parent (focus) == view);
++  g_assert_cmpuint (gtk_list_item_base_get_position (GTK_LIST_ITEM_BASE (focus)), ==, 50);
++  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), ==, value);
++
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (view)));
++  g_object_unref (model);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -684,6 +715,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listitemmanager/exhaustive", test_exhaustive);
+   g_test_add_func ("/listitemmanager/scroll-in-notify-upper", test_scroll_in_notify_upper);
+   g_test_add_func ("/listitemmanager/scroll-to-higher-item", test_scroll_to_higher_item);
++  g_test_add_func ("/listitemmanager/replace-focused-item", test_replace_focused_item);
+ 
+   return g_test_run ();
+ }

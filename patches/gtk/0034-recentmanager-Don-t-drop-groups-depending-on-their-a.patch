@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:28 +0100
+Subject: [PATCH] recentmanager: Don't drop groups depending on their address
+
+gtk_recent_manager_add_full() casts the array of groups to a string to
+check that it is not empty. That looks at the first byte of a pointer,
+which can be 0 on little endian machines, and then the groups
+were lost.
+
+Only check for NULL. The loop handles an empty array.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1844
+Packet: gtk-recent-manager-groups-first-byte
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkrecentmanager.c b/gtk/gtkrecentmanager.c
+index f6f783da9e46c58b3f7bd06277bd7f6c311304ed..399ec6566159f6cd5e05259c05d7e8b6962a5574 100644
+--- a/gtk/gtkrecentmanager.c
++++ b/gtk/gtkrecentmanager.c
+@@ -966,7 +966,7 @@ gtk_recent_manager_add_full (GtkRecentManager    *manager,
+ 
+   g_bookmark_file_set_mime_type (priv->recent_items, uri, data->mime_type);
+ 
+-  if (data->groups && ((char*)data->groups)[0] != '\0')
++  if (data->groups)
+     {
+       int j;
+ 
+diff --git a/testsuite/gtk/recentmanager.c b/testsuite/gtk/recentmanager.c
+index eef8e73fb349968feb3bf1dc519996650c506b5e..7db982af5f2f23e4cb79d4c1eb9bb9e9d34f20cc 100644
+--- a/testsuite/gtk/recentmanager.c
++++ b/testsuite/gtk/recentmanager.c
+@@ -222,6 +222,37 @@ recent_manager_add_many (void)
+   g_assert_cmpint (g_unlink ("recently-used.xbel"), ==, 0);
+ }
+ 
++static void
++recent_manager_add_groups (void)
++{
++  GtkRecentManager *manager;
++  GtkRecentData recent_data = { NULL, };
++  GtkRecentInfo *info;
++  char *group;
++  gboolean res;
++
++  manager = gtk_recent_manager_get_default ();
++
++  /* The lowest byte of the address of the first group is 0 */
++  group = g_aligned_alloc (1, 256, 256);
++  g_strlcpy (group, "group1", 256);
++
++  recent_data.mime_type = (char *)"text/plain";
++  recent_data.app_name = (char *)"testrecentchooser";
++  recent_data.app_exec = (char *)"testrecentchooser %u";
++  recent_data.groups = (char *[]) { group, (char *)"group2", NULL };
++  res = gtk_recent_manager_add_full (manager, uri, &recent_data);
++  g_assert_true (res);
++
++  info = gtk_recent_manager_lookup_item (manager, uri, NULL);
++  g_assert_nonnull (info);
++  g_assert_true (gtk_recent_info_has_group (info, "group1"));
++  g_assert_true (gtk_recent_info_has_group (info, "group2"));
++
++  gtk_recent_info_unref (info);
++  g_aligned_free (group);
++}
++
+ static void
+ recent_manager_has_item (void)
+ {
+@@ -365,6 +396,7 @@ main (int    argc,
+   g_test_add_func ("/recent-manager/add-noexe", recent_manager_add_noexe);
+   g_test_add_func ("/recent-manager/add", recent_manager_add);
+   g_test_add_func ("/recent-manager/add-many", recent_manager_add_many);
++  g_test_add_func ("/recent-manager/add-groups", recent_manager_add_groups);
+   g_test_add_func ("/recent-manager/has-item", recent_manager_has_item);
+   g_test_add_func ("/recent-manager/move-item", recent_manager_move_item);
+   g_test_add_func ("/recent-manager/lookup-item", recent_manager_lookup_item);

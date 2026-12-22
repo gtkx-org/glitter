@@ -1,0 +1,342 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:28 +0100
+Subject: [PATCH] listbase: Follow scrolling from adjustment handlers
+
+The list blocks its own value-changed handler while it configures the
+adjustments during size allocation. When an application scrolls in
+response to a change of upper, to stay at the end for example, the
+anchor did not move and the next allocation scrolled back.
+
+Update the anchor when the value differs after configuring, and position
+the tiles again around the new anchor.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1245
+Packet: gtk-listview-anchor-notify-upper
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkgridview.c b/gtk/gtkgridview.c
+index 16882b3cfde0249a0a6b51b583ce11a643baae5c..17327aac6d90948cf2c72c99d4e08f7f8af00ff8 100644
+--- a/gtk/gtkgridview.c
++++ b/gtk/gtkgridview.c
+@@ -763,6 +763,7 @@ gtk_grid_view_size_allocate (GtkWidget *widget,
+   min_row_height = ceil ((double) height / GTK_GRID_VIEW_MAX_VISIBLE_ROWS);
+   gtk_list_base_get_border_spacing (GTK_LIST_BASE (self), &xspacing, &yspacing);
+ 
++retry:
+   gtk_list_item_manager_gc_tiles (self->item_manager);
+ 
+   /* step 0: exit early if list is empty */
+@@ -911,7 +912,8 @@ gtk_grid_view_size_allocate (GtkWidget *widget,
+     }
+ 
+   /* step 5: allocate the rest */
+-  gtk_list_base_allocate (GTK_LIST_BASE (self));
++  if (!gtk_list_base_allocate (GTK_LIST_BASE (self)))
++    goto retry;
+ }
+ 
+ static void
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index f67cb1e75cbac4eabf46d75de607e14c2553f58e..69bff88565acdfb8f448119b0ed17c90175f7d77 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -47,6 +47,9 @@
+  */
+ #define GTK_LIST_BASE_CHILD_MAX_OVERDRAW 10
+ 
++/* How often to restart an allocation because signal handlers scrolled the list */
++#define GTK_LIST_BASE_MAX_ALLOCATE_RETRIES 4
++
+ typedef struct _RubberbandData RubberbandData;
+ 
+ struct _RubberbandData
+@@ -76,6 +79,7 @@ struct _GtkListBasePrivate
+   double anchor_align_across;
+   GtkPackType anchor_side_along;
+   GtkPackType anchor_side_across;
++  guint n_retries;
+   guint center_widgets;
+   guint above_below_widgets;
+   /* the last item that was selected - basically the location to extend selections from */
+@@ -2087,7 +2091,8 @@ gtk_list_base_init_real (GtkListBase      *self,
+   gtk_widget_add_controller (GTK_WIDGET (self), controller);
+ }
+ 
+-static void
++/* Returns TRUE if a signal handler scrolled while the values were set */
++static gboolean
+ gtk_list_base_set_adjustment_values (GtkListBase    *self,
+                                      GtkOrientation  orientation,
+                                      int             value,
+@@ -2099,14 +2104,14 @@ gtk_list_base_set_adjustment_values (GtkListBase    *self,
+   size = MAX (size, page_size);
+   value = MAX (value, 0);
+   value = MIN (value, size - page_size);
++  if (gtk_list_base_adjustment_is_flipped (self, orientation))
++    value = size - page_size - value;
+ 
+   g_signal_handlers_block_by_func (priv->adjustment[orientation],
+                                    gtk_list_base_adjustment_value_changed_cb,
+                                    self);
+   gtk_adjustment_configure (priv->adjustment[orientation],
+-                            gtk_list_base_adjustment_is_flipped (self, orientation)
+-                              ? size - page_size - value
+-                              : value,
++                            value,
+                             0,
+                             size,
+                             page_size * 0.1,
+@@ -2115,13 +2120,19 @@ gtk_list_base_set_adjustment_values (GtkListBase    *self,
+   g_signal_handlers_unblock_by_func (priv->adjustment[orientation],
+                                      gtk_list_base_adjustment_value_changed_cb,
+                                      self);
++
++  return (int) gtk_adjustment_get_value (priv->adjustment[orientation]) != value;
+ }
+ 
+-static void
++/* Returns TRUE if a signal handler scrolled while the adjustments were updated.
++ * The anchor has moved to the new position then.
++ */
++static gboolean
+ gtk_list_base_update_adjustments (GtkListBase *self)
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+   GdkRectangle bounds;
++  gboolean scrolled_along, scrolled_across;
+   int value_along, value_across;
+   int page_along, page_across;
+   guint pos;
+@@ -2161,29 +2172,59 @@ gtk_list_base_update_adjustments (GtkListBase *self)
+         }
+     }
+ 
+-  gtk_list_base_set_adjustment_values (self,
+-                                       OPPOSITE_ORIENTATION (priv->orientation),
+-                                       value_across,
+-                                       bounds.width,
+-                                       page_across);
+-  gtk_list_base_set_adjustment_values (self,
+-                                       priv->orientation,
+-                                       value_along,
+-                                       bounds.height,
+-                                       page_along);
++  scrolled_across = gtk_list_base_set_adjustment_values (self,
++                                                         OPPOSITE_ORIENTATION (priv->orientation),
++                                                         value_across,
++                                                         bounds.width,
++                                                         page_across);
++  scrolled_along = gtk_list_base_set_adjustment_values (self,
++                                                        priv->orientation,
++                                                        value_along,
++                                                        bounds.height,
++                                                        page_along);
++
++  if (scrolled_across)
++    gtk_list_base_adjustment_value_changed_cb (priv->adjustment[OPPOSITE_ORIENTATION (priv->orientation)], self);
++  if (scrolled_along)
++    gtk_list_base_adjustment_value_changed_cb (priv->adjustment[priv->orientation], self);
++
++  return scrolled_across || scrolled_along;
+ }
+ 
+-void
++/*<private>
++ * gtk_list_base_allocate:
++ * @self: a `GtkListBase`
++ *
++ * Updates the adjustments and allocates the children once the tiles
++ * have been positioned.
++ *
++ * Signal handlers of the adjustments can scroll the list. In that case
++ * nothing gets allocated, and the caller must measure and position the
++ * tiles around the new anchor and call this function again.
++ *
++ * Returns: whether the children were allocated
++ */
++gboolean
+ gtk_list_base_allocate (GtkListBase *self)
+ {
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+   GtkCssBoxes boxes;
+ 
+-  gtk_css_boxes_init (&boxes, GTK_WIDGET (self));
++  if (gtk_list_base_update_adjustments (self) &&
++      priv->n_retries < GTK_LIST_BASE_MAX_ALLOCATE_RETRIES)
++    {
++      priv->n_retries++;
++      return FALSE;
++    }
++
++  priv->n_retries = 0;
+ 
+-  gtk_list_base_update_adjustments (self);
++  gtk_css_boxes_init (&boxes, GTK_WIDGET (self));
+ 
+   gtk_list_base_allocate_children (self, &boxes);
+   gtk_list_base_allocate_rubberband (self, &boxes);
++
++  return TRUE;
+ }
+ 
+ GtkScrollablePolicy
+diff --git a/gtk/gtklistbaseprivate.h b/gtk/gtklistbaseprivate.h
+index 01afcde913cca78c60fb3b09ba3b82941c2cad3b..0085258287e9f155f811acc934e1779b9566aaec 100644
+--- a/gtk/gtklistbaseprivate.h
++++ b/gtk/gtklistbaseprivate.h
+@@ -92,7 +92,7 @@ void                   gtk_list_base_set_tab_behavior           (GtkListBase
+ GtkListTabBehavior     gtk_list_base_get_tab_behavior           (GtkListBase            *self);
+ 
+ 
+-void                   gtk_list_base_allocate                   (GtkListBase            *self);
++gboolean               gtk_list_base_allocate                   (GtkListBase            *self);
+ 
+ void                   gtk_list_base_scroll_to                  (GtkListBase            *self,
+                                                                  guint                   pos,
+diff --git a/gtk/gtklistview.c b/gtk/gtklistview.c
+index b5faa7439f81ea6b9659bbaa81f26749be08da89..618d7330e9db60730cd01be34c1f0a6e1f673dda 100644
+--- a/gtk/gtklistview.c
++++ b/gtk/gtklistview.c
+@@ -615,6 +615,7 @@ gtk_list_view_size_allocate (GtkWidget *widget,
+   opposite_scroll_policy = gtk_list_base_get_scroll_policy (GTK_LIST_BASE (self), opposite_orientation);
+   gtk_list_base_get_border_spacing (GTK_LIST_BASE (self), NULL, &spacing);
+ 
++retry:
+   gtk_list_item_manager_gc_tiles (self->item_manager);
+ 
+   /* step 0: exit early if list is empty */
+@@ -680,7 +681,8 @@ gtk_list_view_size_allocate (GtkWidget *widget,
+     }
+ 
+   /* step 4: allocate the rest */
+-  gtk_list_base_allocate (GTK_LIST_BASE (self));
++  if (!gtk_list_base_allocate (GTK_LIST_BASE (self)))
++    goto retry;
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/listitemmanager.c b/testsuite/gtk/listitemmanager.c
+index 07486e9e99c40f83788425b652dd4346d51b7b47..1ecd98a35a09a1cab5561f9ce1bf0954166dd6ea 100644
+--- a/testsuite/gtk/listitemmanager.c
++++ b/testsuite/gtk/listitemmanager.c
+@@ -553,6 +553,108 @@ test_exhaustive (void)
+   gtk_window_destroy (GTK_WINDOW (widget));
+ }
+ 
++static void
++setup_row (GtkSignalListItemFactory *factory,
++           GtkListItem              *item,
++           gpointer                  data)
++{
++  gtk_list_item_set_child (item, gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
++}
++
++static void
++bind_row (GtkSignalListItemFactory *factory,
++          GtkListItem              *item,
++          gpointer                  data)
++{
++  const char *height = gtk_string_object_get_string (gtk_list_item_get_item (item));
++
++  gtk_widget_set_size_request (gtk_list_item_get_child (item), 100, atoi (height));
++}
++
++/* Creates a list view in a window, with rows as high as the strings in the model say */
++static GtkWidget *
++create_list_view (GtkStringList  *model,
++                  GtkAdjustment **vadjustment)
++{
++  GtkListItemFactory *factory;
++  GtkWidget *view, *scroller, *window;
++
++  factory = gtk_signal_list_item_factory_new ();
++  g_signal_connect (factory, "setup", G_CALLBACK (setup_row), NULL);
++  g_signal_connect (factory, "bind", G_CALLBACK (bind_row), NULL);
++  view = gtk_list_view_new (GTK_SELECTION_MODEL (gtk_no_selection_new (g_object_ref (G_LIST_MODEL (model)))), factory);
++  scroller = gtk_scrolled_window_new ();
++  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scroller), view);
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), scroller);
++
++  *vadjustment = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (scroller));
++
++  return view;
++}
++
++static void
++allocate_list_view (GtkWidget *view)
++{
++  GtkWidget *scroller = gtk_widget_get_parent (view);
++  int min;
++
++  for (guint i = 0; i < 3; i++)
++    {
++      gtk_widget_measure (scroller, GTK_ORIENTATION_HORIZONTAL, -1, &min, NULL, NULL, NULL);
++      gtk_widget_measure (scroller, GTK_ORIENTATION_VERTICAL, 300, &min, NULL, NULL, NULL);
++      gtk_widget_queue_allocate (view);
++      gtk_widget_allocate (scroller, 300, 300, -1, NULL);
++    }
++}
++
++static GtkStringList *
++create_heights (guint       n_items,
++                const char *height)
++{
++  GtkStringList *list = gtk_string_list_new (NULL);
++
++  for (guint i = 0; i < n_items; i++)
++    gtk_string_list_append (list, height);
++
++  return list;
++}
++
++static void
++assert_at_end (GtkAdjustment *adjustment)
++{
++  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), >, 0);
++  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), ==,
++                     gtk_adjustment_get_upper (adjustment) - gtk_adjustment_get_page_size (adjustment));
++}
++
++static void
++scroll_to_end_cb (GtkAdjustment *adjustment)
++{
++  gtk_adjustment_set_value (adjustment, gtk_adjustment_get_upper (adjustment));
++}
++
++static void
++test_scroll_in_notify_upper (void)
++{
++  GtkStringList *model = create_heights (100, "40");
++  GtkAdjustment *adjustment;
++  GtkWidget *view;
++
++  view = create_list_view (model, &adjustment);
++  g_signal_connect (adjustment, "notify::upper", G_CALLBACK (scroll_to_end_cb), NULL);
++
++  allocate_list_view (view);
++  assert_at_end (adjustment);
++
++  gtk_string_list_append (model, "40");
++  allocate_list_view (view);
++  assert_at_end (adjustment);
++
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (view)));
++  g_object_unref (model);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -561,6 +663,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listitemmanager/create", test_create);
+   g_test_add_func ("/listitemmanager/create_with_items", test_create_with_items);
+   g_test_add_func ("/listitemmanager/exhaustive", test_exhaustive);
++  g_test_add_func ("/listitemmanager/scroll-in-notify-upper", test_scroll_in_notify_upper);
+ 
+   return g_test_run ();
+ }

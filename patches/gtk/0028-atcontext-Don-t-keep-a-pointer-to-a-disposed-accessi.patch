@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:28 +0100
+Subject: [PATCH] atcontext: Don't keep a pointer to a disposed accessible
+
+A context can outlive its accessible, for example when a language
+binding still holds it. Finalizing the context then unrealized it with a
+pointer to freed memory.
+
+Unrealize the context when the accessible is disposed, and return NULL
+from gtk_at_context_get_accessible() from then on.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1387
+Packet: gtk-atcontext-outlives-accessible
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkatcontext.c b/gtk/gtkatcontext.c
+index 149a1f6acaa87f99b998336f4235ee8c997fd403..0fd549f9e41ebc15ee7930240c395bcca85d7464 100644
+--- a/gtk/gtkatcontext.c
++++ b/gtk/gtkatcontext.c
+@@ -82,11 +82,24 @@ static guint obj_signals[LAST_SIGNAL];
+ static char *gtk_at_context_get_description_internal (GtkATContext*self, gboolean check_duplicates);
+ static char *gtk_at_context_get_name_internal (GtkATContext*self, gboolean check_duplicates);
+ 
++static void
++accessible_disposed (gpointer  data,
++                     GObject  *accessible)
++{
++  GtkATContext *self = data;
++
++  gtk_at_context_unrealize (self);
++  self->accessible = NULL;
++}
++
+ static void
+ gtk_at_context_finalize (GObject *gobject)
+ {
+   GtkATContext *self = GTK_AT_CONTEXT (gobject);
+ 
++  if (self->accessible != NULL)
++    g_object_weak_unref (G_OBJECT (self->accessible), accessible_disposed, self);
++
+   gtk_accessible_attribute_set_unref (self->properties);
+   gtk_accessible_attribute_set_unref (self->relations);
+   gtk_accessible_attribute_set_unref (self->states);
+@@ -134,6 +147,8 @@ gtk_at_context_set_property (GObject      *gobject,
+ 
+     case PROP_ACCESSIBLE:
+       self->accessible = g_value_get_object (value);
++      if (self->accessible != NULL)
++        g_object_weak_ref (G_OBJECT (self->accessible), accessible_disposed, self);
+       break;
+ 
+     case PROP_DISPLAY:
+@@ -478,7 +493,8 @@ gtk_at_context_init (GtkATContext *self)
+  *
+  * Retrieves the `GtkAccessible` using this context.
+  *
+- * Returns: (transfer none): a `GtkAccessible`
++ * Returns: (transfer none) (nullable): a `GtkAccessible`, or `NULL`
++ *   if it has been disposed
+  */
+ GtkAccessible *
+ gtk_at_context_get_accessible (GtkATContext *self)
+diff --git a/testsuite/a11y/accessible.c b/testsuite/a11y/accessible.c
+index bb624222c7e463703ec50d18ff7c09dad0a48c17..ddcc4e63d47452a580831dd1221b63c50ff3200f 100644
+--- a/testsuite/a11y/accessible.c
++++ b/testsuite/a11y/accessible.c
+@@ -614,6 +614,36 @@ test_reflist_relation (gconstpointer data)
+   g_object_unref (third);
+ }
+ 
++/* Test that a context can outlive its accessible */
++
++static void
++test_context_outlives_accessible (void)
++{
++  GtkWidget *window;
++  TestObject *object;
++  GtkATContext *context;
++  gboolean realized;
++
++  window = gtk_window_new ();
++  object = test_object_new (GTK_ACCESSIBLE_ROLE_GRID_CELL);
++
++  /* This realizes the context */
++  gtk_accessible_set_accessible_parent (GTK_ACCESSIBLE (object), GTK_ACCESSIBLE (window), NULL);
++
++  context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (object));
++  g_object_get (context, "realized", &realized, NULL);
++  g_assert_true (realized);
++  g_assert_true (gtk_at_context_get_accessible (context) == GTK_ACCESSIBLE (object));
++
++  g_object_unref (object);
++  g_object_get (context, "realized", &realized, NULL);
++  g_assert_false (realized);
++  g_assert_null (gtk_at_context_get_accessible (context));
++
++  g_object_unref (context);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -672,5 +702,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/relation/row-span", GUINT_TO_POINTER (GTK_ACCESSIBLE_RELATION_ROW_SPAN), test_int_relation);
+   g_test_add_data_func ("/a11y/relation/set-size", GUINT_TO_POINTER (GTK_ACCESSIBLE_RELATION_SET_SIZE), test_int_relation);
+ 
++  g_test_add_func ("/a11y/context/outlives-accessible", test_context_outlives_accessible);
++
+   return g_test_run ();
+ }

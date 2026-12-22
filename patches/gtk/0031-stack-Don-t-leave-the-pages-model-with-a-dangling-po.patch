@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:28 +0100
+Subject: [PATCH] stack: Don't leave the pages model with a dangling pointer
+
+The model from gtk_stack_get_pages() can outlive the stack. Using it
+then read the freed stack.
+
+Clear the pointer when the stack goes away. The model is empty without
+its stack.
+
+Test included.
+
+Packet: gtk-notebook-pages-outlive-notebook
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkstack.c b/gtk/gtkstack.c
+index 7cc8912c89cd5a823393b38d620dd771f6d53b94..1339f1a3326bee48e082cea34f9669f74a34e15e 100644
+--- a/gtk/gtkstack.c
++++ b/gtk/gtkstack.c
+@@ -608,7 +608,12 @@ static guint
+ gtk_stack_pages_get_n_items (GListModel *model)
+ {
+   GtkStackPages *pages = GTK_STACK_PAGES (model);
+-  GtkStackPrivate *priv = gtk_stack_get_instance_private (pages->stack);
++  GtkStackPrivate *priv;
++
++  if (pages->stack == NULL)
++    return 0;
++
++  priv = gtk_stack_get_instance_private (pages->stack);
+ 
+   return priv->children->len;
+ }
+@@ -618,12 +623,13 @@ gtk_stack_pages_get_item (GListModel *model,
+                           guint       position)
+ {
+   GtkStackPages *pages = GTK_STACK_PAGES (model);
+-  GtkStackPrivate *priv = gtk_stack_get_instance_private (pages->stack);
++  GtkStackPrivate *priv;
+   GtkStackPage *page;
+ 
+-  if (position >= priv->children->len)
++  if (position >= gtk_stack_pages_get_n_items (model))
+     return NULL;
+ 
++  priv = gtk_stack_get_instance_private (pages->stack);
+   page = g_ptr_array_index (priv->children, position);
+ 
+   return g_object_ref (page);
+@@ -642,12 +648,13 @@ gtk_stack_pages_is_selected (GtkSelectionModel *model,
+                              guint              position)
+ {
+   GtkStackPages *pages = GTK_STACK_PAGES (model);
+-  GtkStackPrivate *priv = gtk_stack_get_instance_private (pages->stack);
++  GtkStackPrivate *priv;
+   GtkStackPage *page;
+ 
+-  if (position >= priv->children->len)
++  if (position >= gtk_stack_pages_get_n_items (G_LIST_MODEL (model)))
+     return FALSE;
+ 
++  priv = gtk_stack_get_instance_private (pages->stack);
+   page = g_ptr_array_index (priv->children, position);
+ 
+   return page == priv->visible_child;
+@@ -664,12 +671,13 @@ gtk_stack_pages_select_item (GtkSelectionModel *model,
+                              gboolean           exclusive)
+ {
+   GtkStackPages *pages = GTK_STACK_PAGES (model);
+-  GtkStackPrivate *priv = gtk_stack_get_instance_private (pages->stack);
++  GtkStackPrivate *priv;
+   GtkStackPage *page;
+ 
+-  if (position >= priv->children->len)
++  if (position >= gtk_stack_pages_get_n_items (G_LIST_MODEL (model)))
+     return FALSE;
+ 
++  priv = gtk_stack_get_instance_private (pages->stack);
+   page = g_ptr_array_index (priv->children, position);
+ 
+   set_visible_child (pages->stack, page, priv->transition_type, priv->transition_duration);
+@@ -717,11 +725,22 @@ gtk_stack_pages_init (GtkStackPages *pages)
+ {
+ }
+ 
++static void
++gtk_stack_pages_finalize (GObject *object)
++{
++  GtkStackPages *pages = GTK_STACK_PAGES (object);
++
++  g_clear_weak_pointer (&pages->stack);
++
++  G_OBJECT_CLASS (gtk_stack_pages_parent_class)->finalize (object);
++}
++
+ static void
+ gtk_stack_pages_class_init (GtkStackPagesClass *klass)
+ {
+   GObjectClass *object_class = G_OBJECT_CLASS (klass);
+ 
++  object_class->finalize = gtk_stack_pages_finalize;
+   object_class->get_property = gtk_stack_pages_get_property;
+ 
+   pages_properties[PAGES_PROP_ITEM_TYPE] =
+@@ -743,7 +762,7 @@ gtk_stack_pages_new (GtkStack *stack)
+   GtkStackPages *pages;
+ 
+   pages = g_object_new (GTK_TYPE_STACK_PAGES, NULL);
+-  pages->stack = stack;
++  g_set_weak_pointer (&pages->stack, stack);
+ 
+   return pages;
+ }
+diff --git a/testsuite/gtk/widget-refcount.c b/testsuite/gtk/widget-refcount.c
+index 673f5665c4b5b9e7dd5540d9254a64326fd32948..76ee02de2c654aa53eef5c62c0fc16bc8f3755bc 100644
+--- a/testsuite/gtk/widget-refcount.c
++++ b/testsuite/gtk/widget-refcount.c
+@@ -123,6 +123,27 @@ notebook_pages (void)
+   g_object_unref (pages);
+ }
+ 
++static void
++stack_pages (void)
++{
++  GtkWidget *stack = gtk_stack_new ();
++  GtkSelectionModel *pages;
++
++  gtk_stack_add_child (GTK_STACK (stack), gtk_label_new (""));
++  pages = gtk_stack_get_pages (GTK_STACK (stack));
++  g_assert_cmpuint (g_list_model_get_n_items (G_LIST_MODEL (pages)), ==, 1);
++
++  g_object_ref_sink (stack);
++  g_object_unref (stack);
++
++  g_assert_cmpuint (g_list_model_get_n_items (G_LIST_MODEL (pages)), ==, 0);
++  g_assert_null (g_list_model_get_item (G_LIST_MODEL (pages), 0));
++  g_assert_false (gtk_selection_model_is_selected (pages, 0));
++  g_assert_false (gtk_selection_model_select_item (pages, 0, TRUE));
++
++  g_object_unref (pages);
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -135,6 +156,7 @@ main (int argc, char **argv)
+   g_test_add_func ("/gtk/widget-refcount/window", window);
+   g_test_add_func ("/gtk/widget-refcount/textview-popover", textview_popover);
+   g_test_add_func ("/gtk/widget-refcount/notebook-pages", notebook_pages);
++  g_test_add_func ("/gtk/widget-refcount/stack-pages", stack_pages);
+ 
+   return g_test_run ();
+ }

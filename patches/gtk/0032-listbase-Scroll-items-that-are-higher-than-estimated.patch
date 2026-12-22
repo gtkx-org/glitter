@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:28 +0100
+Subject: [PATCH] listbase: Scroll items that are higher than estimated fully
+ into view
+
+Scrolling to an item below the visible area places its estimated end at
+the end of the view, but anchored its start. An item that turned out to
+be higher than the estimate was cut off, so the End key did not reach
+the end of the list.
+
+Anchor the end of the item in that case.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1816
+Packet: gtk-listview-end-key-estimate
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 69bff88565acdfb8f448119b0ed17c90175f7d77..7c98ca48682ae53f43f073cac3afe3ca3f7ae3c5 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -855,8 +855,11 @@ gtk_list_base_compute_scroll_align (int            cell_start,
+           *new_align = 0.0;
+           *new_side = GTK_PACK_START;
+         }
+-      else if (cell_end > visible_end)
++      else if (cell_end >= visible_end)
+         {
++          /* Anchor the end even if the cell already ends there, because its
++           * size is an estimate as long as it has no widget.
++           */
+           *new_align = 1.0;
+           *new_side = GTK_PACK_END;
+         }
+diff --git a/testsuite/gtk/listitemmanager.c b/testsuite/gtk/listitemmanager.c
+index 1ecd98a35a09a1cab5561f9ce1bf0954166dd6ea..fefe4d34b4e4cc2e9bead5c599fcafdb59d9b03d 100644
+--- a/testsuite/gtk/listitemmanager.c
++++ b/testsuite/gtk/listitemmanager.c
+@@ -655,6 +655,25 @@ test_scroll_in_notify_upper (void)
+   g_object_unref (model);
+ }
+ 
++static void
++test_scroll_to_higher_item (void)
++{
++  GtkStringList *model = create_heights (1000, "40");
++  GtkAdjustment *adjustment;
++  GtkWidget *view;
++
++  gtk_string_list_append (model, "120");
++  view = create_list_view (model, &adjustment);
++  allocate_list_view (view);
++
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (view), 1000, GTK_LIST_SCROLL_NONE, NULL);
++  allocate_list_view (view);
++  assert_at_end (adjustment);
++
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (view)));
++  g_object_unref (model);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -664,6 +683,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listitemmanager/create_with_items", test_create_with_items);
+   g_test_add_func ("/listitemmanager/exhaustive", test_exhaustive);
+   g_test_add_func ("/listitemmanager/scroll-in-notify-upper", test_scroll_in_notify_upper);
++  g_test_add_func ("/listitemmanager/scroll-to-higher-item", test_scroll_to_higher_item);
+ 
+   return g_test_run ();
+ }

@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:28 +0100
+Subject: [PATCH] notebook: Don't leave the pages model with a dangling pointer
+
+The model from gtk_notebook_get_pages() can outlive the notebook. Using
+it then read the freed notebook, and releasing it wrote to the location
+of the notebook's weak pointer.
+
+Clear both pointers when either object goes away. The model is empty
+without its notebook.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1714
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1739
+Packet: gtk-notebook-pages-outlive-notebook
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtknotebook.c b/gtk/gtknotebook.c
+index 20e5c705138ca24359c7c2bed017a80b37211a5c..4637c1625e6570ba8533f37e2e0f0f792890e82d 100644
+--- a/gtk/gtknotebook.c
++++ b/gtk/gtknotebook.c
+@@ -2055,6 +2055,8 @@ gtk_notebook_finalize (GObject *object)
+ {
+   GtkNotebook *notebook = GTK_NOTEBOOK (object);
+ 
++  g_clear_weak_pointer (&notebook->pages);
++
+   gtk_widget_unparent (notebook->header_widget);
+   gtk_widget_unparent (notebook->stack_widget);
+ 
+@@ -7262,6 +7264,12 @@ struct _GtkNotebookPagesClass
+   GObjectClass parent_class;
+ };
+ 
++static GList *
++gtk_notebook_pages_get_children (GtkNotebookPages *pages)
++{
++  return pages->notebook ? pages->notebook->children : NULL;
++}
++
+ static GType
+ gtk_notebook_pages_get_item_type (GListModel *model)
+ {
+@@ -7273,7 +7281,7 @@ gtk_notebook_pages_get_n_items (GListModel *model)
+ {
+   GtkNotebookPages *pages = GTK_NOTEBOOK_PAGES (model);
+ 
+-  return g_list_length (pages->notebook->children);
++  return g_list_length (gtk_notebook_pages_get_children (pages));
+ }
+ 
+ 
+@@ -7284,7 +7292,9 @@ gtk_notebook_pages_get_item (GListModel *model,
+   GtkNotebookPages *pages = GTK_NOTEBOOK_PAGES (model);
+   GtkNotebookPage *page;
+ 
+-  page = g_list_nth_data (pages->notebook->children, position);
++  page = g_list_nth_data (gtk_notebook_pages_get_children (pages), position);
++  if (page == NULL)
++    return NULL;
+ 
+   return g_object_ref (page);
+ }
+@@ -7304,7 +7314,7 @@ gtk_notebook_pages_is_selected (GtkSelectionModel *model,
+   GtkNotebookPages *pages = GTK_NOTEBOOK_PAGES (model);
+   GtkNotebookPage *page;
+ 
+-  page = g_list_nth_data (pages->notebook->children, position);
++  page = g_list_nth_data (gtk_notebook_pages_get_children (pages), position);
+   if (page == NULL)
+     return FALSE;
+ 
+@@ -7319,7 +7329,7 @@ gtk_notebook_pages_select_item (GtkSelectionModel *model,
+   GtkNotebookPages *pages = GTK_NOTEBOOK_PAGES (model);
+   GtkNotebookPage *page;
+ 
+-  page = g_list_nth_data (pages->notebook->children, position);
++  page = g_list_nth_data (gtk_notebook_pages_get_children (pages), position);
+   if (page == NULL)
+     return FALSE;
+ 
+@@ -7347,9 +7357,22 @@ gtk_notebook_pages_init (GtkNotebookPages *pages)
+ {
+ }
+ 
++static void
++gtk_notebook_pages_finalize (GObject *object)
++{
++  GtkNotebookPages *pages = GTK_NOTEBOOK_PAGES (object);
++
++  g_clear_weak_pointer (&pages->notebook);
++
++  G_OBJECT_CLASS (gtk_notebook_pages_parent_class)->finalize (object);
++}
++
+ static void
+ gtk_notebook_pages_class_init (GtkNotebookPagesClass *class)
+ {
++  GObjectClass *object_class = G_OBJECT_CLASS (class);
++
++  object_class->finalize = gtk_notebook_pages_finalize;
+ }
+ 
+ static GtkNotebookPages *
+@@ -7358,7 +7381,7 @@ gtk_notebook_pages_new (GtkNotebook *notebook)
+   GtkNotebookPages *pages;
+ 
+   pages = g_object_new (GTK_TYPE_NOTEBOOK_PAGES, NULL);
+-  pages->notebook = notebook;
++  g_set_weak_pointer (&pages->notebook, notebook);
+ 
+   return pages;
+ }
+diff --git a/testsuite/gtk/widget-refcount.c b/testsuite/gtk/widget-refcount.c
+index 0ccf27f84dc4d1e0ce1dd80fec14a65b7c1c7928..673f5665c4b5b9e7dd5540d9254a64326fd32948 100644
+--- a/testsuite/gtk/widget-refcount.c
++++ b/testsuite/gtk/widget-refcount.c
+@@ -104,6 +104,25 @@ textview_popover (void)
+   g_assert_true (finalized);
+ }
+ 
++static void
++notebook_pages (void)
++{
++  GtkWidget *notebook = gtk_notebook_new ();
++  GListModel *pages;
++
++  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), gtk_label_new (""), NULL);
++  pages = gtk_notebook_get_pages (GTK_NOTEBOOK (notebook));
++  g_assert_cmpuint (g_list_model_get_n_items (pages), ==, 1);
++
++  g_object_ref_sink (notebook);
++  g_object_unref (notebook);
++
++  g_assert_cmpuint (g_list_model_get_n_items (pages), ==, 0);
++  g_assert_null (g_list_model_get_item (pages, 0));
++
++  g_object_unref (pages);
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -115,6 +134,7 @@ main (int argc, char **argv)
+   g_test_add_func ("/gtk/widget-refcount/filechoosewidget", filechooserwidget);
+   g_test_add_func ("/gtk/widget-refcount/window", window);
+   g_test_add_func ("/gtk/widget-refcount/textview-popover", textview_popover);
++  g_test_add_func ("/gtk/widget-refcount/notebook-pages", notebook_pages);
+ 
+   return g_test_run ();
+ }
