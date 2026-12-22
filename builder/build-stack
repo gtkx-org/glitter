@@ -21,7 +21,7 @@ unpack() {
   archive=$(basename "$(jq -r --arg name "$name" '.[$name].url' /glitter/sources.json)")
   rm -rf "/work/src/$name" /work/unpack
   mkdir -p /work/src /work/unpack
-  tar xf "/glitter/cache/$archive" -C /work/unpack
+  tar xf "/glitter/cache/$archive" -C /work/unpack --no-same-owner
   top=(/work/unpack/*)
   mv "${top[0]}" "/work/src/$name"
   for patch in /glitter/patches/"$name"/*.patch; do
