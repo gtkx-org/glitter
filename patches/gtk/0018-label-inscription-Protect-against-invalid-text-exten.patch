@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 03:02:22 +0100
+Subject: [PATCH] label, inscription: Protect against invalid text extent
+ offsets
+
+gtk_label_accessible_text_get_extents() and
+gtk_inscription_accessible_text_get_extents() pass the AT-SPI offset to
+g_utf8_pointer_to_offset() without checking it against the text, so an
+out-of-range offset reads past the string and a large one crashes the
+application. Return FALSE instead, as gtk_text_accessible_text_get_extents()
+already does.
+
+Packet: gtk-label-extents-offsets
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkinscription.c b/gtk/gtkinscription.c
+index f90640fd70831408c48fbcbf10496efa72f78e1f..64d45394a4365bcc6cbcbc26effcd2f8a55fe7db 100644
+--- a/gtk/gtkinscription.c
++++ b/gtk/gtkinscription.c
+@@ -1482,13 +1482,18 @@ gtk_inscription_accessible_text_get_extents (GtkAccessibleText *self,
+   GtkInscription *inscription = GTK_INSCRIPTION (self);
+   PangoLayout *layout;
+   const char *text;
++  unsigned int length;
+   float lx, ly;
+   cairo_region_t *range_clip;
+   cairo_rectangle_int_t clip_rect;
+   int range[2];
+ 
+-  layout = inscription->layout;
+   text = inscription->text;
++  length = text ? g_utf8_strlen (text, -1) : 0;
++  if (start >= length || end >= length)
++    return FALSE;
++
++  layout = inscription->layout;
+   gtk_inscription_get_layout_location (inscription, &lx, &ly);
+ 
+   range[0] = g_utf8_pointer_to_offset (text, text + start);
+diff --git a/gtk/gtklabel.c b/gtk/gtklabel.c
+index 49d6d84a2028ccd1ccfbd9c5f0fe7bac44b7c998..51b1c65067dc193a1beb12163444824c2fe6b4dc 100644
+--- a/gtk/gtklabel.c
++++ b/gtk/gtklabel.c
+@@ -6497,6 +6497,7 @@ gtk_label_accessible_text_get_extents (GtkAccessibleText *self,
+   GtkLabel *label = GTK_LABEL (self);
+   PangoLayout *layout;
+   const char *text;
++  unsigned int length;
+   float lx, ly;
+   cairo_region_t *range_clip;
+   cairo_rectangle_int_t clip_rect;
+@@ -6504,6 +6505,10 @@ gtk_label_accessible_text_get_extents (GtkAccessibleText *self,
+ 
+   layout = label->layout;
+   text = label->text;
++  length = g_utf8_strlen (text, -1);
++  if (start >= length || end >= length)
++    return FALSE;
++
+   gtk_label_get_layout_location (label, &lx, &ly);
+ 
+   range[0] = g_utf8_pointer_to_offset (text, text + start);

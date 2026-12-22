@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 3 Dec 2026 12:15:35 +0100
+Subject: [PATCH] notebook: Mark the action widget nullable
+
+gtk_notebook_set_action_widget() already accepts NULL, which removes
+the action widget on that side. Mark the argument nullable so
+introspection consumers can use the existing behavior.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1085
+Packet: gtk-notebook-action-widget-nullable
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtknotebook.c b/gtk/gtknotebook.c
+index 8f43c3ecc1f0ed53b41f40c6a387257fb0ba1eac..20e5c705138ca24359c7c2bed017a80b37211a5c 100644
+--- a/gtk/gtknotebook.c
++++ b/gtk/gtknotebook.c
+@@ -7172,7 +7172,7 @@ gtk_notebook_get_action_widget (GtkNotebook *notebook,
+ /**
+  * gtk_notebook_set_action_widget:
+  * @notebook: a `GtkNotebook`
+- * @widget: a `GtkWidget`
++ * @widget: (nullable): a `GtkWidget`
+  * @pack_type: pack type of the action widget
+  *
+  * Sets @widget as one of the action widgets.

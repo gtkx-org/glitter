@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sun, 20 Dec 2026 22:00:46 +0100
+Subject: [PATCH] pathbar: Don't remove buttons that were never added
+
+A cancelled path lookup calls gtk_box_remove() for the buttons it
+collected. They were never added to the box, and when the path bar
+was disposed in the meantime, both the box and the path bar are
+already freed.
+
+Free the buttons without touching the path bar, and cancel their
+icon lookups first.
+
+Fixes: #8534
+Packet: gtk-path-bar-cancelled-lookup
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8534
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpathbar.c b/gtk/gtkpathbar.c
+index bd1d0b8d563a359b85ad9afc8d608f077497a18c..12689574aad9bbe9b4d1d042082fde2693d80269 100644
+--- a/gtk/gtkpathbar.c
++++ b/gtk/gtkpathbar.c
+@@ -774,7 +774,9 @@ gtk_path_bar_set_file_finish (struct SetFileInfo *info,
+         {
+           ButtonData *button_data = BUTTON_DATA (l->data);
+ 
+-          gtk_box_remove (GTK_BOX (info->path_bar->buttons_box), button_data->button);
++          if (button_data->cancellable)
++            g_cancellable_cancel (button_data->cancellable);
++          g_object_unref (g_object_ref_sink (button_data->button));
+         }
+ 
+       g_list_free (info->new_buttons);

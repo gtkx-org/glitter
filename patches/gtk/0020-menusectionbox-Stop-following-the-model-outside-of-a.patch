@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 10:44:31 +0100
+Subject: [PATCH] menusectionbox: Stop following the model outside of a menu
+
+A box that is still referenced after it left its menu kept its tracker.
+The next change of the model then used the freed toplevel box, or
+crashed because the box is no longer in a stack.
+
+Free the trackers when a box is unparented. Test included.
+
+Packet: gtk-menu-section-boxes
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmenusectionbox.c b/gtk/gtkmenusectionbox.c
+index 3889b453d1ef66365ea4918eee6c0c0335cb4d9d..2f11d1b1f39abaf86da9e40d5f06aee8fb17a56c 100644
+--- a/gtk/gtkmenusectionbox.c
++++ b/gtk/gtkmenusectionbox.c
+@@ -484,6 +484,37 @@ gtk_menu_section_box_insert_func (GtkMenuTrackerItem *item,
+   gtk_menu_section_box_schedule_separator_sync (box);
+ }
+ 
++static void
++gtk_menu_section_box_stop_tracking (GtkMenuSectionBox *box)
++{
++  GtkWidget *child;
++
++  if (box->tracker == NULL)
++    return;
++
++  g_clear_pointer (&box->tracker, gtk_menu_tracker_free);
++
++  for (child = gtk_widget_get_first_child (GTK_WIDGET (box->item_box));
++       child != NULL;
++       child = gtk_widget_get_next_sibling (child))
++    {
++      if (GTK_IS_MENU_SECTION_BOX (child))
++        gtk_menu_section_box_stop_tracking (GTK_MENU_SECTION_BOX (child));
++    }
++}
++
++/* The tracker callbacks rely on the box being in a menu, but
++ * a box can outlive its menu if somebody holds a reference.
++ */
++static void
++gtk_menu_section_box_parent_cb (GObject    *object,
++                                GParamSpec *pspec,
++                                gpointer    user_data)
++{
++  if (gtk_widget_get_parent (GTK_WIDGET (object)) == NULL)
++    gtk_menu_section_box_stop_tracking (GTK_MENU_SECTION_BOX (object));
++}
++
+ static void
+ gtk_menu_section_box_init (GtkMenuSectionBox *box)
+ {
+@@ -498,6 +529,8 @@ gtk_menu_section_box_init (GtkMenuSectionBox *box)
+   gtk_box_append (GTK_BOX (box), item_box);
+   gtk_widget_set_halign (GTK_WIDGET (item_box), GTK_ALIGN_FILL);
+   gtk_widget_set_halign (GTK_WIDGET (box), GTK_ALIGN_FILL);
++
++  g_signal_connect (box, "notify::parent", G_CALLBACK (gtk_menu_section_box_parent_cb), NULL);
+ }
+ 
+ static void
+@@ -513,11 +546,7 @@ gtk_menu_section_box_dispose (GObject *object)
+ 
+   g_clear_object (&box->separator);
+ 
+-  if (box->tracker)
+-    {
+-      gtk_menu_tracker_free (box->tracker);
+-      box->tracker = NULL;
+-    }
++  gtk_menu_section_box_stop_tracking (box);
+ 
+   g_clear_object (&box->indicators);
+   g_clear_pointer (&box->custom_slots, g_hash_table_unref);
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 3dbcd6c6923bce33748ce03256434c867eae5226..d11e52e10402843c5cfab1cf8d30be267bc132aa 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -44,12 +44,61 @@ test_set_model (void)
+   g_object_unref (builder);
+ }
+ 
++static void
++ref_widgets (GtkWidget *widget,
++             GPtrArray *widgets)
++{
++  GtkWidget *child;
++
++  g_ptr_array_add (widgets, g_object_ref (widget));
++
++  for (child = gtk_widget_get_first_child (widget);
++       child != NULL;
++       child = gtk_widget_get_next_sibling (child))
++    ref_widgets (child, widgets);
++}
++
++/* Check that the contents of a menu don't follow its
++ * old model when something still holds a reference on them
++ */
++static void
++test_change_old_model (void)
++{
++  GMenu *model;
++  GMenu *section;
++  GMenu *submenu;
++  GtkWidget *popover;
++  GPtrArray *widgets;
++
++  submenu = g_menu_new ();
++  section = g_menu_new ();
++  model = g_menu_new ();
++  g_menu_append_section (model, NULL, G_MENU_MODEL (section));
++
++  popover = gtk_popover_menu_new_from_model (G_MENU_MODEL (model));
++  g_object_ref_sink (popover);
++
++  widgets = g_ptr_array_new_with_free_func (g_object_unref);
++  ref_widgets (popover, widgets);
++
++  gtk_popover_menu_set_menu_model (GTK_POPOVER_MENU (popover), NULL);
++
++  g_menu_append_submenu (section, "Submenu", G_MENU_MODEL (submenu));
++
++  g_ptr_array_unref (widgets);
++  g_object_unref (popover);
++  g_object_unref (model);
++  g_object_unref (section);
++  g_object_unref (submenu);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+   gtk_test_init (&argc, &argv);
+ 
+   g_test_add_func ("/popover/menu/set-model", test_set_model);
++  g_test_add_func ("/popover/menu/change-old-model", test_change_old_model);
+ 
+   return g_test_run ();
+ }

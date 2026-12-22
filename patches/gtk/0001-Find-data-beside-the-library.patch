@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 19:14:49 +0100
+Subject: [PATCH] Find data beside the library
+
+GTK looks for its modules, translations and other data in the prefix it
+was configured with. Glitter is installed inside each application, so
+take the prefix from the path of the loaded library.
+
+Forwarded: not-needed
+
+diff --git a/gtk/gtkprivate.c b/gtk/gtkprivate.c
+index 85799235c87d89f3d39c12884d8fba20ae6352fb..d9de1868d237316094197dd5d1139d050f9952d8 100644
+--- a/gtk/gtkprivate.c
++++ b/gtk/gtkprivate.c
+@@ -24,6 +24,7 @@
+ 
+ #include "config.h"
+ 
++#include <dlfcn.h>
+ #include <locale.h>
+ #include <stdlib.h>
+ 
+@@ -35,16 +36,48 @@
+ 
+ #if !defined (G_OS_WIN32) && !(defined (GDK_WINDOWING_MACOS) && defined (QUARTZ_RELOCATION))
+ 
++/* Moves a path of the configured prefix to the prefix that holds the loaded library. */
++static const char *
++relocate (const char  *path,
++          const char **relocated)
++{
++  if (g_once_init_enter_pointer (relocated))
++    {
++      const char *result = path;
++      Dl_info info;
++
++      if (g_str_has_prefix (path, GTK_DATA_PREFIX) &&
++          dladdr ((gconstpointer) relocate, &info) != 0 &&
++          g_path_is_absolute (info.dli_fname))
++        {
++          char *libdir = g_path_get_dirname (info.dli_fname);
++          char *prefix = g_path_get_dirname (libdir);
++
++          result = g_build_filename (prefix, path + strlen (GTK_DATA_PREFIX), NULL);
++          g_free (prefix);
++          g_free (libdir);
++        }
++
++      g_once_init_leave_pointer (relocated, result);
++    }
++
++  return *relocated;
++}
++
+ const char *
+ _gtk_get_datadir (void)
+ {
+-  return GTK_DATADIR;
++  static const char *datadir;
++
++  return relocate (GTK_DATADIR, &datadir);
+ }
+ 
+ const char *
+ _gtk_get_libdir (void)
+ {
+-  return GTK_LIBDIR;
++  static const char *libdir;
++
++  return relocate (GTK_LIBDIR, &libdir);
+ }
+ 
+ const char *
+@@ -56,13 +89,17 @@ _gtk_get_sysconfdir (void)
+ const char *
+ _gtk_get_localedir (void)
+ {
+-  return GTK_LOCALEDIR;
++  static const char *localedir;
++
++  return relocate (GTK_LOCALEDIR, &localedir);
+ }
+ 
+ const char *
+ _gtk_get_data_prefix (void)
+ {
+-  return GTK_DATA_PREFIX;
++  static const char *data_prefix;
++
++  return relocate (GTK_DATA_PREFIX, &data_prefix);
+ }
+ 
+ #endif
+diff --git a/gtk/meson.build b/gtk/meson.build
+index 73853de568b856cfee642440be086dc7f08e54a8..9276ac732192a9dfadd9d0e7b57c49d5457835e3 100644
+--- a/gtk/meson.build
++++ b/gtk/meson.build
+@@ -932,6 +932,7 @@ gtk_sources += [
+ ]
+ 
+ gtk_deps = [
++  cc.find_library('dl', required: false),
+   gmodule_dep,
+   gobject_dep,
+   platform_gio_dep,

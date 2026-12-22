@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sun, 20 Dec 2026 19:34:20 +0100
+Subject: [PATCH] filechooserwidget: Disconnect from the file list on dispose
+
+The chooser never disconnects from the selection model of its file
+list, and never empties it. If something else holds the column view
+or the model, a change to the folder or to the list calls into the
+freed chooser.
+
+Disconnect from a selection model when the chooser replaces it or is
+disposed, and empty the list on dispose.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2461
+Packet: gtk-file-chooser-list-handlers
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilechooserwidget.c b/gtk/gtkfilechooserwidget.c
+index e88860b8ff0d702a4def4ba278fa14f803730d7a..dcd8307997e067b94c7942614237305a32edae29 100644
+--- a/gtk/gtkfilechooserwidget.c
++++ b/gtk/gtkfilechooserwidget.c
+@@ -2576,6 +2576,7 @@ set_select_multiple (GtkFileChooserWidget *impl,
+ 
+   model = g_object_ref (G_LIST_MODEL (impl->sort_model));
+ 
++  g_signal_handlers_disconnect_by_data (impl->selection_model, impl);
+   g_clear_object (&impl->selection_model);
+ 
+   if (select_multiple)
+@@ -3115,6 +3116,9 @@ gtk_file_chooser_widget_dispose (GObject *object)
+ 
+   cancel_all_operations (impl);
+ 
++  g_signal_handlers_disconnect_by_data (impl->selection_model, impl);
++  gtk_filter_list_model_set_model (impl->filter_model, NULL);
++
+   sorter = gtk_column_view_get_sorter (GTK_COLUMN_VIEW (impl->browse_files_column_view));
+   g_signal_handlers_disconnect_by_func (sorter, G_CALLBACK (sorter_changed), impl);
+ 

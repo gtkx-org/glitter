@@ -1,0 +1,582 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 15:40:31 +0100
+Subject: [PATCH] grid, fixed: Don't use a stale layout manager
+
+GtkGrid and GtkFixed kept a pointer to the layout manager they were
+created with, and used it after gtk_widget_set_layout_manager() or
+gtk_widget_dispose() had freed it.
+
+Ask the widget for its layout manager each time instead, as GtkBox does.
+Test included.
+
+Packet: gtk-layout-manager-replaced
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfixed.c b/gtk/gtkfixed.c
+index 8a689936e15a24de67ba94d420d542585449cf66..c0b472b314c990a501a710603a405e73133db1ca 100644
+--- a/gtk/gtkfixed.c
++++ b/gtk/gtkfixed.c
+@@ -73,17 +73,18 @@
+ #include "gtkwidgetprivate.h"
+ #include "gtkbuildable.h"
+ 
+-typedef struct {
+-  GtkLayoutManager *layout;
+-} GtkFixedPrivate;
+-
+ static void gtk_fixed_buildable_iface_init (GtkBuildableIface *iface);
+ 
+ G_DEFINE_TYPE_WITH_CODE (GtkFixed, gtk_fixed, GTK_TYPE_WIDGET,
+-                         G_ADD_PRIVATE (GtkFixed)
+                          G_IMPLEMENT_INTERFACE (GTK_TYPE_BUILDABLE,
+                                                 gtk_fixed_buildable_iface_init))
+ 
++static GtkLayoutManager *
++get_layout_manager (GtkFixed *fixed)
++{
++  return gtk_widget_get_layout_manager (GTK_WIDGET (fixed));
++}
++
+ static void
+ gtk_fixed_compute_expand (GtkWidget *widget,
+                           gboolean  *hexpand_p,
+@@ -189,11 +190,7 @@ gtk_fixed_buildable_iface_init (GtkBuildableIface *iface)
+ static void
+ gtk_fixed_init (GtkFixed *self)
+ {
+-  GtkFixedPrivate *priv = gtk_fixed_get_instance_private (self);
+-
+   gtk_widget_set_overflow (GTK_WIDGET (self), GTK_OVERFLOW_HIDDEN);
+-
+-  priv->layout = gtk_widget_get_layout_manager (GTK_WIDGET (self));
+ }
+ 
+ /**
+@@ -224,7 +221,6 @@ gtk_fixed_put (GtkFixed  *fixed,
+                double     x,
+                double     y)
+ {
+-  GtkFixedPrivate *priv = gtk_fixed_get_instance_private (fixed);
+   GtkFixedLayoutChild *child_info;
+   GskTransform *transform = NULL;
+ 
+@@ -234,7 +230,7 @@ gtk_fixed_put (GtkFixed  *fixed,
+ 
+   gtk_widget_set_parent (widget, GTK_WIDGET (fixed));
+ 
+-  child_info = GTK_FIXED_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout, widget));
++  child_info = GTK_FIXED_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (fixed), widget));
+ 
+   transform = gsk_transform_translate (transform, &GRAPHENE_POINT_INIT (x, y));
+   gtk_fixed_layout_child_set_transform (child_info, transform);
+@@ -294,14 +290,13 @@ gtk_fixed_set_child_transform (GtkFixed     *fixed,
+                                GtkWidget    *widget,
+                                GskTransform *transform)
+ {
+-  GtkFixedPrivate *priv = gtk_fixed_get_instance_private (fixed);
+   GtkFixedLayoutChild *child_info;
+ 
+   g_return_if_fail (GTK_IS_FIXED (fixed));
+   g_return_if_fail (GTK_IS_WIDGET (widget));
+   g_return_if_fail (gtk_widget_get_parent (widget) == GTK_WIDGET (fixed));
+ 
+-  child_info = GTK_FIXED_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout, widget));
++  child_info = GTK_FIXED_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (fixed), widget));
+   gtk_fixed_layout_child_set_transform (child_info, transform);
+ }
+ 
+@@ -319,14 +314,13 @@ GskTransform *
+ gtk_fixed_get_child_transform (GtkFixed  *fixed,
+                                GtkWidget *widget)
+ {
+-  GtkFixedPrivate *priv = gtk_fixed_get_instance_private (fixed);
+   GtkFixedLayoutChild *child_info;
+ 
+   g_return_val_if_fail (GTK_IS_FIXED (fixed), NULL);
+   g_return_val_if_fail (GTK_IS_WIDGET (widget), NULL);
+   g_return_val_if_fail (gtk_widget_get_parent (widget) == GTK_WIDGET (fixed), NULL);
+ 
+-  child_info = GTK_FIXED_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout, widget));
++  child_info = GTK_FIXED_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (fixed), widget));
+   return gtk_fixed_layout_child_get_transform (child_info);
+ }
+ 
+@@ -346,7 +340,6 @@ gtk_fixed_move (GtkFixed  *fixed,
+                 double     x,
+                 double     y)
+ {
+-  GtkFixedPrivate *priv = gtk_fixed_get_instance_private (fixed);
+   GtkFixedLayoutChild *child_info;
+   GskTransform *transform = NULL;
+ 
+@@ -354,7 +347,7 @@ gtk_fixed_move (GtkFixed  *fixed,
+   g_return_if_fail (GTK_IS_WIDGET (widget));
+   g_return_if_fail (gtk_widget_get_parent (widget) == GTK_WIDGET (fixed));
+ 
+-  child_info = GTK_FIXED_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout,  widget));
++  child_info = GTK_FIXED_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (fixed),  widget));
+ 
+   transform = gsk_transform_translate (transform, &GRAPHENE_POINT_INIT (x, y));
+   gtk_fixed_layout_child_set_transform (child_info, transform);
+diff --git a/gtk/gtkgrid.c b/gtk/gtkgrid.c
+index e018c6ba6c2662ec58c9012b96f553cd2cb2a68d..4c5264974b169144fe5ef1182b0ec72d8f34abb2 100644
+--- a/gtk/gtkgrid.c
++++ b/gtk/gtkgrid.c
+@@ -125,8 +125,6 @@
+ 
+ typedef struct
+ {
+-  GtkLayoutManager *layout_manager;
+-
+   GtkOrientation orientation;
+ } GtkGridPrivate;
+ 
+@@ -154,6 +152,11 @@ G_DEFINE_TYPE_WITH_CODE (GtkGrid, gtk_grid, GTK_TYPE_WIDGET,
+                          G_IMPLEMENT_INTERFACE (GTK_TYPE_BUILDABLE,
+                                                 gtk_grid_buildable_iface_init))
+ 
++static GtkLayoutManager *
++get_layout_manager (GtkGrid *grid)
++{
++  return gtk_widget_get_layout_manager (GTK_WIDGET (grid));
++}
+ 
+ static void
+ gtk_grid_get_property (GObject    *object,
+@@ -171,23 +174,23 @@ gtk_grid_get_property (GObject    *object,
+       break;
+ 
+     case PROP_ROW_SPACING:
+-      g_value_set_int (value, gtk_grid_layout_get_row_spacing (GTK_GRID_LAYOUT (priv->layout_manager)));
++      g_value_set_int (value, gtk_grid_layout_get_row_spacing (GTK_GRID_LAYOUT (get_layout_manager (grid))));
+       break;
+ 
+     case PROP_COLUMN_SPACING:
+-      g_value_set_int (value, gtk_grid_layout_get_column_spacing (GTK_GRID_LAYOUT (priv->layout_manager)));
++      g_value_set_int (value, gtk_grid_layout_get_column_spacing (GTK_GRID_LAYOUT (get_layout_manager (grid))));
+       break;
+ 
+     case PROP_ROW_HOMOGENEOUS:
+-      g_value_set_boolean (value, gtk_grid_layout_get_row_homogeneous (GTK_GRID_LAYOUT (priv->layout_manager)));
++      g_value_set_boolean (value, gtk_grid_layout_get_row_homogeneous (GTK_GRID_LAYOUT (get_layout_manager (grid))));
+       break;
+ 
+     case PROP_COLUMN_HOMOGENEOUS:
+-      g_value_set_boolean (value, gtk_grid_layout_get_column_homogeneous (GTK_GRID_LAYOUT (priv->layout_manager)));
++      g_value_set_boolean (value, gtk_grid_layout_get_column_homogeneous (GTK_GRID_LAYOUT (get_layout_manager (grid))));
+       break;
+ 
+     case PROP_BASELINE_ROW:
+-      g_value_set_int (value, gtk_grid_layout_get_baseline_row (GTK_GRID_LAYOUT (priv->layout_manager)));
++      g_value_set_int (value, gtk_grid_layout_get_baseline_row (GTK_GRID_LAYOUT (get_layout_manager (grid))));
+       break;
+ 
+     default:
+@@ -260,12 +263,11 @@ grid_attach (GtkGrid   *grid,
+              int        width,
+              int        height)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   GtkGridLayoutChild *grid_child;
+ 
+   gtk_widget_set_parent (widget, GTK_WIDGET (grid));
+ 
+-  grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout_manager, widget));
++  grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (grid), widget));
+   gtk_grid_layout_child_set_column (grid_child, column);
+   gtk_grid_layout_child_set_row (grid_child, row);
+   gtk_grid_layout_child_set_column_span (grid_child, width);
+@@ -286,7 +288,6 @@ find_attach_position (GtkGrid         *grid,
+                       int              op_span,
+                       gboolean         max)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   GtkWidget *child;
+   gboolean hit;
+   int pos;
+@@ -306,7 +307,7 @@ find_attach_position (GtkGrid         *grid,
+       int attach_pos = 0, attach_span = 0;
+       int opposite_pos = 0, opposite_span = 0;
+ 
+-      grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout_manager, child));
++      grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (grid), child));
+ 
+       switch (orientation)
+         {
+@@ -518,8 +519,6 @@ gtk_grid_init (GtkGrid *grid)
+ {
+   GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+ 
+-  priv->layout_manager = gtk_widget_get_layout_manager (GTK_WIDGET (grid));
+-
+   priv->orientation = GTK_ORIENTATION_HORIZONTAL;
+   gtk_widget_update_orientation (GTK_WIDGET (grid), priv->orientation);
+ }
+@@ -597,7 +596,6 @@ gtk_grid_attach_next_to (GtkGrid         *grid,
+                          int              width,
+                          int              height)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   GtkGridLayoutChild *grid_sibling;
+   int left, top;
+ 
+@@ -610,7 +608,7 @@ gtk_grid_attach_next_to (GtkGrid         *grid,
+ 
+   if (sibling != NULL)
+     {
+-      grid_sibling = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout_manager, sibling));
++      grid_sibling = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (grid), sibling));
+ 
+       switch (side)
+         {
+@@ -682,7 +680,6 @@ gtk_grid_get_child_at (GtkGrid *grid,
+                        int      column,
+                        int      row)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   GtkWidget *child;
+ 
+   g_return_val_if_fail (GTK_IS_GRID (grid), NULL);
+@@ -694,7 +691,7 @@ gtk_grid_get_child_at (GtkGrid *grid,
+       GtkGridLayoutChild *grid_child;
+       int child_column, child_row, child_width, child_height;
+ 
+-      grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout_manager, child));
++      grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (grid), child));
+       child_column = gtk_grid_layout_child_get_column (grid_child);
+       child_row = gtk_grid_layout_child_get_row (grid_child);
+       child_width = gtk_grid_layout_child_get_column_span (grid_child);
+@@ -744,7 +741,6 @@ void
+ gtk_grid_insert_row (GtkGrid *grid,
+                      int      position)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   GtkWidget *child;
+   int top, height;
+ 
+@@ -756,7 +752,7 @@ gtk_grid_insert_row (GtkGrid *grid,
+     {
+       GtkGridLayoutChild *grid_child;
+       
+-      grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout_manager, child));
++      grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (grid), child));
+       top = gtk_grid_layout_child_get_row (grid_child);
+       height = gtk_grid_layout_child_get_row_span (grid_child);
+ 
+@@ -783,7 +779,6 @@ void
+ gtk_grid_remove_row (GtkGrid *grid,
+                      int      position)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   GtkWidget *child;
+ 
+   g_return_if_fail (GTK_IS_GRID (grid));
+@@ -795,7 +790,7 @@ gtk_grid_remove_row (GtkGrid *grid,
+       GtkGridLayoutChild *grid_child;
+       int top, height;
+ 
+-      grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout_manager, child));
++      grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (grid), child));
+       top = gtk_grid_layout_child_get_row (grid_child);
+       height = gtk_grid_layout_child_get_row_span (grid_child);
+ 
+@@ -833,7 +828,6 @@ void
+ gtk_grid_insert_column (GtkGrid *grid,
+                         int      position)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   GtkWidget *child;
+ 
+   g_return_if_fail (GTK_IS_GRID (grid));
+@@ -845,7 +839,7 @@ gtk_grid_insert_column (GtkGrid *grid,
+       GtkGridLayoutChild *grid_child;
+       int left, width;
+ 
+-      grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout_manager, child));
++      grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (grid), child));
+       left = gtk_grid_layout_child_get_column (grid_child);
+       width = gtk_grid_layout_child_get_column_span (grid_child);
+ 
+@@ -872,7 +866,6 @@ void
+ gtk_grid_remove_column (GtkGrid *grid,
+                         int      position)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   GtkWidget *child;
+ 
+   g_return_if_fail (GTK_IS_GRID (grid));
+@@ -884,7 +877,7 @@ gtk_grid_remove_column (GtkGrid *grid,
+       GtkGridLayoutChild *grid_child;
+       int left, width;
+ 
+-      grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout_manager, child));
++      grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (grid), child));
+ 
+       left = gtk_grid_layout_child_get_column (grid_child);
+       width = gtk_grid_layout_child_get_column_span (grid_child);
+@@ -927,14 +920,13 @@ gtk_grid_insert_next_to (GtkGrid         *grid,
+                          GtkWidget       *sibling,
+                          GtkPositionType  side)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   GtkGridLayoutChild *child;
+ 
+   g_return_if_fail (GTK_IS_GRID (grid));
+   g_return_if_fail (GTK_IS_WIDGET (sibling));
+   g_return_if_fail (_gtk_widget_get_parent (sibling) == (GtkWidget*)grid);
+ 
+-  child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout_manager, sibling));
++  child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (grid), sibling));
+ 
+   switch (side)
+     {
+@@ -974,15 +966,14 @@ void
+ gtk_grid_set_row_homogeneous (GtkGrid  *grid,
+                               gboolean  homogeneous)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   gboolean old_val;
+ 
+   g_return_if_fail (GTK_IS_GRID (grid));
+ 
+-  old_val = gtk_grid_layout_get_row_homogeneous (GTK_GRID_LAYOUT (priv->layout_manager));
++  old_val = gtk_grid_layout_get_row_homogeneous (GTK_GRID_LAYOUT (get_layout_manager (grid)));
+   if (old_val != !!homogeneous)
+     {
+-      gtk_grid_layout_set_row_homogeneous (GTK_GRID_LAYOUT (priv->layout_manager), homogeneous);
++      gtk_grid_layout_set_row_homogeneous (GTK_GRID_LAYOUT (get_layout_manager (grid)), homogeneous);
+       g_object_notify_by_pspec (G_OBJECT (grid), obj_properties [PROP_ROW_HOMOGENEOUS]);
+     }
+ }
+@@ -998,11 +989,10 @@ gtk_grid_set_row_homogeneous (GtkGrid  *grid,
+ gboolean
+ gtk_grid_get_row_homogeneous (GtkGrid *grid)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+ 
+   g_return_val_if_fail (GTK_IS_GRID (grid), FALSE);
+ 
+-  return gtk_grid_layout_get_row_homogeneous (GTK_GRID_LAYOUT (priv->layout_manager));
++  return gtk_grid_layout_get_row_homogeneous (GTK_GRID_LAYOUT (get_layout_manager (grid)));
+ }
+ 
+ /**
+@@ -1016,15 +1006,14 @@ void
+ gtk_grid_set_column_homogeneous (GtkGrid  *grid,
+                                  gboolean  homogeneous)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   gboolean old_val;
+ 
+   g_return_if_fail (GTK_IS_GRID (grid));
+ 
+-  old_val = gtk_grid_layout_get_column_homogeneous (GTK_GRID_LAYOUT (priv->layout_manager));
++  old_val = gtk_grid_layout_get_column_homogeneous (GTK_GRID_LAYOUT (get_layout_manager (grid)));
+   if (old_val != !!homogeneous)
+     {
+-      gtk_grid_layout_set_column_homogeneous (GTK_GRID_LAYOUT (priv->layout_manager), homogeneous);
++      gtk_grid_layout_set_column_homogeneous (GTK_GRID_LAYOUT (get_layout_manager (grid)), homogeneous);
+       g_object_notify_by_pspec (G_OBJECT (grid), obj_properties [PROP_COLUMN_HOMOGENEOUS]);
+     }
+ }
+@@ -1040,11 +1029,10 @@ gtk_grid_set_column_homogeneous (GtkGrid  *grid,
+ gboolean
+ gtk_grid_get_column_homogeneous (GtkGrid *grid)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+ 
+   g_return_val_if_fail (GTK_IS_GRID (grid), FALSE);
+ 
+-  return gtk_grid_layout_get_column_homogeneous (GTK_GRID_LAYOUT (priv->layout_manager));
++  return gtk_grid_layout_get_column_homogeneous (GTK_GRID_LAYOUT (get_layout_manager (grid)));
+ }
+ 
+ /**
+@@ -1058,16 +1046,15 @@ void
+ gtk_grid_set_row_spacing (GtkGrid *grid,
+                           guint    spacing)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   guint old_spacing;
+ 
+   g_return_if_fail (GTK_IS_GRID (grid));
+   g_return_if_fail (spacing <= G_MAXINT16);
+ 
+-  old_spacing = gtk_grid_layout_get_row_spacing (GTK_GRID_LAYOUT (priv->layout_manager));
++  old_spacing = gtk_grid_layout_get_row_spacing (GTK_GRID_LAYOUT (get_layout_manager (grid)));
+   if (old_spacing != spacing)
+     {
+-      gtk_grid_layout_set_row_spacing (GTK_GRID_LAYOUT (priv->layout_manager), spacing);
++      gtk_grid_layout_set_row_spacing (GTK_GRID_LAYOUT (get_layout_manager (grid)), spacing);
+       g_object_notify_by_pspec (G_OBJECT (grid), obj_properties [PROP_ROW_SPACING]);
+     }
+ }
+@@ -1083,11 +1070,10 @@ gtk_grid_set_row_spacing (GtkGrid *grid,
+ guint
+ gtk_grid_get_row_spacing (GtkGrid *grid)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+ 
+   g_return_val_if_fail (GTK_IS_GRID (grid), 0);
+ 
+-  return gtk_grid_layout_get_row_spacing (GTK_GRID_LAYOUT (priv->layout_manager));
++  return gtk_grid_layout_get_row_spacing (GTK_GRID_LAYOUT (get_layout_manager (grid)));
+ }
+ 
+ /**
+@@ -1101,16 +1087,15 @@ void
+ gtk_grid_set_column_spacing (GtkGrid *grid,
+                              guint    spacing)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   guint old_spacing;
+ 
+   g_return_if_fail (GTK_IS_GRID (grid));
+   g_return_if_fail (spacing <= G_MAXINT16);
+ 
+-  old_spacing = gtk_grid_layout_get_column_spacing (GTK_GRID_LAYOUT (priv->layout_manager));
++  old_spacing = gtk_grid_layout_get_column_spacing (GTK_GRID_LAYOUT (get_layout_manager (grid)));
+   if (old_spacing != spacing)
+     {
+-      gtk_grid_layout_set_column_spacing (GTK_GRID_LAYOUT (priv->layout_manager), spacing);
++      gtk_grid_layout_set_column_spacing (GTK_GRID_LAYOUT (get_layout_manager (grid)), spacing);
+       g_object_notify_by_pspec (G_OBJECT (grid), obj_properties [PROP_COLUMN_SPACING]);
+     }
+ }
+@@ -1126,11 +1111,10 @@ gtk_grid_set_column_spacing (GtkGrid *grid,
+ guint
+ gtk_grid_get_column_spacing (GtkGrid *grid)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+ 
+   g_return_val_if_fail (GTK_IS_GRID (grid), 0);
+ 
+-  return gtk_grid_layout_get_column_spacing (GTK_GRID_LAYOUT (priv->layout_manager));
++  return gtk_grid_layout_get_column_spacing (GTK_GRID_LAYOUT (get_layout_manager (grid)));
+ }
+ 
+ /**
+@@ -1149,11 +1133,10 @@ gtk_grid_set_row_baseline_position (GtkGrid            *grid,
+ 				    int                 row,
+ 				    GtkBaselinePosition pos)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+ 
+   g_return_if_fail (GTK_IS_GRID (grid));
+ 
+-  gtk_grid_layout_set_row_baseline_position (GTK_GRID_LAYOUT (priv->layout_manager),
++  gtk_grid_layout_set_row_baseline_position (GTK_GRID_LAYOUT (get_layout_manager (grid)),
+                                              row,
+                                              pos);
+ }
+@@ -1173,11 +1156,10 @@ GtkBaselinePosition
+ gtk_grid_get_row_baseline_position (GtkGrid      *grid,
+ 				    int           row)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+ 
+   g_return_val_if_fail (GTK_IS_GRID (grid), GTK_BASELINE_POSITION_CENTER);
+ 
+-  return gtk_grid_layout_get_row_baseline_position (GTK_GRID_LAYOUT (priv->layout_manager), row);
++  return gtk_grid_layout_get_row_baseline_position (GTK_GRID_LAYOUT (get_layout_manager (grid)), row);
+ }
+ 
+ /**
+@@ -1195,15 +1177,14 @@ void
+ gtk_grid_set_baseline_row (GtkGrid *grid,
+ 			   int      row)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   int old_row;
+ 
+   g_return_if_fail (GTK_IS_GRID (grid));
+ 
+-  old_row = gtk_grid_layout_get_baseline_row (GTK_GRID_LAYOUT (priv->layout_manager));
++  old_row = gtk_grid_layout_get_baseline_row (GTK_GRID_LAYOUT (get_layout_manager (grid)));
+   if (old_row != row)
+     {
+-      gtk_grid_layout_set_baseline_row (GTK_GRID_LAYOUT (priv->layout_manager), row);
++      gtk_grid_layout_set_baseline_row (GTK_GRID_LAYOUT (get_layout_manager (grid)), row);
+       g_object_notify (G_OBJECT (grid), "baseline-row");
+     }
+ }
+@@ -1219,11 +1200,10 @@ gtk_grid_set_baseline_row (GtkGrid *grid,
+ int
+ gtk_grid_get_baseline_row (GtkGrid *grid)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+ 
+   g_return_val_if_fail (GTK_IS_GRID (grid), 0);
+ 
+-  return gtk_grid_layout_get_baseline_row (GTK_GRID_LAYOUT (priv->layout_manager));
++  return gtk_grid_layout_get_baseline_row (GTK_GRID_LAYOUT (get_layout_manager (grid)));
+ }
+ 
+ /**
+@@ -1245,14 +1225,13 @@ gtk_grid_query_child (GtkGrid   *grid,
+                       int       *width,
+                       int       *height)
+ {
+-  GtkGridPrivate *priv = gtk_grid_get_instance_private (grid);
+   GtkGridLayoutChild *grid_child;
+ 
+   g_return_if_fail (GTK_IS_GRID (grid));
+   g_return_if_fail (GTK_IS_WIDGET (child));
+   g_return_if_fail (_gtk_widget_get_parent (child) == (GtkWidget *) grid);
+ 
+-  grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (priv->layout_manager, child));
++  grid_child = GTK_GRID_LAYOUT_CHILD (gtk_layout_manager_get_layout_child (get_layout_manager (grid), child));
+ 
+   if (column != NULL)
+     *column = gtk_grid_layout_child_get_column (grid_child);
+diff --git a/testsuite/gtk/grid.c b/testsuite/gtk/grid.c
+index 42cfc90f872ba482e5283cd26f705e55ff1c19f6..560b24b76dd46bc5781a47eae8ec0c16b7385ac0 100644
+--- a/testsuite/gtk/grid.c
++++ b/testsuite/gtk/grid.c
+@@ -130,6 +130,36 @@ test_attach (void)
+   g_assert_cmpint (height, ==,  3);
+ }
+ 
++/* test that a grid uses the layout manager it was given,
++ * and not the one it was created with
++ */
++static void
++test_replace_layout_manager (void)
++{
++  GtkWidget *grid, *child;
++  GtkLayoutManager *layout;
++  int left, top, width, height;
++
++  grid = g_object_ref_sink (gtk_grid_new ());
++  layout = gtk_grid_layout_new ();
++  gtk_widget_set_layout_manager (grid, layout);
++
++  gtk_grid_set_row_spacing (GTK_GRID (grid), 10);
++  g_assert_cmpuint (gtk_grid_layout_get_row_spacing (GTK_GRID_LAYOUT (layout)), ==, 10);
++
++  child = gtk_label_new ("a");
++  gtk_grid_attach (GTK_GRID (grid), child, 1, 2, 3, 4);
++  gtk_grid_query_child (GTK_GRID (grid), child,
++                        &left, &top,
++                        &width, &height);
++  g_assert_cmpint (left,   ==, 1);
++  g_assert_cmpint (top,    ==, 2);
++  g_assert_cmpint (width,  ==, 3);
++  g_assert_cmpint (height, ==, 4);
++
++  g_object_unref (grid);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -137,6 +167,7 @@ main (int   argc,
+   gtk_test_init (&argc, &argv);
+ 
+   g_test_add_func ("/grid/attach", test_attach);
++  g_test_add_func ("/grid/replace-layout-manager", test_replace_layout_manager);
+ 
+   return g_test_run();
+ }

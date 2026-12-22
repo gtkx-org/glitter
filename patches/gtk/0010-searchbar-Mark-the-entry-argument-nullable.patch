@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 4 Dec 2026 23:23:58 +0100
+Subject: [PATCH] searchbar: Mark the entry argument nullable
+
+gtk_search_bar_connect_entry() already accepts NULL, which disconnects
+the entry. Mark the argument nullable.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1484
+Packet: gtk-search-bar-connect-entry-nullable
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksearchbar.c b/gtk/gtksearchbar.c
+index 3f955b760551d62d4e5a67fd8a65710eb25df806..a029d268e6e88537f0b900d5f627145e50bffaed 100644
+--- a/gtk/gtksearchbar.c
++++ b/gtk/gtksearchbar.c
+@@ -435,7 +435,7 @@ gtk_search_bar_set_entry (GtkSearchBar *bar,
+ /**
+  * gtk_search_bar_connect_entry:
+  * @bar: a `GtkSearchBar`
+- * @entry: a `GtkEditable`
++ * @entry: (nullable): a `GtkEditable`
+  *
+  * Connects the `GtkEditable` widget passed as the one to be used in
+  * this search bar.

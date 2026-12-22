@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sun, 13 Dec 2026 09:31:59 +0100
+Subject: [PATCH] entry: Avoid a critical when removing the extra menu
+
+gtk_entry_set_extra_menu() accepts NULL to remove the extra menu, but
+it takes a reference on the model without checking it, so removing the
+menu logs "g_object_ref: assertion 'G_IS_OBJECT (object)' failed".
+
+Use g_set_object(), which handles NULL.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1893
+Packet: gtk-entry-extra-menu-null
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkentry.c b/gtk/gtkentry.c
+index 886995e7d3f3fea5e9bf855c22b898454cb987c1..f5b42f27cfe4098869e3b0b6746d752a3292f38c 100644
+--- a/gtk/gtkentry.c
++++ b/gtk/gtkentry.c
+@@ -4007,8 +4007,7 @@ gtk_entry_set_extra_menu (GtkEntry   *entry,
+ 
+   g_return_if_fail (GTK_IS_ENTRY (entry));
+ 
+-  g_clear_object (&priv->extra_menu);
+-  priv->extra_menu = g_object_ref (model);
++  g_set_object (&priv->extra_menu, model);
+ 
+   update_extra_menu (entry);
+ 
+diff --git a/testsuite/gtk/entry.c b/testsuite/gtk/entry.c
+index a01fc1759c5a9cb9e859e51d7121bde92da66957..2484ee4bbf46dcd22cd06f06a0abdd006d68eb98 100644
+--- a/testsuite/gtk/entry.c
++++ b/testsuite/gtk/entry.c
+@@ -342,6 +342,26 @@ test_editable (void)
+   g_object_unref (entry);
+ }
+ 
++static void
++test_extra_menu (void)
++{
++  GtkWidget *entry;
++  GMenu *menu;
++
++  entry = gtk_entry_new ();
++  g_object_ref_sink (entry);
++
++  menu = g_menu_new ();
++  gtk_entry_set_extra_menu (GTK_ENTRY (entry), G_MENU_MODEL (menu));
++  g_assert_true (gtk_entry_get_extra_menu (GTK_ENTRY (entry)) == G_MENU_MODEL (menu));
++
++  gtk_entry_set_extra_menu (GTK_ENTRY (entry), NULL);
++  g_assert_null (gtk_entry_get_extra_menu (GTK_ENTRY (entry)));
++
++  g_object_unref (menu);
++  g_object_unref (entry);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -351,6 +371,7 @@ main (int   argc,
+   g_test_add_func ("/entry/delete", test_delete);
+   g_test_add_func ("/entry/insert", test_insert);
+   g_test_add_func ("/entry/editable", test_editable);
++  g_test_add_func ("/entry/extra-menu", test_extra_menu);
+ 
+   return g_test_run();
+ }

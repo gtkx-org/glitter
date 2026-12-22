@@ -1,0 +1,10 @@
+#!/bin/bash
+# export-patches <library>: write the commits on top of the upstream tag in src/<library> to patches/<library>
+set -euo pipefail
+cd "$(dirname "$0")/.."
+library=$1
+tag=$(jq -r --arg library "$library" '.[$library].tag' sources.json)
+
+rm -f "patches/$library"/*.patch
+git -C "src/$library" format-patch --quiet --zero-commit --full-index --no-numbered --no-signature --no-stat \
+  --output-directory "$PWD/patches/$library" "refs/tags/$tag..glitter"

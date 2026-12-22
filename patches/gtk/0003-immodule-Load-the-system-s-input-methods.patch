@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 19:15:55 +0100
+Subject: [PATCH] immodule: Load the system's input methods
+
+Input method modules such as IBus and Fcitx are installed in the
+system's GTK folder. Glitter's own folder holds none, so also scan the
+system's.
+
+Forwarded: not-needed
+
+diff --git a/gtk/gtkimmodule.c b/gtk/gtkimmodule.c
+index 74443fbb79e522e8bed3985df56a8612a0640611..14e3c1b62aeb313cdf773cfae9fe38d92160ff83 100644
+--- a/gtk/gtkimmodule.c
++++ b/gtk/gtkimmodule.c
+@@ -279,6 +279,7 @@ gtk_im_modules_init (void)
+ {
+   GIOModuleScope *scope;
+   char **paths;
++  const char *system_path;
+   int i;
+ 
+   gtk_im_module_ensure_extension_point ();
+@@ -310,6 +311,13 @@ gtk_im_modules_init (void)
+     }
+   g_strfreev (paths);
+ 
++  /* Input methods come with the system, not with the library */
++  system_path = g_file_test (GTK_MULTIARCH_MODULE_DIR, G_FILE_TEST_IS_DIR)
++                ? GTK_MULTIARCH_MODULE_DIR "/immodules"
++                : GTK_SYSTEM_MODULE_DIR "/immodules";
++  GTK_DEBUG (MODULES, "Scanning io modules in %s", system_path);
++  g_io_modules_scan_all_in_directory_with_scope (system_path, scope);
++
+   g_io_module_scope_free (scope);
+ 
+   if (GTK_DEBUG_CHECK (MODULES))
+diff --git a/gtk/meson.build b/gtk/meson.build
+index bbc431a01bb87182c0dd4c0c9b5409bc1e54ea71..c4c04b1ae82d613e18e1b8a676e166bd63fe47af 100644
+--- a/gtk/meson.build
++++ b/gtk/meson.build
+@@ -11,6 +11,8 @@ gtk_cargs = [
+   '-DGTK_BINARY_VERSION="@0@"'.format(gtk_binary_version),
+   '-DGTK_HOST="@0@"'.format(host_machine.system()),
+   '-DGTK_DATA_PREFIX="@0@"'.format(gtk_prefix),
++  '-DGTK_MULTIARCH_MODULE_DIR="/usr/lib/@0@-linux-gnu/gtk-4.0/@1@"'.format(host_machine.cpu_family(), gtk_binary_version),
++  '-DGTK_SYSTEM_MODULE_DIR="/usr/lib64/gtk-4.0/@0@"'.format(gtk_binary_version),
+ ]
+ 
+ # List of sources that do not contain public API, and should not be

@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 19 Dec 2026 18:50:20 +0100
+Subject: [PATCH] window: Unset the default widget when it is disposed
+
+The window does not hold a reference to its default widget. When the
+default widget is removed from the window, the default is only unset
+after the next frame, and a default widget outside of the window is
+never unset. If the widget is finalized first, the window accesses it
+when it unsets the default, activates it, or is destroyed.
+
+Track the default widget with a weak reference, and unset the default
+when the widget is disposed.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/728
+Packet: gtk-window-default-weak-ref
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10586 (open, another fix for this defect)
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index 0db30fb8987e0778266f4daf7d7be0d895c0cab3..377d8efcf1c769e8967a412bab11c844f2d41393 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -2444,6 +2444,19 @@ gtk_window_get_title (GtkWindow *window)
+   return priv->title;
+ }
+ 
++static void
++default_widget_disposed (gpointer  data,
++                         GObject  *where_the_object_was)
++{
++  GtkWindow *window = data;
++  GtkWindowPrivate *priv = gtk_window_get_instance_private (window);
++
++  priv->default_widget = NULL;
++  priv->unset_default = FALSE;
++
++  g_object_notify_by_pspec (G_OBJECT (window), window_props[PROP_DEFAULT_WIDGET]);
++}
++
+ /**
+  * gtk_window_set_default_widget:
+  * @window: a window
+@@ -2472,6 +2485,9 @@ gtk_window_set_default_widget (GtkWindow *window,
+ 
+       if (priv->default_widget)
+ 	{
++          g_object_weak_unref (G_OBJECT (priv->default_widget),
++                               default_widget_disposed, window);
++
+           old_default_widget = priv->default_widget;
+ 
+           if (priv->focus_widget != priv->default_widget ||
+@@ -2487,6 +2503,9 @@ gtk_window_set_default_widget (GtkWindow *window,
+ 
+       if (priv->default_widget)
+ 	{
++          g_object_weak_ref (G_OBJECT (priv->default_widget),
++                             default_widget_disposed, window);
++
+           if (priv->focus_widget == NULL ||
+               !gtk_widget_get_receives_default (priv->focus_widget))
+             _gtk_widget_set_has_default (priv->default_widget, TRUE);
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 6c90cc2de01db0466a20203132d0f0da804c86d7..72183e3874182930637c5c9d90ac5c74cd951fa4 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -110,6 +110,52 @@ test_popover_activate_default_without_focus (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++count_notify (GObject    *object,
++              GParamSpec *pspec,
++              gpointer    data)
++{
++  int *count = data;
++
++  (*count)++;
++}
++
++/* The window does not own its default widget, so it must
++ * stop pointing at one that is finalized */
++static void
++test_window_default_finalized (void)
++{
++  GtkWidget *window, *box, *button;
++  int notified = 0;
++
++  window = gtk_window_new ();
++  g_signal_connect (window, "notify::default-widget", G_CALLBACK (count_notify), &notified);
++
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  button = gtk_button_new ();
++  gtk_box_append (GTK_BOX (box), button);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_set_default_widget (GTK_WINDOW (window), button);
++  g_assert_cmpint (notified, ==, 1);
++
++  /* Removing the button finalizes it, before the window
++   * unsets its default after the next frame */
++  gtk_box_remove (GTK_BOX (box), button);
++  g_assert_null (gtk_window_get_default_widget (GTK_WINDOW (window)));
++  g_assert_cmpint (notified, ==, 2);
++
++  button = g_object_ref_sink (gtk_button_new ());
++  gtk_window_set_default_widget (GTK_WINDOW (window), button);
++  g_assert_cmpint (notified, ==, 3);
++
++  /* The window never unsets a default outside of its hierarchy */
++  g_object_unref (button);
++  g_assert_null (gtk_window_get_default_widget (GTK_WINDOW (window)));
++  g_assert_cmpint (notified, ==, 4);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -119,6 +165,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/9d6da33ff5c5e41e3521e1afd63d2d67bc915753", test_9d6da33ff5c5e41e3521e1afd63d2d67bc915753);
+   g_test_add_func ("/regression/popover/popup-without-focus", test_popover_popup_without_focus);
+   g_test_add_func ("/regression/popover/activate-default-without-focus", test_popover_activate_default_without_focus);
++  g_test_add_func ("/regression/window/default-finalized", test_window_default_finalized);
+ 
+   return g_test_run ();
+ }

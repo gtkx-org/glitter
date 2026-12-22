@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 19:16:15 +0100
+Subject: [PATCH] Use the settings schemas beside the library
+
+GTK aborts when one of its own schemas is missing, and the system has
+none, or those of an older GTK. Look the schemas up beside the loaded
+library first.
+
+Forwarded: not-needed
+
+diff --git a/gtk/gtkcolorchooserwidget.c b/gtk/gtkcolorchooserwidget.c
+index 382f143c839953497023b065deb81e74b6553b50..ef55b8872218ace2091b6114139ff7133f4fafb4 100644
+--- a/gtk/gtkcolorchooserwidget.c
++++ b/gtk/gtkcolorchooserwidget.c
+@@ -583,7 +583,7 @@ gtk_color_chooser_widget_init (GtkColorChooserWidget *cc)
+                                   -1);
+   gtk_box_append (GTK_BOX (box), button);
+ 
+-  cc->settings = g_settings_new ("org.gtk.gtk4.Settings.ColorChooser");
++  cc->settings = gtk_create_settings ("org.gtk.gtk4.Settings.ColorChooser");
+   variant = g_settings_get_value (cc->settings, I_("custom-colors"));
+   g_variant_iter_init (&iter, variant);
+   i = 0;
+diff --git a/gtk/gtkemojichooser.c b/gtk/gtkemojichooser.c
+index 5daed8adc17096d61edee9e6ab5ca0ba5b4599d1..d27c1c75495b2f5da8ecc1b4d6b2976855e07d29 100644
+--- a/gtk/gtkemojichooser.c
++++ b/gtk/gtkemojichooser.c
+@@ -1016,7 +1016,7 @@ gtk_emoji_chooser_init (GtkEmojiChooser *chooser)
+   GtkAdjustment *adj;
+   GtkText *text;
+ 
+-  chooser->settings = g_settings_new ("org.gtk.gtk4.Settings.EmojiChooser");
++  chooser->settings = gtk_create_settings ("org.gtk.gtk4.Settings.EmojiChooser");
+ 
+   gtk_widget_init_template (GTK_WIDGET (chooser));
+ 
+diff --git a/gtk/gtkfilechooserutils.c b/gtk/gtkfilechooserutils.c
+index 6739d3abb52b7f85499ef410773c23818b8f7171..990b0a5e3aa410a81174298cb8f9b9bd845abc12 100644
+--- a/gtk/gtkfilechooserutils.c
++++ b/gtk/gtkfilechooserutils.c
+@@ -314,7 +314,7 @@ _gtk_file_chooser_get_settings_for_widget (GtkWidget *widget)
+ 
+   if (G_UNLIKELY (settings == NULL))
+     {
+-      settings = g_settings_new ("org.gtk.gtk4.Settings.FileChooser");
++      settings = gtk_create_settings ("org.gtk.gtk4.Settings.FileChooser");
+       g_settings_delay (settings);
+ 
+       g_object_set_qdata_full (G_OBJECT (gtksettings),
+diff --git a/gtk/gtkprivate.c b/gtk/gtkprivate.c
+index d9de1868d237316094197dd5d1139d050f9952d8..d6b293f92d3d5fd59de8177286fb8412b6e460ab 100644
+--- a/gtk/gtkprivate.c
++++ b/gtk/gtkprivate.c
+@@ -104,6 +104,37 @@ _gtk_get_data_prefix (void)
+ 
+ #endif
+ 
++/* The schemas beside the library match it, while those of the system belong to the system's GTK. */
++GSettingsSchema *
++gtk_lookup_settings_schema (const char *schema_id)
++{
++  static GSettingsSchemaSource *source;
++
++  if (g_once_init_enter_pointer (&source))
++    {
++      GSettingsSchemaSource *system_source = g_settings_schema_source_get_default ();
++      GSettingsSchemaSource *own_source;
++      char *directory = g_build_filename (_gtk_get_datadir (), "glib-2.0", "schemas", NULL);
++
++      own_source = g_settings_schema_source_new_from_directory (directory, system_source, TRUE, NULL);
++      g_free (directory);
++      g_once_init_leave_pointer (&source, own_source ? own_source : system_source);
++    }
++
++  return g_settings_schema_source_lookup (source, schema_id, TRUE);
++}
++
++GSettings *
++gtk_create_settings (const char *schema_id)
++{
++  GSettingsSchema *schema = gtk_lookup_settings_schema (schema_id);
++  GSettings *settings = g_settings_new_full (schema, NULL, NULL);
++
++  g_settings_schema_unref (schema);
++
++  return settings;
++}
++
+ /* _gtk_get_lc_ctype:
+  *
+  * Return the Unix-style locale string for the language currently in
+diff --git a/gtk/gtkprivate.h b/gtk/gtkprivate.h
+index 016597e3bf9a588a1037c25ae01198c0b669ad74..c9e1f06c2535a45c7e5dd2586e875750ff12fd50 100644
+--- a/gtk/gtkprivate.h
++++ b/gtk/gtkprivate.h
+@@ -61,6 +61,9 @@ const char * _gtk_get_sysconfdir         (void) G_GNUC_CONST;
+ const char * _gtk_get_localedir          (void) G_GNUC_CONST;
+ const char * _gtk_get_data_prefix        (void) G_GNUC_CONST;
+ 
++GSettingsSchema * gtk_lookup_settings_schema (const char *schema_id);
++GSettings *       gtk_create_settings        (const char *schema_id);
++
+ gboolean      _gtk_fnmatch                (const char *pattern,
+                                            const char *string,
+                                            gboolean    no_leading_period,
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index 5d317adcdb2d7182c00888b5ac23dc4bfded3139..0db30fb8987e0778266f4daf7d7be0d895c0cab3 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -6519,9 +6519,7 @@ inspector_keybinding_enabled (gboolean *warn)
+   enabled = TRUE;
+   *warn = TRUE;
+ 
+-  schema = g_settings_schema_source_lookup (g_settings_schema_source_get_default (),
+-                                            "org.gtk.gtk4.Settings.Debug",
+-                                            TRUE);
++  schema = gtk_lookup_settings_schema ("org.gtk.gtk4.Settings.Debug");
+ 
+   if (schema)
+     {
+@@ -6541,9 +6539,7 @@ set_warn_again (gboolean warn)
+   GSettingsSchema *schema;
+   GSettings *settings;
+ 
+-  schema = g_settings_schema_source_lookup (g_settings_schema_source_get_default (),
+-                                            "org.gtk.gtk4.Settings.Debug",
+-                                            TRUE);
++  schema = gtk_lookup_settings_schema ("org.gtk.gtk4.Settings.Debug");
+ 
+   if (schema)
+     {
+diff --git a/gtk/inspector/recorder.c b/gtk/inspector/recorder.c
+index 8a219cbc1e28702a9c4a133bc2b368947e9b6b37..1627c8efbea4ce0846ddee314337f1259d205784 100644
+--- a/gtk/inspector/recorder.c
++++ b/gtk/inspector/recorder.c
+@@ -76,6 +76,7 @@
+ #include "gtk/gtkbuiltiniconprivate.h"
+ #include "gtk/gtkdebug.h"
+ #include "gtk/gtkpopcountprivate.h"
++#include "gtk/gtkprivate.h"
+ #include "gtk/gtkrendernodepaintableprivate.h"
+ #include "gdk/gdkcairoprivate.h"
+ 
+@@ -2657,9 +2658,7 @@ gtk_inspector_recorder_init (GtkInspectorRecorder *recorder)
+   g_object_unref (factory);
+   g_object_unref (column);
+ 
+-  schema = g_settings_schema_source_lookup (g_settings_schema_source_get_default (),
+-                                            "org.gtk.gtk4.Inspector.Recorder",
+-                                            TRUE);
++  schema = gtk_lookup_settings_schema ("org.gtk.gtk4.Inspector.Recorder");
+   if (schema)
+     {
+       recorder->settings = g_settings_new_full (schema, NULL, NULL);

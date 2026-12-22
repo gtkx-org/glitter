@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 19:15:27 +0100
+Subject: [PATCH] gdesktopappinfo: Find the launch helper beside the library
+
+GDesktopAppInfo starts applications through gio-launch-desktop and looks
+for it in the prefix it was configured with. Glitter is installed inside
+each application, so look beside the loaded library.
+
+Forwarded: not-needed
+
+diff --git a/gio/gdesktopappinfo.c b/gio/gdesktopappinfo.c
+index 80906f5ef82980fe49e806ba0142fc46de937c1e..a4ee44b53dd8ee018e63ec5f5470e2a98ffdf905 100644
+--- a/gio/gdesktopappinfo.c
++++ b/gio/gdesktopappinfo.c
+@@ -32,6 +32,7 @@
+ #define GLIB_DISABLE_DEPRECATION_WARNINGS
+ #endif
+ 
++#include <dlfcn.h>
+ #include <errno.h>
+ #include <string.h>
+ #include <unistd.h>
+@@ -3099,9 +3100,24 @@ g_desktop_app_info_launch_uris_with_spawn (GDesktopAppInfo            *info,
+           if (!is_setuid)
+             tmp = g_getenv ("GIO_LAUNCH_DESKTOP");
+ 
+-          /* Allow build system to specify path to gio-launch-desktop */
+-          if (tmp == NULL && g_file_test (GIO_LAUNCH_DESKTOP, G_FILE_TEST_IS_EXECUTABLE))
+-            tmp = GIO_LAUNCH_DESKTOP;
++          /* gio-launch-desktop is beside the library */
++          if (tmp == NULL)
++            {
++              Dl_info info;
++
++              if (dladdr ((gconstpointer) g_desktop_app_info_launch_uris_with_spawn, &info) != 0 &&
++                  g_path_is_absolute (info.dli_fname))
++                {
++                  char *libdir = g_path_get_dirname (info.dli_fname);
++                  char *helper = g_build_filename (libdir, "gio-launch-desktop", NULL);
++
++                  if (g_file_test (helper, G_FILE_TEST_IS_EXECUTABLE))
++                    tmp = g_steal_pointer (&helper);
++
++                  g_free (helper);
++                  g_free (libdir);
++                }
++            }
+ 
+           /* Fall back on usual searching in $PATH */
+           if (tmp == NULL)

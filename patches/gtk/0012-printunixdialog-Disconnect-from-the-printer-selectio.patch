@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sun, 20 Dec 2026 12:16:53 +0100
+Subject: [PATCH] printunixdialog: Disconnect from the printer selection on
+ dispose
+
+The dialog never disconnects from the selection model of its printer
+list. If something else holds the model, finalizing the dialog logs
+criticals, and later item changes run printer_added_cb on the freed
+dialog.
+
+Use g_signal_connect_object(), as for the backends, so that both
+handlers go away on dispose.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2379
+Packet: gtk-print-dialog-stale-handlers
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/print/gtkprintunixdialog.c b/gtk/print/gtkprintunixdialog.c
+index 89866e067ffe1172d22e6855a47fd123367f5e26..34146c84e28ca318aafb32c537dfeec021215bc7 100644
+--- a/gtk/print/gtkprintunixdialog.c
++++ b/gtk/print/gtkprintunixdialog.c
+@@ -897,8 +897,10 @@ gtk_print_unix_dialog_init (GtkPrintUnixDialog *dialog)
+ 
+   gtk_column_view_set_model (GTK_COLUMN_VIEW (dialog->printer_list), GTK_SELECTION_MODEL (selection));
+ 
+-  g_signal_connect (selection, "items-changed", G_CALLBACK (printer_added_cb), dialog);
+-  g_signal_connect_swapped (selection, "notify::selected", G_CALLBACK (selected_printer_changed), dialog);
++  g_signal_connect_object (selection, "items-changed",
++                           G_CALLBACK (printer_added_cb), dialog, G_CONNECT_DEFAULT);
++  g_signal_connect_object (selection, "notify::selected",
++                           G_CALLBACK (selected_printer_changed), dialog, G_CONNECT_SWAPPED);
+ 
+   g_object_unref (selection);
+ 

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sun, 20 Dec 2026 19:34:21 +0100
+Subject: [PATCH] filechooserwidget: Clear the weak pointer on the save entry
+
+save_widgets_create() adds a weak pointer from the entry in the
+dialog's header bar to location_entry, and nothing removes it. The
+dialog frees the chooser before the header bar, so disposing the
+entry writes NULL into the freed chooser.
+
+Clear the weak pointer when the chooser lets go of the entry.
+
+Packet: gtk-file-chooser-entry-weak-pointer
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilechooserwidget.c b/gtk/gtkfilechooserwidget.c
+index dcd8307997e067b94c7942614237305a32edae29..b045fc27135162840a2b32ea0b6e0886eaa11e24 100644
+--- a/gtk/gtkfilechooserwidget.c
++++ b/gtk/gtkfilechooserwidget.c
+@@ -2357,7 +2357,7 @@ save_widgets_destroy (GtkFileChooserWidget *impl)
+     {
+       external_entry_disconnect (impl);
+       location_entry_disconnect (impl);
+-      impl->location_entry = NULL;
++      g_clear_weak_pointer (&impl->location_entry);
+     }
+ 
+   if (impl->save_widgets == NULL)
+@@ -3131,6 +3131,7 @@ gtk_file_chooser_widget_dispose (GObject *object)
+     {
+       external_entry_disconnect (impl);
+       location_entry_disconnect (impl);
++      g_clear_weak_pointer (&impl->location_entry);
+       impl->external_entry = NULL;
+     }
+ 

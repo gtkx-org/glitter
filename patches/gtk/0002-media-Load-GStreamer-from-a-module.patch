@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 19:15:55 +0100
+Subject: [PATCH] media: Load GStreamer from a module
+
+libgtk links GStreamer, and its media code needs GStreamer 1.24, so it
+does not load on Debian 12, Ubuntu 22.04 or AlmaLinux 8 and 9. Build the
+media code as a module and load it when a media file is first created.
+Without it, GtkMediaFile reports that it has no media support.
+
+Forwarded: not-needed
+
+diff --git a/gtk/gtkmediafile.c b/gtk/gtkmediafile.c
+index 228e19838e440abfb6747ba91cf49f8cee02cb75..103354722ad929535ca7f97b989c8891bb01bb14 100644
+--- a/gtk/gtkmediafile.c
++++ b/gtk/gtkmediafile.c
+@@ -26,9 +26,7 @@
+ #include <glib/gi18n-lib.h>
+ #include "gtkmodulesprivate.h"
+ #include "gtknomediafileprivate.h"
+-#ifdef HAVE_MEDIA_GSTREAMER
+-#include "media/gtkgstmediafileprivate.h"
+-#endif
++#include <gmodule.h>
+ 
+ /**
+  * GtkMediaFile:
+@@ -183,6 +181,35 @@ gtk_media_file_init (GtkMediaFile *self)
+ {
+ }
+ 
++#ifdef HAVE_MEDIA_GSTREAMER
++/* The module fails to load where GStreamer is missing or too old, and GtkNoMediaFile is used then. */
++static void
++gtk_media_file_load_gstreamer (void)
++{
++  static gsize loaded = 0;
++
++  if (g_once_init_enter (&loaded))
++    {
++      char *path = g_build_filename (_gtk_get_libdir (), "gtk-4.0", GTK_BINARY_VERSION, "libmedia-gstreamer.so", NULL);
++      GModule *module = g_module_open (path, G_MODULE_BIND_LAZY | G_MODULE_BIND_LOCAL);
++      void (* register_types) (void);
++
++      if (module == NULL)
++        {
++          GTK_DEBUG (MODULES, "Failed to load %s: %s", path, g_module_error ());
++        }
++      else if (g_module_symbol (module, "gtk_gst_module_register_types", (gpointer *) &register_types))
++        {
++          g_module_make_resident (module);
++          register_types ();
++        }
++
++      g_free (path);
++      g_once_init_leave (&loaded, 1);
++    }
++}
++#endif
++
+ GIOExtension *
+ gtk_media_file_get_extension (void)
+ {
+@@ -195,7 +222,7 @@ gtk_media_file_get_extension (void)
+   g_type_ensure (GTK_TYPE_NO_MEDIA_FILE);
+ 
+ #ifdef HAVE_MEDIA_GSTREAMER
+-  g_type_ensure (GTK_TYPE_GST_MEDIA_FILE);
++  gtk_media_file_load_gstreamer ();
+ #endif
+ 
+   ep = g_io_extension_point_lookup (GTK_MEDIA_FILE_EXTENSION_POINT_NAME);
+diff --git a/gtk/media/gtkgstmodule.c b/gtk/media/gtkgstmodule.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..a42a511b420df27da81b0f8b123adef7afc5a276
+--- /dev/null
++++ b/gtk/media/gtkgstmodule.c
+@@ -0,0 +1,15 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#include "config.h"
++
++#include "gtkgstmediafileprivate.h"
++
++#include <gmodule.h>
++
++G_MODULE_EXPORT void
++gtk_gst_module_register_types (void)
++{
++  g_type_ensure (GTK_TYPE_GST_MEDIA_FILE);
++}
+diff --git a/gtk/media/meson.build b/gtk/media/meson.build
+index 14cb419603acec46a1549ec1281bcc99b5212563..af20a3aea12d8fc587f998db8320fc32be471d3b 100644
+--- a/gtk/media/meson.build
++++ b/gtk/media/meson.build
+@@ -11,5 +11,6 @@ if gstplay_dep.found() and gstgl_dep.found() and gstallocators_dep.found()
+     'gtkgstpaintable.c',
+     'gtkgstsink.c',
+     'gtkgstbin.c',
++    'gtkgstmodule.c',
+   ])
+ endif
+diff --git a/gtk/meson.build b/gtk/meson.build
+index 9276ac732192a9dfadd9d0e7b57c49d5457835e3..bbc431a01bb87182c0dd4c0c9b5409bc1e54ea71 100644
+--- a/gtk/meson.build
++++ b/gtk/meson.build
+@@ -923,7 +923,6 @@ gtk_sources += [
+   gtk_dbus_src,
+   gtk_deprecated_sources,
+   inspector_sources,
+-  media_sources,
+   gtkresources,
+   gtkmarshalers,
+   gtkprivatetypebuiltins,
+@@ -944,7 +943,6 @@ gtk_deps = [
+   fontconfig_dep,
+   pixbuf_dep,
+   epoxy_dep,
+-  media_deps,
+   libm,
+   graphene_dep,
+   accesskit_dep,
+@@ -1060,7 +1058,7 @@ libgtk_static = static_library('gtk',
+   sources: [typefuncs, gtk_sources, gtkmarshal_h, gtkprivatetypebuiltins_h, xdp_dbus_generated],
+   c_args: gtk_cargs + print_backend_cflags + common_cflags,
+   include_directories: [confinc, gdkinc, gskinc, gtkinc],
+-  dependencies: gtk_deps + [libgtk_css_dep, libgdk_dep, libgsk_dep, media_deps, print_backend_deps],
++  dependencies: gtk_deps + [libgtk_css_dep, libgdk_dep, libgsk_dep, print_backend_deps],
+   link_with: [libgtk_css, libgdk, libgsk ],
+ )
+ 
+@@ -1077,6 +1075,22 @@ libgtk = shared_library('gtk-4',
+   install: true,
+ )
+ 
++if media_backends.contains('gstreamer')
++  shared_module('media-gstreamer',
++    sources: media_sources + [gtktypebuiltins_h, gtkversion],
++    c_args: gtk_cargs + common_cflags,
++    include_directories: [confinc, gdkinc, gskinc, gtkinc],
++    dependencies: gtk_deps + media_deps + [
++      libgdk_dep.partial_dependency(compile_args: true, includes: true, sources: true),
++      libgsk_dep.partial_dependency(compile_args: true, includes: true, sources: true),
++    ],
++    link_with: libgtk,
++    gnu_symbol_visibility: 'hidden',
++    install: true,
++    install_dir: gtk_libdir / 'gtk-4.0' / gtk_binary_version,
++  )
++endif
++
+ gtk_dep_sources = [gtkconfig, gtkversion, gtktypebuiltins_h]
+ 
+ # Introspection

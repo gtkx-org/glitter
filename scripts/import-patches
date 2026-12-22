@@ -1,0 +1,12 @@
+#!/bin/bash
+# import-patches <library>: check out the upstream tag in src/<library> and apply the patches as commits
+set -euo pipefail
+cd "$(dirname "$0")/.."
+library=$1
+tree=src/$library
+IFS=$'\t' read -r repository tag < <(jq -r --arg library "$library" '.[$library] | [.git, .tag] | @tsv' sources.json)
+
+[ -d "$tree" ] || git clone --quiet --filter=blob:none --no-checkout "$repository" "$tree"
+git -C "$tree" rev-parse --quiet --verify "refs/tags/$tag" > /dev/null || git -C "$tree" fetch --quiet --tags origin
+git -C "$tree" switch --quiet --force-create glitter "$tag"
+git -C "$tree" am -3 "$PWD/patches/$library"/*.patch

@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 19:15:26 +0100
+Subject: [PATCH] Find translations beside the library
+
+libadwaita looks for its translations in the prefix it was configured
+with. Glitter is installed inside each application, so look beside the
+loaded library.
+
+Forwarded: not-needed
+
+diff --git a/src/adw-main.c b/src/adw-main.c
+index 0acd82c2686e607e1048ab1ad91db37af86328b2..6251d00b77b7983dc27b23c33744d37e6088f52c 100644
+--- a/src/adw-main.c
++++ b/src/adw-main.c
+@@ -3,6 +3,7 @@
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
++#define _GNU_SOURCE
+ #include "config.h"
+ 
+ #include "adw-main-private.h"
+@@ -39,6 +40,31 @@ adw_get_localedir (void)
+ 
+   return localedir;
+ }
++#else
++#include <dlfcn.h>
++
++/* The translations are beside the loaded library, not in the configured prefix. */
++static const char *
++adw_get_localedir (void)
++{
++  static char *localedir = NULL;
++
++  if (localedir == NULL) {
++    Dl_info info;
++
++    if (dladdr ((gconstpointer) adw_get_localedir, &info) != 0 &&
++        g_path_is_absolute (info.dli_fname)) {
++      char *libdir = g_path_get_dirname (info.dli_fname);
++
++      localedir = g_canonicalize_filename ("../share/locale", libdir);
++      g_free (libdir);
++    } else {
++      localedir = g_strdup (LOCALEDIR);
++    }
++  }
++
++  return localedir;
++}
+ #endif
+ 
+ static gboolean adw_initialized = FALSE;
+@@ -84,11 +110,7 @@ adw_init (void)
+   gtk_init ();
+ 
+   bind_textdomain_codeset (GETTEXT_PACKAGE, "UTF-8");
+-#ifdef G_OS_WIN32
+   bindtextdomain (GETTEXT_PACKAGE, adw_get_localedir ());
+-#else
+-  bindtextdomain (GETTEXT_PACKAGE, LOCALEDIR);
+-#endif
+   adw_init_public_types ();
+ 
+   if (!adw_is_granite_present ()) {
+diff --git a/src/meson.build b/src/meson.build
+index 8a86f9e61a21de9adca34c9eba9a640e3c2f6994..76a8196a5a03895a25e746c4eef7ab1f3ac7066f 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -334,6 +334,7 @@ libadwaita_deps = [
+   gtk_dep,
+   appstream_dep,
+   cc.find_library('m', required: false),
++  cc.find_library('dl', required: false),
+ ]
+ 
+ libadwaita_public_deps = [

@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 19:15:27 +0100
+Subject: [PATCH] gio: Load the modules of a multiarch system
+
+The modules for settings, TLS and virtual file systems belong to the
+system, and Debian keeps them in its multiarch folder. Use that folder
+where it exists, and the configured one elsewhere.
+
+Forwarded: not-needed
+
+diff --git a/gio/giomodule.c b/gio/giomodule.c
+index 731177557473a6f5093ff7d1b36d1b6bec5896f3..8a7b2511eeb8b3746d5171068d3e45a287f25574 100644
+--- a/gio/giomodule.c
++++ b/gio/giomodule.c
+@@ -1311,7 +1311,10 @@ get_gio_module_dir (void)
+ #elif defined(__APPLE__)
+       module_dir = get_gio_module_dir_darwin ();
+ #else
+-      module_dir = g_strdup (GIO_MODULE_DIR);
++      if (g_file_test (GIO_MULTIARCH_MODULE_DIR, G_FILE_TEST_IS_DIR))
++        module_dir = g_strdup (GIO_MULTIARCH_MODULE_DIR);
++      else
++        module_dir = g_strdup (GIO_MODULE_DIR);
+ #endif
+     }
+ 
+diff --git a/gio/meson.build b/gio/meson.build
+index a3e6f18d424d29aed8f79affd858ad9277364202..6e6e8affbd4d049a9bc6e3475dfef11225be82af 100644
+--- a/gio/meson.build
++++ b/gio/meson.build
+@@ -2,6 +2,7 @@ gio_c_args = [
+   '-DG_LOG_DOMAIN="GLib-GIO"',
+   '-DGIO_LAUNCH_DESKTOP="@0@"'.format(glib_prefix / multiarch_libexecdir / 'gio-launch-desktop'),
+   '-DGIO_MODULE_DIR="@0@"'.format(glib_giomodulesdir),
++  '-DGIO_MULTIARCH_MODULE_DIR="/usr/lib/@0@-linux-gnu/gio/modules"'.format(host_machine.cpu_family()),
+   '-DLOCALSTATEDIR="@0@"'.format(glib_localstatedir),
+ ]
+ 

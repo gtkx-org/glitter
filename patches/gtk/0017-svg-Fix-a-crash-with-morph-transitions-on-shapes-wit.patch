@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 01:11:23 +0100
+Subject: [PATCH] svg: Fix a crash with morph transitions on shapes without id
+
+create_morph_filter() writes the reference to its filter as url(#...)
+text and parses it. Without an id, or with one such as a), the text is
+not a valid url, and the NULL that the parser returns is dereferenced.
+
+Create the value directly instead. Test included.
+
+Packet: gtk-svg-morph-without-id
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index fd4ed8a7de3bb4fb70dd713a4aadc76130c8684a..64be702a49a1a6885d07c7d6d4766825c7fd4e05 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -7132,6 +7132,17 @@ svg_filter_new_none (void)
+   return (SvgValue *) &none;
+ }
+ 
++static SvgValue *
++svg_filter_new_ref (const char *ref)
++{
++  SvgFilter *f = svg_filter_alloc (1);
++
++  f->functions[0].kind = FILTER_REF;
++  f->functions[0].ref.ref = g_strdup (ref);
++
++  return (SvgValue *) f;
++}
++
+ static SvgValue *
+ svg_filter_resolve (const SvgValue *value,
+                     ShapeAttr       attr,
+@@ -15595,10 +15606,8 @@ create_morph_filter (Shape      *shape,
+   a->frames = g_new0 (Frame, a->n_frames);
+   a->frames[0].time = 0;
+   a->frames[1].time = 1;
+-  str = g_strdup_printf ("url(#%s)", filter->id);
+-  a->frames[0].value = svg_filter_parse (str);
++  a->frames[0].value = svg_filter_new_ref (filter->id);
+   a->frames[1].value = svg_value_ref (a->frames[0].value);
+-  g_free (str);
+ 
+   shape_add_animation (shape, a);
+ }
+diff --git a/testsuite/svg/parser/crash-morph-id.ref.svg b/testsuite/svg/parser/crash-morph-id.ref.svg
+new file mode 100644
+index 0000000000000000000000000000000000000000..35a7148851cb4567906a0810a9972ecd300f9f99
+--- /dev/null
++++ b/testsuite/svg/parser/crash-morph-id.ref.svg
+@@ -0,0 +1,112 @@
++<svg
++        xmlns='http://www.w3.org/2000/svg'
++        xmlns:svg='http://www.w3.org/2000/svg'
++        xmlns:gpa='https://www.gtk.org/grappa'
++        gpa:version='1'
++        gpa:state='0'
++        width='16'
++        height='16'>
++  <defs>
++    <filter
++            id='gpa:morph-filter:(null)'
++            x='-50%'
++            y='-50%'
++            width='200%'
++            height='200%'>
++      <feGaussianBlur
++              result='gpa:morph-filter:(null):blurred'>
++      </feGaussianBlur>
++      <feComponentTransfer
++              in='SourceGraphic'>
++        <feFuncA
++                type='linear'
++                slope='100'>
++        </feFuncA>
++      </feComponentTransfer>
++      <feGaussianBlur>
++      </feGaussianBlur>
++      <feComponentTransfer>
++        <feFuncR
++                type='linear'
++                slope='0'
++                intercept='1'>
++        </feFuncR>
++        <feFuncG
++                type='linear'
++                slope='0'
++                intercept='1'>
++        </feFuncG>
++        <feFuncB
++                type='linear'
++                slope='0'
++                intercept='1'>
++        </feFuncB>
++        <feFuncA
++                type='linear'>
++        </feFuncA>
++      </feComponentTransfer>
++      <feComposite
++              in2='gpa:morph-filter:(null):blurred'
++              operator='arithmetic'
++              k1='1'>
++      </feComposite>
++    </filter>
++  </defs>
++  <path
++          d='M 4 2 L 14 8 L 4 14 Z'
++          gpa:transition-type='morph'
++          gpa:transition-duration='500ms'>
++  </path>
++  <defs>
++    <filter
++            id='gpa:morph-filter:a)'
++            x='-50%'
++            y='-50%'
++            width='200%'
++            height='200%'>
++      <feGaussianBlur
++              result='gpa:morph-filter:a):blurred'>
++      </feGaussianBlur>
++      <feComponentTransfer
++              in='SourceGraphic'>
++        <feFuncA
++                type='linear'
++                slope='100'>
++        </feFuncA>
++      </feComponentTransfer>
++      <feGaussianBlur>
++      </feGaussianBlur>
++      <feComponentTransfer>
++        <feFuncR
++                type='linear'
++                slope='0'
++                intercept='1'>
++        </feFuncR>
++        <feFuncG
++                type='linear'
++                slope='0'
++                intercept='1'>
++        </feFuncG>
++        <feFuncB
++                type='linear'
++                slope='0'
++                intercept='1'>
++        </feFuncB>
++        <feFuncA
++                type='linear'>
++        </feFuncA>
++      </feComponentTransfer>
++      <feComposite
++              in2='gpa:morph-filter:a):blurred'
++              operator='arithmetic'
++              k1='1'>
++      </feComposite>
++    </filter>
++  </defs>
++  <path
++          id='a)'
++          d='M 4 2 L 14 8 L 4 14 Z'
++          gpa:transition-type='morph'
++          gpa:transition-duration='500ms'>
++  </path>
++</svg>
+diff --git a/testsuite/svg/parser/crash-morph-id.svg b/testsuite/svg/parser/crash-morph-id.svg
+new file mode 100644
+index 0000000000000000000000000000000000000000..efcbe45b12b8d314f7ea88b348fd5882cbe06e3f
+--- /dev/null
++++ b/testsuite/svg/parser/crash-morph-id.svg
+@@ -0,0 +1,11 @@
++<svg width='16' height='16'
++     xmlns:gpa='https://www.gtk.org/grappa'
++     gpa:version='1'>
++  <path d='M 4 2 L 14 8 L 4 14 Z'
++        gpa:transition-type='morph'
++        gpa:transition-duration='500ms'/>
++  <path id='a)'
++        d='M 4 2 L 14 8 L 4 14 Z'
++        gpa:transition-type='morph'
++        gpa:transition-duration='500ms'/>
++</svg>
+diff --git a/testsuite/svg/parser/meson.build b/testsuite/svg/parser/meson.build
+index c185d578e0be8f34faf12347446f9666221f2b1a..2baa19074fd09606b19d84c6c0ca2c10d6bc58fd 100644
+--- a/testsuite/svg/parser/meson.build
++++ b/testsuite/svg/parser/meson.build
+@@ -26,6 +26,7 @@ test_data = [
+   'containers.svg',
+   'crash1.svg',
+   'crash2.svg',
++  'crash-morph-id.svg',
+   'dashes.svg',
+   'dep-cycle.svg',
+   'ellipse.svg',

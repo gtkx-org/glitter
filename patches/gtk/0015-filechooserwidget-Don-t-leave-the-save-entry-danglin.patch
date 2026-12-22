@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sun, 20 Dec 2026 21:53:58 +0100
+Subject: [PATCH] filechooserwidget: Don't leave the save entry dangling
+
+gtk_file_chooser_widget_set_save_entry() does nothing unless the
+action is save. A dialog that leaves save mode frees the entry in
+its header bar and then passes NULL, so the chooser keeps a pointer
+to the freed entry and uses it when the action becomes save again.
+
+Store the entry whatever the action is.
+
+Packet: gtk-file-chooser-save-entry-dangling
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilechooserwidget.c b/gtk/gtkfilechooserwidget.c
+index b045fc27135162840a2b32ea0b6e0886eaa11e24..272e92da0affc5e6b16645e376c11369db36f64e 100644
+--- a/gtk/gtkfilechooserwidget.c
++++ b/gtk/gtkfilechooserwidget.c
+@@ -6976,6 +6976,10 @@ gtk_file_chooser_widget_set_save_entry (GtkFileChooserWidget *impl,
+       impl->external_entry = entry;
+       save_widgets_create (impl);
+     }
++  else
++    {
++      impl->external_entry = entry;
++    }
+ }
+ 
+ static char *

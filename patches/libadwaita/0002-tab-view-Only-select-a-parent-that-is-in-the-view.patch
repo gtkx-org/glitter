@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 06:50:19 +0100
+Subject: [PATCH] tab-view: Only select a parent that is in the view
+
+When the parent of the closing page has been closed or moved to another
+view, selecting it fails and the view keeps the closing page selected
+after it's freed.
+
+Go to the next page in this case.
+
+Packet: adw-tab-view-closed-page
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab-view.c b/src/adw-tab-view.c
+index 2db0aac6823781f3925f531733157b14159739d2..0b0ab721eb0d91f5391e36646e53829826ed0627 100644
+--- a/src/adw-tab-view.c
++++ b/src/adw-tab-view.c
+@@ -1883,7 +1883,8 @@ select_previous_page (AdwTabView *self,
+      * to jump to the parent directly instead of the previous page which might
+      * be different. */
+     if (adw_tab_page_get_pinned (prev_page) &&
+-        adw_tab_page_get_pinned (parent)) {
++        adw_tab_page_get_pinned (parent) &&
++        page_belongs_to_this_view (self, parent)) {
+       adw_tab_view_set_selected_page (self, parent);
+ 
+       return;

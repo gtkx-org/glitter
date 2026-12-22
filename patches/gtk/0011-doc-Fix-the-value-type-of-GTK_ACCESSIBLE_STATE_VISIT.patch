@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 4 Dec 2026 17:44:36 +0100
+Subject: [PATCH] doc: Fix the value type of GTK_ACCESSIBLE_STATE_VISITED
+
+GTK collects the visited state as a boolean or undefined, like the
+selected and expanded states, so gtk_accessible_update_state_value()
+reads it with g_value_get_int(). Document it the same way as those
+states.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1387
+Packet: gtk-accessible-visited-docs
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkenums.h b/gtk/gtkenums.h
+index 36112941d9ac019d5afe68bdde16fd5e57dda3d0..fa8862d68c453ec0b65bc5f3bfa4bfafe3f3e9e7 100644
+--- a/gtk/gtkenums.h
++++ b/gtk/gtkenums.h
+@@ -1568,7 +1568,7 @@ typedef enum {
+   * GTK_ACCESSIBLE_STATE_VISITED:
+   *
+   * Indicates that a widget with the GTK_ACCESSIBLE_ROLE_LINK has been visited.
+-  * Value type: boolean.
++  * Value type: boolean or undefined.
+   *
+   * Since: 4.12
+   */

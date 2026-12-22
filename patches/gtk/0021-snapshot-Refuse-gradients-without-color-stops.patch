@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 13:23:21 +0100
+Subject: [PATCH] snapshot: Refuse gradients without color stops
+
+The check for this got lost in 91e7834d9a. Without stops, looking up
+the first color crashes, and a radial gradient between equal circles
+makes the GPU renderers read before the start of their color arrays.
+
+Bring the check back, but keep allowing a single stop.
+
+Packet: gtk-gradient-without-stops
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksnapshot.c b/gtk/gtksnapshot.c
+index f4bf05e68d69159da060969fd611fdeb7522bd7f..bc0eea7ea37c5ae1e9cb339c9325c870ab4e54cf 100644
+--- a/gtk/gtksnapshot.c
++++ b/gtk/gtksnapshot.c
+@@ -2924,6 +2924,7 @@ gtk_snapshot_add_linear_gradient (GtkSnapshot             *snapshot,
+   g_return_if_fail (snapshot != NULL);
+   g_return_if_fail (start_point != NULL);
+   g_return_if_fail (end_point != NULL);
++  g_return_if_fail (gsk_gradient_get_n_stops (gradient) > 0);
+ 
+   gtk_snapshot_ensure_affine_with_flags (snapshot,
+                                          ENSURE_POSITIVE_SCALE | ENSURE_UNIFORM_SCALE,
+@@ -3043,6 +3044,7 @@ gtk_snapshot_add_conic_gradient (GtkSnapshot            *snapshot,
+ 
+   g_return_if_fail (snapshot != NULL);
+   g_return_if_fail (center != NULL);
++  g_return_if_fail (gsk_gradient_get_n_stops (gradient) > 0);
+ 
+   gtk_snapshot_ensure_translate (snapshot, &dx, &dy);
+   graphene_rect_offset_r (bounds, dx, dy, &real_bounds);
+@@ -3136,6 +3138,7 @@ gtk_snapshot_add_radial_gradient (GtkSnapshot             *snapshot,
+   g_return_if_fail (end_center != NULL);
+   g_return_if_fail (end_radius >= 0);
+   g_return_if_fail (aspect_ratio > 0);
++  g_return_if_fail (gsk_gradient_get_n_stops (gradient) > 0);
+ 
+   gtk_snapshot_ensure_affine (snapshot, &scale_x, &scale_y, &dx, &dy);
+   gtk_graphene_rect_scale_affine (bounds, scale_x, scale_y, dx, dy, &real_bounds);

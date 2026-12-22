@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 19:15:27 +0100
+Subject: [PATCH] Build without libcurl
+
+libadwaita uses AppStream only to read release notes from local files.
+libcurl would add a dependency on the system's TLS stack, so refuse
+downloads instead.
+
+Forwarded: not-needed
+
+diff --git a/meson.build b/meson.build
+index ee5b179aa4ceadbe51cead96386a676b14efb4a0..71caf7c3019314718f8481fe2bf6916e9432a510 100644
+--- a/meson.build
++++ b/meson.build
+@@ -168,7 +168,6 @@ add_project_arguments('-DAS_COMPILATION', language: 'c')
+ glib_dep = dependency('glib-2.0', version: '>= 2.62')
+ gobject_dep = dependency('gobject-2.0', version: '>= 2.62')
+ gio_dep = dependency('gio-2.0', version: '>= 2.62')
+-curl_dep = dependency('libcurl', version: '>= 7.62')
+ xml2_dep = dependency('libxml-2.0')
+ yaml_dep = dependency('yaml-0.1')
+ xmlb_dep = dependency('xmlb', version: '>= 0.3.14',
+diff --git a/src/as-curl-disabled.c b/src/as-curl-disabled.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..52a3e5e9f77b6f53db00dd8021fb8616a8c1c003
+--- /dev/null
++++ b/src/as-curl-disabled.c
+@@ -0,0 +1,83 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++/* Implements as-curl.h without libcurl: every download fails. */
++
++#include "config.h"
++#include "as-curl.h"
++
++struct _AsCurl {
++	GObject parent_instance;
++};
++
++G_DEFINE_TYPE (AsCurl, as_curl, G_TYPE_OBJECT)
++G_DEFINE_QUARK (AsCurlError, as_curl_error)
++
++static void
++as_curl_init (AsCurl *acurl)
++{
++}
++
++static void
++as_curl_class_init (AsCurlClass *klass)
++{
++}
++
++static void
++as_curl_set_error (GError **error)
++{
++	g_set_error_literal (error,
++			     AS_CURL_ERROR,
++			     AS_CURL_ERROR_FAILED,
++			     "AppStream was built without network support");
++}
++
++AsCurl *
++as_curl_new (GError **error)
++{
++	return g_object_new (AS_TYPE_CURL, NULL);
++}
++
++void
++as_curl_set_cainfo (AsCurl *acurl, const gchar *cainfo)
++{
++}
++
++guint
++as_curl_get_retry_count (AsCurl *acurl)
++{
++	return 0;
++}
++
++void
++as_curl_set_retry_count (AsCurl *acurl, guint count)
++{
++}
++
++GBytes *
++as_curl_download_bytes (AsCurl *acurl, const gchar *url, GError **error)
++{
++	as_curl_set_error (error);
++	return NULL;
++}
++
++gboolean
++as_curl_download_to_filename (AsCurl *acurl, const gchar *url, const gchar *fname, GError **error)
++{
++	as_curl_set_error (error);
++	return FALSE;
++}
++
++gboolean
++as_curl_check_url_exists (AsCurl *acurl, const gchar *url, GError **error)
++{
++	as_curl_set_error (error);
++	return FALSE;
++}
++
++gboolean
++as_curl_is_url (const gchar *url)
++{
++	return g_str_has_prefix (url, "http://") || g_str_has_prefix (url, "https://");
++}
+diff --git a/src/meson.build b/src/meson.build
+index ef5c62880dbb755cdb3ffbd01ab0aba0a64f96fe..ca94a1d180c1eb0d37010f4ba04713d7b41c8027 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -6,7 +6,7 @@ aslib_src = [
+     'as-utils.c',
+     # internal
+     'as-cache.c',
+-    'as-curl.c',
++    'as-curl-disabled.c',
+     'as-desktop-entry.c',
+     'as-distro-extras.c',
+     'as-file-monitor.c',
+@@ -186,7 +186,6 @@ aslib_src = aslib_src + [aslib_gperf_xml, aslib_gperf_yaml]
+ 
+ aslib_deps = [glib_dep,
+               gobject_dep,
+-              curl_dep,
+               xmlb_dep,
+               xml2_dep,
+               yaml_dep,

@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 10:43:30 +0100
+Subject: [PATCH] listitemmanager: Don't leave trackers on a destroyed
+ duplicate
+
+When two removed rows hold the same item, releasing the second one
+destroys the first. A tracker that pointed at the first widget was then
+used to look up its item and position.
+
+Point such trackers at the widget that is kept.
+
+Packet: gtk-list-duplicate-items
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index e0cc503f10a2a3af708c58cbe0177110a3a6d297..1fc1105aa21724eff3c655f4755eed39c0cf3f51 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -108,16 +108,33 @@ gtk_list_item_change_clear_header (GtkListItemChange  *change,
+ }
+ 
+ static void
+-gtk_list_item_change_release (GtkListItemChange *change,
+-                              GtkListItemBase   *widget)
++gtk_list_item_change_release (GtkListItemChange  *change,
++                              GtkListItemManager *self,
++                              GtkListItemBase    *widget)
+ {
++  GtkListItemBase *duplicate;
++  gpointer item;
++
+   if (change->deleted_items == NULL)
+     change->deleted_items = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, (GDestroyNotify) gtk_widget_unparent);
+ 
+-  if (!g_hash_table_replace (change->deleted_items, gtk_list_item_base_get_item (GTK_LIST_ITEM_BASE (widget)), widget))
++  item = gtk_list_item_base_get_item (widget);
++  duplicate = g_hash_table_lookup (change->deleted_items, item);
++  if (duplicate)
+     {
+       g_warning ("Duplicate item detected in list. Picking one randomly.");
++
++      /* The duplicate is about to be destroyed */
++      for (GSList *l = self->trackers; l; l = l->next)
++        {
++          GtkListItemTracker *tracker = l->data;
++
++          if (tracker->widget == duplicate)
++            tracker->widget = widget;
++        }
+     }
++
++  g_hash_table_replace (change->deleted_items, item, widget);
+ }
+ 
+ static GtkListItemBase *
+@@ -880,7 +897,7 @@ gtk_list_item_manager_remove_items (GtkListItemManager *self,
+               g_assert (tile->n_items <= n_items);
+             }
+           if (tile->widget)
+-            gtk_list_item_change_release (change, GTK_LIST_ITEM_BASE (tile->widget));
++            gtk_list_item_change_release (change, self, GTK_LIST_ITEM_BASE (tile->widget));
+           tile->widget = NULL;
+           n_items -= tile->n_items;
+           tile->n_items = 0;
+@@ -1564,7 +1581,7 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+             {
+               /* The item is still in the recycling pool, which means it got deleted.
+                * Put the widget back and then guess a good new position */
+-              gtk_list_item_change_release (&change, widget);
++              gtk_list_item_change_release (&change, self, widget);
+ 
+               tracker->position = position + (tracker->position - position) * added / removed;
+               if (tracker->position >= n_items)
