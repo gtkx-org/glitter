@@ -1,0 +1,21 @@
+FROM localhost/glitter-base-fedora44 AS tools
+RUN dnf -q -y install glslc sassc && mkdir /tools && \
+    for tool in glslc sassc; do cp "/usr/bin/$tool" /tools/ && ldd "/usr/bin/$tool" | grep -o '/[^ ]*' | xargs -I{} cp -L {} /tools/; done
+
+FROM localhost/glitter-base-alma8
+RUN dnf -q -y install epel-release && dnf config-manager --set-enabled powertools && \
+    dnf -q -y install gcc-toolset-14 gcc-toolset-14-libatomic-devel python3.12 python3.12-devel python3.12-pip \
+      cmake nasm flex bison gperf patch diffutils file which jq xz bzip2 gettext-devel libxslt docbook-style-xsl itstool desktop-file-utils shared-mime-info gtk-update-icon-cache \
+      expat-devel zlib-devel libpng-devel libmount-devel libselinux-devel libdrm-devel \
+      libX11-devel libXi-devel libXcursor-devel libXdamage-devel libXinerama-devel libXrandr-devel libXext-devel \
+      libXfixes-devel libXrender-devel libxcb-devel libxkbcommon-devel libepoxy-devel \
+      mesa-libGL-devel mesa-libEGL-devel mesa-libGLES-devel mesa-libgbm-devel vulkan-headers vulkan-loader-devel \
+      cups-devel libudev-devel "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm-2.49.0-1.$(uname -m).rpm" && \
+    python3.12 -m pip -q install 'meson==1.9.1' 'ninja==1.13.0' packaging setuptools mako markdown docutils pygments jinja2 && \
+    dnf clean all
+# glslc and a current sassc exist only for newer systems, so they run with the C library they came with
+COPY --from=tools /tools /opt/tools
+RUN for tool in glslc sassc; do \
+      printf '#!/bin/sh\nexec /opt/tools/ld-linux* --library-path /opt/tools /opt/tools/%s "$@"\n' "$tool" > "/usr/local/bin/$tool"; \
+      chmod +x "/usr/local/bin/$tool"; \
+    done && ln -sf /usr/bin/python3.12 /usr/local/bin/python3 && glslc --version && sassc --version

@@ -1,0 +1,11 @@
+#!/bin/bash
+# fetch-sources: download the release archives named in sources.json to cache/ and check them
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+mkdir -p cache
+jq -r '.[] | "\(.url) \(.sha256)"' sources.json | while read -r url sha256; do
+  file=cache/${url##*/}
+  [ -e "$file" ] || { curl -fsSL --retry 3 -o "$file.part" "$url" && mv "$file.part" "$file"; }
+  echo "$sha256  $file" | sha256sum --check --quiet
+done

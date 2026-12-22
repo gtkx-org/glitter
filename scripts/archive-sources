@@ -1,0 +1,15 @@
+#!/bin/bash
+# archive-sources: write the exact sources of the committed release, with patches and scripts, to dist/
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+scripts/fetch-sources
+name=glitter-$(git show HEAD:VERSION)-sources
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p dist
+git archive --prefix="$name/" HEAD | tar -x -C "$stage"
+mkdir "$stage/$name/cache"
+git show HEAD:sources.json | jq -r '.[].url | split("/") | last' | xargs -I{} cp cache/{} "$stage/$name/cache/"
+tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner -cJf "dist/$name.tar.xz" -C "$stage" "$name"
+(cd dist && sha256sum "$name.tar.xz" > "$name.tar.xz.sha256")

@@ -4,21 +4,33 @@
     "url": "https://download.gnome.org/sources/gtk/4.22/gtk-4.22.5.tar.xz",
     "sha256": "7fd725deb2cb3f8dc218ad862c5056ff8548f49d3b0e4081796e444c22d19686",
     "git": "https://gitlab.gnome.org/GNOME/gtk.git",
-    "tag": "4.22.5"
+    "tag": "4.22.5",
+    "license": "LGPL-2.1-or-later",
+    "licenseFiles": [
+      "COPYING"
+    ]
   },
   "libadwaita": {
     "version": "1.9.4",
     "url": "https://download.gnome.org/sources/libadwaita/1.9/libadwaita-1.9.4.tar.xz",
     "sha256": "f5ab3453ee743dc293cdf96d6821789cd20e8d125d9b41637703c12bfa4162ee",
     "git": "https://gitlab.gnome.org/GNOME/libadwaita.git",
-    "tag": "1.9.4"
+    "tag": "1.9.4",
+    "license": "LGPL-2.1-or-later",
+    "licenseFiles": [
+      "COPYING"
+    ]
   },
   "glib": {
     "version": "2.88.4",
     "url": "https://download.gnome.org/sources/glib/2.88/glib-2.88.4.tar.xz",
     "sha256": "25fd169f3b2f91fe2391ad297883ce0fcf30c69fc789ffd1c9672d1332b1c5a8",
     "git": "https://gitlab.gnome.org/GNOME/glib.git",
-    "tag": "2.88.4"
+    "tag": "2.88.4",
+    "license": "LGPL-2.1-or-later",
+    "licenseFiles": [
+      "COPYING"
+    ]
   },
   "glib-headers": {
     "version": "2.84.4",
@@ -28,47 +40,86 @@
   "pango": {
     "version": "1.56.4",
     "url": "https://download.gnome.org/sources/pango/1.56/pango-1.56.4.tar.xz",
-    "sha256": "17065e2fcc5f5a5bdbffc884c956bfc7c451a96e8c4fb2f8ad837c6413cb5a01"
+    "sha256": "17065e2fcc5f5a5bdbffc884c956bfc7c451a96e8c4fb2f8ad837c6413cb5a01",
+    "license": "LGPL-2.0-or-later",
+    "licenseFiles": [
+      "COPYING"
+    ]
   },
   "harfbuzz": {
     "version": "14.1.0",
     "url": "https://github.com/harfbuzz/harfbuzz/releases/download/14.1.0/harfbuzz-14.1.0.tar.xz",
-    "sha256": "ee0eb3a1da2c5a28147f12dff55f6c7d60aeeeb29ac7ef334eabe84c8476c105"
+    "sha256": "ee0eb3a1da2c5a28147f12dff55f6c7d60aeeeb29ac7ef334eabe84c8476c105",
+    "license": "MIT-Modern-Variant",
+    "licenseFiles": [
+      "COPYING"
+    ]
   },
   "freetype": {
     "version": "2.14.3",
     "url": "https://download.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz",
-    "sha256": "36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f"
+    "sha256": "36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f",
+    "license": "FTL",
+    "licenseFiles": [
+      "LICENSE.TXT",
+      "docs/FTL.TXT"
+    ]
   },
   "graphene": {
     "version": "1.10.8",
     "url": "https://download.gnome.org/sources/graphene/1.10/graphene-1.10.8.tar.xz",
-    "sha256": "a37bb0e78a419dcbeaa9c7027bcff52f5ec2367c25ec859da31dfde2928f279a"
+    "sha256": "a37bb0e78a419dcbeaa9c7027bcff52f5ec2367c25ec859da31dfde2928f279a",
+    "license": "MIT",
+    "licenseFiles": [
+      "LICENSE.txt"
+    ]
   },
   "cairo": {
     "version": "1.18.4",
     "url": "https://www.cairographics.org/releases/cairo-1.18.4.tar.xz",
-    "sha256": "445ed8208a6e4823de1226a74ca319d3600e83f6369f99b14265006599c32ccb"
+    "sha256": "445ed8208a6e4823de1226a74ca319d3600e83f6369f99b14265006599c32ccb",
+    "license": "LGPL-2.1-only OR MPL-1.1",
+    "licenseFiles": [
+      "COPYING",
+      "COPYING-LGPL-2.1",
+      "COPYING-MPL-1.1"
+    ]
   },
   "pixman": {
     "version": "0.46.4",
     "url": "https://www.cairographics.org/releases/pixman-0.46.4.tar.xz",
-    "sha256": "a098c33924754ad43f981b740f6d576c70f9ed1006e12221b1845431ebce1239"
+    "sha256": "a098c33924754ad43f981b740f6d576c70f9ed1006e12221b1845431ebce1239",
+    "license": "MIT",
+    "licenseFiles": [
+      "COPYING"
+    ]
   },
   "fribidi": {
     "version": "1.0.16",
     "url": "https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz",
-    "sha256": "1b1cde5b235d40479e91be2f0e88a309e3214c8ab470ec8a2744d82a5a9ea05c"
+    "sha256": "1b1cde5b235d40479e91be2f0e88a309e3214c8ab470ec8a2744d82a5a9ea05c",
+    "license": "LGPL-2.1-or-later",
+    "licenseFiles": [
+      "COPYING"
+    ]
   },
   "wayland": {
     "version": "1.24.0",
     "url": "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.24.0/downloads/wayland-1.24.0.tar.xz",
-    "sha256": "82892487a01ad67b334eca83b54317a7c86a03a89cfadacfef5211f11a5d0536"
+    "sha256": "82892487a01ad67b334eca83b54317a7c86a03a89cfadacfef5211f11a5d0536",
+    "license": "MIT",
+    "licenseFiles": [
+      "COPYING"
+    ]
   },
   "wayland-protocols": {
     "version": "1.45",
     "url": "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.45/downloads/wayland-protocols-1.45.tar.xz",
-    "sha256": "4d2b2a9e3e099d017dc8107bf1c334d27bb87d9e4aff19a0c8d856d17cd41ef0"
+    "sha256": "4d2b2a9e3e099d017dc8107bf1c334d27bb87d9e4aff19a0c8d856d17cd41ef0",
+    "license": "MIT",
+    "licenseFiles": [
+      "COPYING"
+    ]
   },
   "fontconfig": {
     "version": "2.16.0",
@@ -90,42 +141,75 @@
     "url": "https://www.freedesktop.org/software/appstream/releases/AppStream-1.0.6.tar.xz",
     "sha256": "db4439db6a33de3ca1041473501610844ddf1b72ae23016c05242c681c380b4d",
     "git": "https://github.com/ximion/appstream.git",
-    "tag": "v1.0.6"
+    "tag": "v1.0.6",
+    "license": "LGPL-2.1-or-later",
+    "licenseFiles": [
+      "COPYING"
+    ]
   },
   "libxmlb": {
     "version": "0.3.22",
     "url": "https://github.com/hughsie/libxmlb/releases/download/0.3.22/libxmlb-0.3.22.tar.xz",
-    "sha256": "f3c46e85588145a1a86731c77824ec343444265a457647189a43b71941b20fa0"
+    "sha256": "f3c46e85588145a1a86731c77824ec343444265a457647189a43b71941b20fa0",
+    "license": "LGPL-2.1-or-later",
+    "licenseFiles": [
+      "LICENSE"
+    ]
   },
   "libxml2": {
     "version": "2.13.9",
     "url": "https://download.gnome.org/sources/libxml2/2.13/libxml2-2.13.9.tar.xz",
-    "sha256": "a2c9ae7b770da34860050c309f903221c67830c86e4a7e760692b803df95143a"
+    "sha256": "a2c9ae7b770da34860050c309f903221c67830c86e4a7e760692b803df95143a",
+    "license": "MIT",
+    "licenseFiles": [
+      "Copyright"
+    ]
   },
   "libyaml": {
     "version": "0.2.5",
     "url": "https://github.com/yaml/libyaml/releases/download/0.2.5/yaml-0.2.5.tar.gz",
-    "sha256": "c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4"
+    "sha256": "c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4",
+    "license": "MIT",
+    "licenseFiles": [
+      "License"
+    ]
   },
   "libffi": {
     "version": "3.4.8",
     "url": "https://github.com/libffi/libffi/releases/download/v3.4.8/libffi-3.4.8.tar.gz",
-    "sha256": "bc9842a18898bfacb0ed1252c4febcc7e78fa139fd27fdc7a3e30d9d9356119b"
+    "sha256": "bc9842a18898bfacb0ed1252c4febcc7e78fa139fd27fdc7a3e30d9d9356119b",
+    "license": "MIT",
+    "licenseFiles": [
+      "LICENSE"
+    ]
   },
   "pcre2": {
     "version": "10.46",
     "url": "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.46/pcre2-10.46.tar.bz2",
-    "sha256": "15fbc5aba6beee0b17aecb04602ae39432393aba1ebd8e39b7cabf7db883299f"
+    "sha256": "15fbc5aba6beee0b17aecb04602ae39432393aba1ebd8e39b7cabf7db883299f",
+    "license": "BSD-3-Clause WITH PCRE2-exception",
+    "licenseFiles": [
+      "LICENCE.md"
+    ]
   },
   "libjpeg-turbo": {
     "version": "3.1.4.1",
     "url": "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.4.1/libjpeg-turbo-3.1.4.1.tar.gz",
-    "sha256": "ecae8008e2cc9ade2f2c1bb9d5e6d4fb73e7c433866a056bd82980741571a022"
+    "sha256": "ecae8008e2cc9ade2f2c1bb9d5e6d4fb73e7c433866a056bd82980741571a022",
+    "license": "IJG AND BSD-3-Clause AND Zlib",
+    "licenseFiles": [
+      "LICENSE.md",
+      "README.ijg"
+    ]
   },
   "tiff": {
     "version": "4.7.2",
     "url": "https://download.osgeo.org/libtiff/tiff-4.7.2.tar.xz",
-    "sha256": "4996f0c4f93094719b1ca5c6279b20e588773ba8a247533e486416fb662ddb88"
+    "sha256": "4996f0c4f93094719b1ca5c6279b20e588773ba8a247533e486416fb662ddb88",
+    "license": "libtiff",
+    "licenseFiles": [
+      "LICENSE.md"
+    ]
   },
   "gstreamer": {
     "version": "1.24.12",

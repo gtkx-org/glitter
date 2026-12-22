@@ -1,0 +1,19 @@
+#!/bin/bash
+# build [component]...: build the stack in an AlmaLinux 8 container and write the archives to dist/
+#
+# Without arguments everything is built from clean. With components, only those are built again.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+scripts/fetch-sources
+scripts/base-image fedora44 alma8
+podman build --quiet --tag localhost/glitter-builder builder > /dev/null
+
+[ $# -gt 0 ] || rm -rf build
+mkdir -p build/prefix build/deps build/glib dist
+podman run --rm --name glitter-build --security-opt label=disable --env JOBS \
+  --env SOURCE_DATE_EPOCH="$(git log -1 --format=%ct 2> /dev/null || stat --format=%Y VERSION)" \
+  --volume "$PWD:/glitter:ro" --volume "$PWD/build:/work" --volume "$PWD/build/prefix:/opt/glitter" \
+  --volume "$PWD/build/deps:/opt/deps" --volume "$PWD/build/glib:/opt/glib" \
+  localhost/glitter-builder bash -c '/glitter/builder/build-stack "$@" && /glitter/builder/stage' build "$@"
+cp build/dist/* dist/

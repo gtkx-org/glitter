@@ -1,0 +1,22 @@
+#!/bin/bash
+# base-image <name>...: pull a distribution's image and keep it only as localhost/glitter-base-<name>
+set -euo pipefail
+
+declare -A references=(
+  [debian12]=docker.io/library/debian:12
+  [debian13]=docker.io/library/debian:13
+  [ubuntu2204]=docker.io/library/ubuntu:22.04
+  [ubuntu2404]=docker.io/library/ubuntu:24.04
+  [fedora44]=registry.fedoraproject.org/fedora:44
+  [alma8]=docker.io/library/almalinux:8
+  [alma9]=docker.io/library/almalinux:9
+  [alma10]=docker.io/library/almalinux:10
+)
+
+for name in "$@"; do
+  image=localhost/glitter-base-$name
+  podman image exists "$image" && continue
+  podman pull --quiet "${references[$name]}" > /dev/null
+  podman tag "${references[$name]}" "$image"
+  podman untag "$image" "${references[$name]}"
+done

@@ -1,0 +1,62 @@
+#!/bin/bash
+# stage: collect what the archive ships from the built prefixes and write the archives to /work/dist
+set -eo pipefail
+source /opt/rh/gcc-toolset-14/enable
+
+prefix=/opt/glitter
+deps=/opt/deps
+version=$(cat /glitter/VERSION)
+case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; esac
+name=glitter-$version-linux-$arch
+root=/work/stage/$name
+
+rm -rf /work/stage /work/dist
+mkdir -p "$root/lib" "$root/share/glib-2.0/schemas" "$root/share/gtk-4.0" "$root/licenses" /work/dist
+
+sed -n 's/^GROUP (\([a-z]*\), [0-9]*, \(.*\))$/\1 \2/p' /glitter/loader/groups.def | tr -d '",' | while read -r group libraries; do
+  mkdir "$root/lib/$group"
+  from=$prefix
+  [ "$group" = glib ] && from=/opt/glib
+  for library in $libraries; do cp -L "$from/lib/$library" "$root/lib/$group/"; done
+done
+cp /opt/glib/libexec/gio-launch-desktop "$root/lib/glib/"
+cp -L $prefix/lib/libgtk-4.so.1 $prefix/lib/libadwaita-1.so.0 "$root/lib/"
+(cd $prefix/lib && cp --parents gtk-4.0/4.0.0/libmedia-gstreamer.so "$root/lib/")
+cp $prefix/glitter.node "$root/"
+find "$root" -type f \( -name '*.so*' -o -name '*.node' -o -name gio-launch-desktop \) -exec strip --strip-unneeded {} +
+
+cp $prefix/share/glib-2.0/schemas/org.gtk.gtk4.*.xml "$root/share/glib-2.0/schemas/"
+LD_LIBRARY_PATH=$deps/lib $deps/bin/glib-compile-schemas --strict "$root/share/glib-2.0/schemas"
+cp -r $prefix/share/gtk-4.0/emoji "$root/share/gtk-4.0/"
+(cd $prefix/share && find locale \( -name gtk40.mo -o -name libadwaita.mo \) -exec cp --parents {} "$root/share/" \;)
+
+cp /glitter/VERSION "$root/"
+jq -r 'to_entries[] | select(.value.license) | .key as $name | .value.licenseFiles[] | "\($name) \(.)"' /glitter/sources.json |
+  while read -r component file; do
+    mkdir -p "$root/licenses/$component"
+    cp -L "/work/src/$component/$file" "$root/licenses/$component/"
+  done
+{
+  cat <<NOTICE
+Glitter $version contains the free software below, in part modified. The license texts are in licenses/.
+
+GTK, libadwaita, GLib, Pango, Cairo, FriBidi, AppStream and libxmlb are covered by the GNU Lesser General Public
+License. You may replace the libraries in lib/ with modified versions of your own.
+
+The exact sources, with all patches and the scripts that build them, are in glitter-$version-sources.tar.xz, which is
+published beside this archive.
+
+NOTICE
+  jq -r 'to_entries[] | select(.value.license) | "\(.key) \(.value.version)\n  License: \(.value.license)\n  Source: \(.value.url)\n"' \
+    /glitter/sources.json
+} > "$root/NOTICE"
+
+mkdir "/work/stage/$name-gir"
+cp $deps/share/gir-1.0/*.gir $prefix/share/gir-1.0/*.gir "/work/stage/$name-gir/"
+
+chmod -R u=rwX,go=rX /work/stage
+cd /work/stage
+for folder in "$name" "$name-gir"; do
+  tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:?}" --owner=0 --group=0 --numeric-owner -cJf "/work/dist/$folder.tar.xz" "$folder"
+  (cd /work/dist && sha256sum "$folder.tar.xz" > "$folder.tar.xz.sha256")
+done

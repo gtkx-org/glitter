@@ -1,0 +1,39 @@
+#!/bin/bash
+# install <folder> [distribution]...: install the deb or rpm of a folder on each distribution, start its
+# application and check that the process uses Glitter's GTK and libadwaita. The logs are in <folder>/logs.
+set -euo pipefail
+folder=$(realpath "$1")
+shift
+cd "$(dirname "$0")/.."
+[ $# -gt 0 ] || set -- debian12 debian13 ubuntu2204 ubuntu2404 fedora44 alma8 alma9 alma10
+scripts/base-image "$@"
+mkdir -p "$folder/logs"
+
+run() {
+  local distribution=$1 packages package
+  case $distribution in
+    debian* | ubuntu*) package=deb packages="apt-get update && apt-get install -y xvfb dbus" ;;
+    alma10) package=rpm packages="dnf -y install epel-release && dnf -y install weston dbus-daemon" ;;
+    *) package=rpm packages="dnf -y install xorg-x11-server-Xvfb dbus-daemon" ;;
+  esac
+  printf 'FROM localhost/glitter-base-%s\nRUN %s\n' "$distribution" "$packages" |
+    podman build --quiet --tag "localhost/glitter-test-$distribution" - &&
+    podman run --rm --name "glitter-test-$distribution" --security-opt label=disable --volume "$PWD/test:/test:ro" \
+      --volume "$folder:/package:ro" "localhost/glitter-test-$distribution" /test/check "/package/"*."$package"
+}
+
+declare -A runs
+for distribution in "$@"; do
+  run "$distribution" > "$folder/logs/$distribution.log" 2>&1 &
+  runs[$distribution]=$!
+done
+status=0
+for distribution in "$@"; do
+  if wait "${runs[$distribution]}"; then
+    echo "$distribution passed: $(tail -1 "$folder/logs/$distribution.log")"
+  else
+    echo "$distribution failed: $(tail -1 "$folder/logs/$distribution.log")"
+    status=1
+  fi
+done
+exit $status

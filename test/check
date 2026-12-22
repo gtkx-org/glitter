@@ -1,0 +1,47 @@
+#!/bin/bash
+# check <package>: inside a clean distribution, install the package, start its application and inspect the process
+set -euo pipefail
+package=$1
+
+if command -v apt-get > /dev/null; then
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y "$package"
+  command=$(dpkg-deb --contents "$package" | grep -o '\./usr/bin/[^ ]*' | cut -c2-)
+else
+  dnf -y install "$package"
+  command=$(rpm -qpl "$package" | grep '^/usr/bin/.')
+fi
+
+XDG_RUNTIME_DIR=$(mktemp -d)
+export XDG_RUNTIME_DIR LIBGL_ALWAYS_SOFTWARE=1
+if command -v Xvfb > /dev/null; then
+  Xvfb :7 > /dev/null 2>&1 &
+  export DISPLAY=:7
+else
+  weston --backend=headless --socket=wayland-7 > /dev/null 2>&1 &
+  export WAYLAND_DISPLAY=wayland-7
+fi
+sleep 2
+
+LD_BIND_NOW=1 dbus-run-session -- "$command" > /tmp/application.log 2>&1 &
+maps=
+for _ in $(seq 60); do
+  maps=$(grep -ls 'libadwaita-1\.so' /proc/[0-9]*/maps | head -1 || true)
+  [ -z "$maps" ] || break
+  sleep 0.5
+done
+sleep 5
+cat /tmp/application.log
+
+[ -n "$maps" ] && [ -e "$maps" ] || { echo "the application did not start"; exit 1; }
+libraries=$(grep -o '/[^ ]*\.so[.0-9]*$' "$maps" | sort -u)
+echo "$libraries"
+
+twice=$(sed 's|.*/||; s|\.so.*||' <<< "$libraries" | sort | uniq -d)
+[ -z "$twice" ] || { echo "loaded twice: ${twice//$'\n'/ }"; exit 1; }
+for library in libgtk-4 libadwaita-1; do
+  grep -q "/glitter/.*lib/$library\.so" <<< "$libraries" || { echo "$library is not Glitter's"; exit 1; }
+done
+if grep CRITICAL /tmp/application.log; then exit 1; fi
+
+echo "carried $(sed -n 's|.*/glitter/lib/\([a-z]*\)/.*|\1|p' <<< "$libraries" | sort -u | tr '\n' ' ')"

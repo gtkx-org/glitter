@@ -1,0 +1,12 @@
+#!/bin/bash
+# loader: test the loader with Node on Debian 13, with the package that test/package built
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+scripts/base-image debian13
+podman run --rm --name glitter-test-loader --security-opt label=disable --volume "$PWD/test:/test:ro" \
+  --volume "$PWD/build/test:/package:ro" --volume "$(dirname "$(dirname "$(node -p process.execPath)")"):/node:ro" \
+  localhost/glitter-base-debian13 bash -c '
+    { apt-get update && apt-get install -y libatomic1 /package/*.deb; } > /tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }
+    /node/bin/node --test /test/loader.test.mjs
+  '

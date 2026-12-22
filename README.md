@@ -1,0 +1,75 @@
+# Glitter
+
+Glitter is [GTKX](https://github.com/gtkx-org/gtkx)'s distribution of GTK and libadwaita: the upstream releases with our patches on top, built so that every application can carry its own copy. It runs on any system with glibc 2.28 or later.
+
+An archive holds GTK, libadwaita, the libraries they need where a system's own are too old, and `glitter.node`. That module opens the libraries by path when Node loads it, before anything asks for them by soname:
+
+- GTK and libadwaita always come from Glitter.
+- A supporting library comes from the system when it is new enough, and from Glitter otherwise. `loader/groups.def` lists them with the versions they need.
+- A shared copy in `/usr/lib/glitter/<major version>` is used instead of the application's own when it is not older.
+
+`GtkVideo` and `GtkMediaFile` play files only where the system has GStreamer 1.24 or later.
+
+## Building
+
+You need Podman, Git, `jq` and `curl`.
+
+```sh
+scripts/build                 # everything, from clean
+scripts/build gtk libadwaita  # only these components, after a complete build
+scripts/archive-sources       # the sources of the committed release
+```
+
+The archives are written to `dist/`, each with its SHA-256 file:
+
+- `glitter-<version>-linux-<arch>.tar.xz` is what an application carries.
+- `glitter-<version>-linux-<arch>-gir.tar.xz` holds the GIR files to generate bindings from.
+- `glitter-<version>-sources.tar.xz` holds the exact sources, patches and scripts. Publish it with every release, because the LGPL requires it.
+
+The build uses six jobs. Set `JOBS` to change that. The log of each component is in `build/logs/`.
+
+## Testing
+
+```sh
+test/package                      # a deb and an rpm of a small application, in build/test/
+test/loader                       # the loader's choices, on Debian 13
+test/install build/test           # install and run the package on every supported distribution
+test/install build/test debian12  # or only on some
+```
+
+`test/install` takes any folder with a deb and an rpm, so you can also give it the packages of a real application.
+
+## Patches
+
+`patches/<library>/` holds the patches of each library, in the order they apply. Work on them as commits:
+
+```sh
+scripts/import-patches gtk    # src/gtk: the upstream tag with one commit per patch
+cd src/gtk                    # add, amend, reorder or drop commits
+cd ../..
+scripts/export-patches gtk    # write the commits back to patches/gtk
+scripts/build gtk
+```
+
+`import-patches` starts from the upstream tag again and drops the commits you have not exported.
+
+End the message of every commit with these fields, which follow [DEP-3](https://dep-team.pages.debian.net/deps/dep3/):
+
+| Field | Value |
+|---|---|
+| `Bug-GTKX` | the GTKX issue, if there is one |
+| `Packet` | the folder that holds the reproduction and the upstream draft |
+| `Bug` | the upstream issue, if there is one |
+| `Forwarded` | the upstream merge request, `no`, or `not-needed` for a patch that only Glitter needs |
+| `Applied-Upstream` | `no`, or the release or branch and the commit |
+
+To patch another library, add its `git` repository and `tag` to `sources.json`.
+
+## Moving to a new upstream release
+
+1. Change `version`, `url`, `sha256` and `tag` in `sources.json`.
+2. Run `scripts/import-patches <library>`. When a patch conflicts, resolve it in `src/<library>` and run `git am --continue`, or `git am --skip` when `Applied-Upstream` says that the release has it.
+3. Run `scripts/export-patches <library>`.
+4. Compare the versions that GTK's `meson.build` requires with `loader/groups.def` and `sources.json`.
+5. Set `VERSION` to the GNOME release and our own counter, such as `50.1`.
+6. Build and run every test.

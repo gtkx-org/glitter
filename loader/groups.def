@@ -1,0 +1,11 @@
+/* GROUP (name, minimum, library...): libraries carried in lib/<name>, dependencies first. The minimum is the
+ * first number of the version in the library's file name, such as 8400 in libglib-2.0.so.0.8400.4. */
+GROUP (freetype, 18, "libfreetype.so.6")
+GROUP (pixman, 40, "libpixman-1.so.0")
+GROUP (glib, 8400, "libglib-2.0.so.0", "libgmodule-2.0.so.0", "libgobject-2.0.so.0", "libgio-2.0.so.0", "libgthread-2.0.so.0")
+GROUP (graphene, 1000, "libgraphene-1.0.so.0")
+GROUP (fribidi, 0, "libfribidi.so.0")
+GROUP (harfbuzz, 60840, "libharfbuzz.so.0", "libharfbuzz-subset.so.0")
+GROUP (cairo, 11802, "libcairo.so.2", "libcairo-gobject.so.2", "libcairo-script-interpreter.so.2")
+GROUP (pango, 5600, "libpango-1.0.so.0", "libpangoft2-1.0.so.0", "libpangocairo-1.0.so.0")
+GROUP (wayland, 24, "libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1")

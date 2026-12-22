@@ -1,0 +1,166 @@
+#!/bin/bash
+# build-stack [component]...: build the given components, or all of them, inside the builder container
+#
+# /glitter holds the repository, /work the trees and logs, /opt/glitter what the archive ships and
+# /opt/deps what is linked statically or used only to build.
+set -eo pipefail
+source /opt/rh/gcc-toolset-14/enable
+
+prefix=/opt/glitter
+deps=/opt/deps
+jobs=${JOBS:-6}
+export PATH=$deps/bin:/usr/local/bin:$PATH
+export PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$deps/lib/pkgconfig:$deps/share/pkgconfig
+export LD_LIBRARY_PATH=$prefix/lib:$deps/lib:$LD_LIBRARY_PATH
+export XDG_DATA_DIRS=$prefix/share:$deps/share:/usr/local/share:/usr/share
+export CFLAGS="-O2 -g0 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2"
+export CXXFLAGS=$CFLAGS
+
+unpack() {
+  local name=$1 archive top patch
+  archive=$(basename "$(jq -r --arg name "$name" '.[$name].url' /glitter/sources.json)")
+  rm -rf "/work/src/$name" /work/unpack
+  mkdir -p /work/src /work/unpack
+  tar xf "/glitter/cache/$archive" -C /work/unpack
+  top=(/work/unpack/*)
+  mv "${top[0]}" "/work/src/$name"
+  for patch in /glitter/patches/"$name"/*.patch; do
+    [ -e "$patch" ] || continue
+    patch --directory "/work/src/$name" --strip 1 --fuzz 0 --silent --input "$patch"
+  done
+}
+
+with_meson() {
+  local source=$1 build=/work/build/$2 to=$3
+  shift 3
+  unpack "$source"
+  rm -rf "$build"
+  meson setup "$build" "/work/src/$source" --prefix="$to" --libdir=lib --buildtype=plain --wrap-mode=nodownload "$@"
+  ninja -C "$build" -j "$jobs"
+  meson install -C "$build" --no-rebuild
+}
+
+with_configure() {
+  local source=$1
+  shift
+  unpack "$source"
+  rm -rf "/work/build/$source"
+  mkdir -p "/work/build/$source"
+  cd "/work/build/$source"
+  "/work/src/$source/configure" --prefix=$deps --libdir=$deps/lib --enable-static --disable-shared --with-pic "$@"
+  make -j "$jobs"
+  make install
+}
+
+build_libffi() { with_configure libffi --disable-exec-static-tramp; }
+build_pcre2() { with_configure pcre2 --enable-jit --enable-unicode --disable-pcre2grep-libz --disable-pcre2test-libreadline; }
+build_libxml2() { with_configure libxml2 --without-python --without-lzma --without-icu --without-http; }
+build_libyaml() { with_configure libyaml; }
+build_tiff() {
+  with_configure tiff --disable-webp --disable-lzma --disable-zstd --disable-jbig --disable-libdeflate --disable-lerc \
+    --disable-cxx --disable-tools --disable-tests --disable-contrib --disable-docs \
+    --with-jpeg-include-dir=$deps/include --with-jpeg-lib-dir=$deps/lib
+}
+build_libjpeg-turbo() {
+  unpack libjpeg-turbo
+  rm -rf /work/build/libjpeg-turbo
+  cmake -S /work/src/libjpeg-turbo -B /work/build/libjpeg-turbo -DCMAKE_INSTALL_PREFIX=$deps \
+    -DCMAKE_INSTALL_LIBDIR=lib -DENABLE_SHARED=0 -DCMAKE_POSITION_INDEPENDENT_CODE=1
+  make -C /work/build/libjpeg-turbo -j "$jobs" install
+}
+
+# GLib is the system's, not Glitter's, outside of its own libraries
+glib_options=(
+  -Dtests=false -Dman-pages=disabled -Ddocumentation=false -Dsysprof=disabled -Dselinux=enabled -Dlibmount=enabled
+  "-Dc_link_args=-Wl,--exclude-libs,ALL" -Dgio_module_dir=/usr/lib64/gio/modules -Druntime_dir=/run
+  --sysconfdir=/etc --localstatedir=/var --localedir=/usr/share/locale
+)
+build_glib-headers-bootstrap() { with_meson glib-headers glib-headers $deps "${glib_options[@]}" -Dintrospection=disabled; }
+build_gobject-introspection() {
+  with_meson gobject-introspection gobject-introspection $deps -Dtests=false -Dcairo=disabled -Ddoctool=disabled \
+    -Dpython=/usr/bin/python3.12
+}
+build_glib-headers() { with_meson glib-headers glib-headers $deps "${glib_options[@]}" -Dintrospection=enabled; }
+build_glib() { with_meson glib glib /opt/glib "${glib_options[@]}" -Dintrospection=disabled; }
+
+build_freetype() {
+  with_meson freetype freetype $prefix -Dharfbuzz=disabled -Dbrotli=disabled -Dbzip2=disabled -Dpng=enabled -Dzlib=system
+}
+build_fribidi() { with_meson fribidi fribidi $prefix -Ddocs=false -Dtests=false -Dbin=false; }
+build_pixman() {
+  with_meson pixman pixman $prefix -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dopenmp=disabled -Dlibpng=disabled
+}
+build_wayland() {
+  with_meson wayland wayland $prefix -Dicon_directory=/usr/share/icons -Dtests=false -Ddocumentation=false -Ddtd_validation=false
+}
+build_wayland-protocols() { with_meson wayland-protocols wayland-protocols $deps -Dtests=false; }
+build_fontconfig() {
+  with_meson fontconfig fontconfig $deps -Ddoc=disabled -Dtests=disabled -Dtools=disabled -Dcache-build=disabled \
+    --sysconfdir=/etc --localstatedir=/var
+}
+build_harfbuzz() {
+  with_meson harfbuzz harfbuzz $prefix -Dglib=enabled -Dgobject=enabled -Dfreetype=enabled -Dintrospection=enabled \
+    -Dcairo=disabled -Dicu=disabled -Dtests=disabled -Ddocs=disabled -Dutilities=disabled
+}
+build_graphene() {
+  with_meson graphene graphene $prefix -Dintrospection=enabled -Dtests=false -Dinstalled_tests=false -Dgtk_doc=false
+}
+build_gdk-pixbuf() {
+  with_meson gdk-pixbuf gdk-pixbuf $deps -Dman=false -Dtests=false -Dinstalled_tests=false -Dintrospection=enabled \
+    -Dpng=disabled -Djpeg=disabled -Dtiff=disabled -Dothers=disabled -Dgio_sniffing=false -Dgtk_doc=false
+}
+build_cairo() {
+  with_meson cairo cairo $prefix -Dtests=disabled -Dspectre=disabled -Dgtk2-utils=disabled -Dsymbol-lookup=disabled \
+    -Dxlib=enabled -Dxcb=enabled -Dglib=enabled -Dfontconfig=enabled -Dfreetype=enabled -Dlzo=disabled
+}
+build_pango() {
+  with_meson pango pango $prefix -Dintrospection=enabled -Dbuild-testsuite=false -Dbuild-examples=false \
+    -Dman-pages=false -Dsysprof=disabled -Dxft=disabled -Dlibthai=disabled
+}
+build_gstreamer() { with_meson gstreamer gstreamer $deps -Dauto_features=disabled -Dintrospection=disabled; }
+build_gst-plugins-base() {
+  with_meson gst-plugins-base gst-plugins-base $deps -Dauto_features=disabled -Dintrospection=disabled -Dgl=enabled
+}
+build_gst-plugins-bad() { with_meson gst-plugins-bad gst-plugins-bad $deps -Dauto_features=disabled -Dintrospection=disabled; }
+
+# libgtk links GTK's own static libraries as a whole, so only the outside ones are hidden
+build_gtk() {
+  with_meson gtk gtk $prefix --sysconfdir=/etc -Dintrospection=enabled -Dvulkan=enabled -Dmedia-gstreamer=enabled \
+    -Dprint-cups=enabled -Dbuild-demos=false -Dbuild-testsuite=false -Dbuild-examples=false \
+    -Dbuild-tests=false -Dcolord=disabled -Dtracker=disabled -Dsysprof=disabled \
+    -Dc_link_args=-Wl,--exclude-libs,libtiff.a:libjpeg.a
+}
+build_libxmlb() {
+  with_meson libxmlb libxmlb $deps --default-library=static -Dintrospection=false -Dgtkdoc=false -Dtests=false \
+    -Dstemmer=false -Dlzma=disabled -Dzstd=disabled -Dcli=false
+}
+build_appstream() {
+  with_meson appstream appstream $deps --default-library=static -Dstemming=false -Dsystemd=false -Dgir=false \
+    -Dsvg-support=false -Dzstd-support=false -Dapidocs=false -Dinstall-docs=false
+}
+build_libadwaita() {
+  with_meson libadwaita libadwaita $prefix -Dintrospection=enabled -Dvapi=false -Ddocumentation=false -Dtests=false \
+    -Dexamples=false -Dc_link_args=-Wl,--exclude-libs,libappstream.a:libxmlb.a:libyaml.a:libxml2.a
+}
+
+build_loader() {
+  local version
+  version=$(cat /glitter/VERSION)
+  gcc -O2 -Wall -Wextra -Werror -shared -fPIC -fvisibility=hidden -DGLITTER_MAJOR="\"${version%%.*}\"" \
+    -DMULTIARCH="\"$(uname -m)-linux-gnu\"" -o $prefix/glitter.node /glitter/loader/glitter.c -ldl
+}
+
+all=(
+  libffi pcre2 libxml2 libyaml libjpeg-turbo tiff freetype fribidi pixman glib-headers-bootstrap gobject-introspection
+  glib-headers glib wayland wayland-protocols fontconfig harfbuzz graphene gdk-pixbuf cairo pango gstreamer
+  gst-plugins-base gst-plugins-bad gtk libxmlb appstream libadwaita loader
+)
+[ $# -gt 0 ] || set -- "${all[@]}"
+mkdir -p /work/logs
+for component in "$@"; do
+  start=$SECONDS
+  # In the background, because bash ignores errexit in the condition of an if
+  ("build_$component") > "/work/logs/$component.log" 2>&1 &
+  wait $! || { echo "$component failed, see build/logs/$component.log" >&2; exit 1; }
+  echo "$component $((SECONDS - start))s"
+done
