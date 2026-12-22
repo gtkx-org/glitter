@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:41 +0100
+Subject: [PATCH] sidebar: Disconnect the rows of the previous mode
+
+Changing the mode destroys the old rows, but the window holds a
+reference to the focused one until the next frame. That row was still
+connected to its item, took a suffix that was set in between, and the
+new row could not add it.
+
+Disconnect the old rows from the suffix when removing it from them.
+
+Test included.
+
+Packet: adw-sidebar-suffix-after-mode-change
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-sidebar.c b/src/adw-sidebar.c
+index 4a0c55c8c367cfdd5bb63666bab5c8fa843e5edd..69db0e650b1c3d3dae783e76e031ac5576ebf7d1 100644
+--- a/src/adw-sidebar.c
++++ b/src/adw-sidebar.c
+@@ -1924,8 +1924,11 @@ recreate_ui (AdwSidebar *self)
+       guint row_index = 0;
+ 
+       while ((row = adw_preferences_group_get_row (group, row_index++)) != NULL) {
++        AdwSidebarItem *item = g_object_get_data (G_OBJECT (row), "-adw-sidebar-item");
+         GtkWidget *suffix = g_object_get_data (G_OBJECT (row), "-adw-sidebar-item-suffix");
+ 
++        g_signal_handlers_disconnect_by_func (item, boxed_notify_suffix_cb, row);
++
+         if (suffix) {
+           adw_action_row_remove (ADW_ACTION_ROW (row), suffix);
+           g_object_set_data (G_OBJECT (row), "-adw-sidebar-item-suffix", NULL);
+@@ -1941,8 +1944,11 @@ recreate_ui (AdwSidebar *self)
+     int index = 0;
+ 
+     while ((row = gtk_list_box_get_row_at_index (GTK_LIST_BOX (self->listbox), index++)) != NULL) {
++      AdwSidebarItem *item = g_object_get_data (G_OBJECT (row), "-adw-sidebar-item");
+       GtkWidget *suffix = g_object_get_data (G_OBJECT (row), "-adw-sidebar-item-suffix");
+ 
++      g_signal_handlers_disconnect_by_func (item, notify_suffix_cb, row);
++
+       if (suffix) {
+         GtkBox *box = g_object_get_data (G_OBJECT (row), "-adw-sidebar-box");
+ 
+diff --git a/tests/test-sidebar.c b/tests/test-sidebar.c
+index 780e8726e31461bc911c11f67be385c21a0d6878..8420dd517d2057dd05dcf2cf0b5b4dbeb3f9f4db 100644
+--- a/tests/test-sidebar.c
++++ b/tests/test-sidebar.c
+@@ -160,6 +160,41 @@ test_adw_sidebar_mode (void)
+   g_assert_finalize_object (sidebar);
+ }
+ 
++static void
++test_adw_sidebar_mode_suffix (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  AdwSidebar *sidebar = ADW_SIDEBAR (adw_sidebar_new ());
++  AdwSidebarSection *section = adw_sidebar_section_new ();
++  AdwSidebarItem *item = adw_sidebar_item_new ("Item");
++  GtkWidget *suffix = gtk_label_new ("Suffix");
++  GtkWidget *old_row;
++
++  adw_sidebar_section_append (section, item);
++  adw_sidebar_append (sidebar, section);
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (sidebar));
++
++  g_assert_true (gtk_widget_grab_focus (GTK_WIDGET (sidebar)));
++  old_row = g_object_ref (gtk_window_get_focus (GTK_WINDOW (window)));
++
++  adw_sidebar_set_mode (sidebar, ADW_SIDEBAR_MODE_PAGE);
++  adw_sidebar_item_set_suffix (item, suffix);
++  g_assert_true (gtk_widget_is_ancestor (suffix, GTK_WIDGET (sidebar)));
++
++  g_object_unref (old_row);
++  old_row = g_object_ref (gtk_widget_get_ancestor (suffix, GTK_TYPE_LIST_BOX_ROW));
++
++  adw_sidebar_set_mode (sidebar, ADW_SIDEBAR_MODE_SIDEBAR);
++  g_assert_true (gtk_widget_is_ancestor (suffix, GTK_WIDGET (sidebar)));
++
++  suffix = gtk_label_new ("Another suffix");
++  adw_sidebar_item_set_suffix (item, suffix);
++  g_assert_true (gtk_widget_is_ancestor (suffix, GTK_WIDGET (sidebar)));
++
++  g_object_unref (old_row);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_adw_sidebar_filter (void)
+ {
+@@ -353,6 +388,7 @@ main (int   argc,
+   adw_init ();
+ 
+   g_test_add_func("/Adwaita/Sidebar/mode", test_adw_sidebar_mode);
++  g_test_add_func("/Adwaita/Sidebar/mode_suffix", test_adw_sidebar_mode_suffix);
+   g_test_add_func("/Adwaita/Sidebar/filter", test_adw_sidebar_filter);
+   g_test_add_func("/Adwaita/Sidebar/placeholder", test_adw_sidebar_placeholder);
+   g_test_add_func("/Adwaita/Sidebar/add_remove", test_adw_sidebar_add_remove);
