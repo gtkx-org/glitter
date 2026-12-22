@@ -11,5 +11,5 @@ mkdir -p dist
 git archive --prefix="$name/" HEAD | tar -x -C "$stage"
 mkdir "$stage/$name/cache"
 git show HEAD:sources.json | jq -r '.[].url | split("/") | last' | xargs -I{} cp cache/{} "$stage/$name/cache/"
-tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner -cJf "dist/$name.tar.xz" -C "$stage" "$name"
-(cd dist && sha256sum "$name.tar.xz" > "$name.tar.xz.sha256")
+tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner -cf "dist/$name.tar" -C "$stage" "$name"
+(cd dist && sha256sum "$name.tar" > "$name.tar.sha256")

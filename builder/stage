@@ -43,7 +43,7 @@ Glitter $version contains the free software below, in part modified. The license
 GTK, libadwaita, GLib, Pango, Cairo, FriBidi, AppStream and libxmlb are covered by the GNU Lesser General Public
 License. You may replace the libraries in lib/ with modified versions of your own.
 
-The exact sources, with all patches and the scripts that build them, are in glitter-$version-sources.tar.xz, which is
+The exact sources, with all patches and the scripts that build them, are in glitter-$version-sources.tar, which is
 published beside this archive.
 
 NOTICE

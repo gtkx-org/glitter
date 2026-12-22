@@ -12,7 +12,7 @@ An archive holds GTK, libadwaita, the libraries they need where a system's own a
 
 ## Building
 
-You need Podman, Git, `jq` and `curl`.
+You need Podman, Git, `jq` and `curl`, and Node.js for the test of the loader.
 
 ```sh
 scripts/build                 # everything, from clean
@@ -24,7 +24,7 @@ The archives are written to `dist/`, each with its SHA-256 file:
 
 - `glitter-<version>-linux-<arch>.tar.xz` is what an application carries.
 - `glitter-<version>-linux-<arch>-gir.tar.xz` holds the GIR files to generate bindings from.
-- `glitter-<version>-sources.tar.xz` holds the exact sources, patches and scripts. Publish it with every release, because the LGPL requires it.
+- `glitter-<version>-sources.tar` holds the exact sources, patches and scripts. Publish it with every release, because the LGPL requires it.
 
 The build uses six jobs. Set `JOBS` to change that. The log of each component is in `build/logs/`.
 

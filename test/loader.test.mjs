@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { afterEach, test } from "node:test";
 
 const system = `/usr/lib/${process.arch === "x64" ? "x86_64" : "aarch64"}-linux-gnu`;
 const own = "/usr/lib/glitter-probe/glitter";
-const shared = "/usr/lib/glitter/50";
+const major = readFileSync(`${own}/VERSION`, "utf8").split(".")[0];
+const shared = `/usr/lib/glitter/${major}`;
 const copy = "/tmp/glitter";
 
 const run = (root, script) =>
@@ -57,8 +58,8 @@ test("prefers a shared copy of the same release", () => {
 test("ignores an older shared copy", () => {
     cpSync(own, shared, { recursive: true });
     cpSync(own, copy, { recursive: true });
-    writeFileSync(`${shared}/VERSION`, "50.1\n");
-    writeFileSync(`${copy}/VERSION`, "50.2\n");
+    writeFileSync(`${shared}/VERSION`, `${major}.1\n`);
+    writeFileSync(`${copy}/VERSION`, `${major}.2\n`);
     assert.equal(foldersOf(copy).get("libgtk-4.so"), `${copy}/lib`);
 });
 
