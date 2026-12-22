@@ -9,7 +9,7 @@ source /opt/rh/gcc-toolset-14/enable
 prefix=/opt/glitter
 deps=/opt/deps
 jobs=${JOBS:-6}
-export PATH=$deps/bin:/usr/local/bin:$PATH
+export PATH=$prefix/bin:$deps/bin:/usr/local/bin:$PATH
 export PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$deps/lib/pkgconfig:$deps/share/pkgconfig
 export LD_LIBRARY_PATH=$prefix/lib:$deps/lib:$LD_LIBRARY_PATH
 export XDG_DATA_DIRS=$prefix/share:$deps/share:/usr/local/share:/usr/share
@@ -119,7 +119,8 @@ build_pango() {
 }
 build_gstreamer() { with_meson gstreamer gstreamer $deps -Dauto_features=disabled -Dintrospection=disabled; }
 build_gst-plugins-base() {
-  with_meson gst-plugins-base gst-plugins-base $deps -Dauto_features=disabled -Dintrospection=disabled -Dgl=enabled
+  with_meson gst-plugins-base gst-plugins-base $deps -Dauto_features=disabled -Dintrospection=disabled -Dgl=enabled \
+    -Dx11=enabled -Dgl_platform=egl,glx -Dgl_winsys=x11,wayland
 }
 build_gst-plugins-bad() { with_meson gst-plugins-bad gst-plugins-bad $deps -Dauto_features=disabled -Dintrospection=disabled; }
 

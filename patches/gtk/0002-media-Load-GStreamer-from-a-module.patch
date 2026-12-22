@@ -72,10 +72,10 @@ index 228e19838e440abfb6747ba91cf49f8cee02cb75..103354722ad929535ca7f97b989c8891
    ep = g_io_extension_point_lookup (GTK_MEDIA_FILE_EXTENSION_POINT_NAME);
 diff --git a/gtk/media/gtkgstmodule.c b/gtk/media/gtkgstmodule.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..a42a511b420df27da81b0f8b123adef7afc5a276
+index 0000000000000000000000000000000000000000..3677e83dbbabbe01be8c8a12181b08c893f8526a
 --- /dev/null
 +++ b/gtk/media/gtkgstmodule.c
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,17 @@
 +/*
 + * SPDX-License-Identifier: LGPL-2.1-or-later
 + */
@@ -86,7 +86,9 @@ index 0000000000000000000000000000000000000000..a42a511b420df27da81b0f8b123adef7
 +
 +#include <gmodule.h>
 +
-+G_MODULE_EXPORT void
++G_MODULE_EXPORT void gtk_gst_module_register_types (void);
++
++void
 +gtk_gst_module_register_types (void)
 +{
 +  g_type_ensure (GTK_TYPE_GST_MEDIA_FILE);
