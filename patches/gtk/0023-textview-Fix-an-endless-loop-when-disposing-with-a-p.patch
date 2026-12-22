@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:27 +0100
+Subject: [PATCH] textview: Fix an endless loop when disposing with a popover
+
+gtk_text_view_dispose() removes the first child until there is none, but
+gtk_text_view_remove() only warns about a child that was attached with
+gtk_widget_set_parent(), such as a popover, and leaves it in place.
+
+Unparent such children instead.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1244
+Packet: gtk-textview-dispose-popover-loop
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index eae19269d265fd0c403d3300d82b05e01d01d7dd..eebc353500f459f6245ce8cc04b224f019422034 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -4201,7 +4201,13 @@ gtk_text_view_dispose (GObject *object)
+   g_clear_pointer (&priv->magnifier_popover, gtk_widget_unparent);
+ 
+   while ((child = gtk_widget_get_first_child (GTK_WIDGET (text_view))))
+-    gtk_text_view_remove (text_view, child);
++    {
++      if (GTK_IS_TEXT_VIEW_CHILD (child) ||
++          g_object_get_qdata (G_OBJECT (child), quark_text_view_child))
++        gtk_text_view_remove (text_view, child);
++      else
++        gtk_widget_unparent (child);
++    }
+ 
+   G_OBJECT_CLASS (gtk_text_view_parent_class)->dispose (object);
+ }
+diff --git a/testsuite/gtk/widget-refcount.c b/testsuite/gtk/widget-refcount.c
+index 369ea16292e7bb304d758172ad021c2fdc9ed22f..0ccf27f84dc4d1e0ce1dd80fec14a65b7c1c7928 100644
+--- a/testsuite/gtk/widget-refcount.c
++++ b/testsuite/gtk/widget-refcount.c
+@@ -88,6 +88,22 @@ window (void)
+   g_assert_true (finalized);
+ }
+ 
++static void
++textview_popover (void)
++{
++  GtkWidget *view = gtk_text_view_new ();
++  GtkWidget *p = gtk_popover_new ();
++  gboolean finalized = FALSE;
++
++  gtk_widget_set_parent (p, view);
++  g_object_weak_ref (G_OBJECT (p), check_finalized, &finalized);
++
++  g_object_ref_sink (view);
++  g_object_unref (view);
++
++  g_assert_true (finalized);
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -98,6 +114,7 @@ main (int argc, char **argv)
+   g_test_add_func ("/gtk/widget-refcount/popover2", popover2);
+   g_test_add_func ("/gtk/widget-refcount/filechoosewidget", filechooserwidget);
+   g_test_add_func ("/gtk/widget-refcount/window", window);
++  g_test_add_func ("/gtk/widget-refcount/textview-popover", textview_popover);
+ 
+   return g_test_run ();
+ }

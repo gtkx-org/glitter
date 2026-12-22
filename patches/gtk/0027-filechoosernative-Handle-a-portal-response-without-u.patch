@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:28 +0100
+Subject: [PATCH] filechoosernative: Handle a portal response without uris
+
+The portal leaves out the uris when the user dismisses the dialog. The
+response handler then read an uninitialized pointer.
+
+Treat missing uris as an empty list.
+
+Packet: gtk-portal-response-without-uris
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilechoosernativeportal.c b/gtk/gtkfilechoosernativeportal.c
+index 7dc918bebca1861dc142bd3babcdf1b2a18139c6..636be9aa7f706a5b8ef73c01c9a5e2f04de4c807 100644
+--- a/gtk/gtkfilechoosernativeportal.c
++++ b/gtk/gtkfilechoosernativeportal.c
+@@ -115,7 +115,7 @@ response_cb (GDBusConnection  *connection,
+   FilechooserPortalData *data = self->mode_data;
+   guint32 portal_response;
+   int gtk_response;
+-  const char **uris;
++  const char **uris = NULL;
+   int i;
+   GVariant *response_data;
+   GVariant *choices = NULL;
+@@ -177,7 +177,7 @@ response_cb (GDBusConnection  *connection,
+ 
+   g_slist_free_full (self->custom_files, g_object_unref);
+   self->custom_files = NULL;
+-  for (i = 0; uris[i]; i++)
++  for (i = 0; uris && uris[i]; i++)
+     self->custom_files = g_slist_prepend (self->custom_files, g_file_new_for_uri (uris[i]));
+   self->custom_files = g_slist_reverse (self->custom_files);
+ 

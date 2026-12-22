@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:28 +0100
+Subject: [PATCH] openuriportal: Fix crashes when cancelling a pending call
+
+Cancelling returned the task and freed its data while the portal call
+was still pending, so the reply used freed memory. A cancellation that
+arrived between the response and the callback returned the task twice.
+
+Keep the task alive until the call has finished, and disconnect from the
+response and the cancellable before returning the task.
+
+Packet: gtk-openuri-cancel-pending
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkopenuriportal.c b/gtk/gtkopenuriportal.c
+index e95801585ad6142aa9ed8326432028544d3178d2..603e92a75122541000e6671d90748b5310023280 100644
+--- a/gtk/gtkopenuriportal.c
++++ b/gtk/gtkopenuriportal.c
+@@ -122,13 +122,26 @@ typedef struct {
+ } OpenUriData;
+ 
+ static void
+-open_uri_data_free (OpenUriData *data)
++open_uri_data_disconnect (OpenUriData *data)
+ {
+   if (data->signal_id)
+-    g_dbus_connection_signal_unsubscribe (data->connection, data->signal_id);
+-  g_clear_object (&data->connection);
++    {
++      g_dbus_connection_signal_unsubscribe (data->connection, data->signal_id);
++      data->signal_id = 0;
++    }
++
+   if (data->cancel_handler)
+-    g_signal_handler_disconnect (data->cancellable, data->cancel_handler);
++    {
++      g_signal_handler_disconnect (data->cancellable, data->cancel_handler);
++      data->cancel_handler = 0;
++    }
++}
++
++static void
++open_uri_data_free (OpenUriData *data)
++{
++  open_uri_data_disconnect (data);
++  g_clear_object (&data->connection);
+   if (data->parent && data->parent_handle)
+     gtk_window_unexport_handle (data->parent, data->parent_handle);
+   g_free (data->parent_handle);
+@@ -141,6 +154,17 @@ open_uri_data_free (OpenUriData *data)
+   g_free (data);
+ }
+ 
++/* Call this before returning the task. Nothing else can return it afterwards,
++ * and a reply that is still pending finds no task data, since the data is freed
++ * when the task completes.
++ */
++static void
++prepare_return (GTask *task)
++{
++  open_uri_data_disconnect (g_task_get_task_data (task));
++  g_task_set_task_data (task, NULL, NULL);
++}
++
+ static void
+ response_received (GDBusConnection *connection,
+                    const char      *sender_name,
+@@ -155,6 +179,8 @@ response_received (GDBusConnection *connection,
+ 
+   g_variant_get (parameters, "(u@a{sv})", &response, NULL);
+ 
++  prepare_return (task);
++
+   switch (response)
+     {
+     case XDG_DESKTOP_PORTAL_SUCCESS:
+@@ -184,6 +210,12 @@ open_call_done (GObject      *source,
+   gboolean res;
+   char *path = NULL;
+ 
++  if (data == NULL)
++    {
++      g_object_unref (task);
++      return;
++    }
++
+   switch (data->call)
+     {
+     case OPEN_FILE:
+@@ -202,13 +234,11 @@ open_call_done (GObject      *source,
+ 
+   if (!res)
+     {
+-      g_free (path);
++      prepare_return (task);
+       g_task_return_error (task, error);
+       g_object_unref (task);
+-      return;
+     }
+-
+-  if (g_strcmp0 (data->handle, path) != 0)
++  else if (g_strcmp0 (data->handle, path) != 0)
+     {
+       g_dbus_connection_signal_unsubscribe (data->connection, data->signal_id);
+ 
+@@ -227,6 +257,7 @@ open_call_done (GObject      *source,
+     }
+ 
+   g_free (path);
++  g_object_unref (task);
+ }
+ 
+ static void
+@@ -260,6 +291,7 @@ canceled (GCancellable *cancellable,
+ 
+   send_close (data);
+ 
++  prepare_return (task);
+   g_task_return_new_error (task,
+                            GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_CANCELLED,
+                            "The OpenURI portal call was cancelled by the application");
+@@ -342,6 +374,7 @@ open_uri (OpenUriData         *data,
+       errsv = errno;
+       if (fd == -1)
+         {
++          prepare_return (task);
+           g_task_return_new_error (task,
+                                    G_IO_ERROR, g_io_error_from_errno (errsv),
+                                    "Failed to open file");
+@@ -366,7 +399,7 @@ open_uri (OpenUriData         *data,
+                                              fd_list,
+                                              NULL,
+                                              open_call_done,
+-                                             task);
++                                             g_object_ref (task));
+         }
+       else
+         {
+@@ -378,7 +411,7 @@ open_uri (OpenUriData         *data,
+                                         fd_list,
+                                         NULL,
+                                         open_call_done,
+-                                        task);
++                                        g_object_ref (task));
+         }
+ 
+       g_object_unref (fd_list);
+@@ -397,7 +430,7 @@ open_uri (OpenUriData         *data,
+                                    opts,
+                                    NULL,
+                                    open_call_done,
+-                                   task);
++                                   g_object_ref (task));
+       g_free (uri);
+     }
+ }

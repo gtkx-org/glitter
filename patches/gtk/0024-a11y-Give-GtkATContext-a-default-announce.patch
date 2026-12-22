@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaeho Cho <jaeho2025@gmail.com>
+Date: Wed, 9 Dec 2026 10:05:57 +0000
+Subject: [PATCH] a11y: Give GtkATContext a default announce
+
+The base class sets a default for every vfunc except announce, and
+GtkTestATContext does not set one, so gtk_at_context_announce() calls
+a NULL function once a test context is realized. GTK falls back to the
+test context when no backend creates one, for example when there is no
+accessibility bus, so gtk_accessible_announce() on a focused widget
+crashes the application there.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10839>
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1466
+Packet: gtk-announce-test-context-crash
+Forwarded: not-needed
+Applied-Upstream: main, commit:209d46ff8a823917c51d6c6cbe46017ca71af083
+
+diff --git a/gtk/gtkatcontext.c b/gtk/gtkatcontext.c
+index 15836db3b1bc14be26ab8afebe1b44bf3dfd0100..149a1f6acaa87f99b998336f4235ee8c997fd403 100644
+--- a/gtk/gtkatcontext.c
++++ b/gtk/gtkatcontext.c
+@@ -233,6 +233,13 @@ gtk_at_context_real_update_text_contents (GtkATContext *self,
+ {
+ }
+ 
++static void
++gtk_at_context_real_announce (GtkATContext                      *self,
++                              const char                        *message,
++                              GtkAccessibleAnnouncementPriority  priority)
++{
++}
++
+ static void
+ gtk_at_context_class_init (GtkATContextClass *klass)
+ {
+@@ -252,6 +259,7 @@ gtk_at_context_class_init (GtkATContextClass *klass)
+   klass->update_caret_position = gtk_at_context_real_update_caret_position;
+   klass->update_selection_bound = gtk_at_context_real_update_selection_bound;
+   klass->update_text_contents = gtk_at_context_real_update_text_contents;
++  klass->announce = gtk_at_context_real_announce;
+ 
+   /**
+    * GtkATContext:accessible-role:

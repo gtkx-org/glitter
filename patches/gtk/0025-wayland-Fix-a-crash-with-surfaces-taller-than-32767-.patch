@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:28 +0100
+Subject: [PATCH] wayland: Fix a crash with surfaces taller than 32767 pixels
+
+Cairo image surfaces are limited to 32767 pixels in each direction. For
+a larger buffer, cairo returns an error surface without any data, and
+drawing to it crashes.
+
+Clamp the size of the image surface. The buffer keeps the full size, so
+the part of the surface beyond the limit is transparent.
+
+Packet: gtk-wayland-shm-oversized-buffer-crash
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/wayland/gdkshm.c b/gdk/wayland/gdkshm.c
+index 3a081eb83b8cfd7abe8da6493844b478022981b8..32df15ff2c98ce23e12edafccaf8749db11ab2f2 100644
+--- a/gdk/wayland/gdkshm.c
++++ b/gdk/wayland/gdkshm.c
+@@ -162,6 +162,9 @@ gdk_wayland_cairo_surface_destroy (void *p)
+   g_free (data);
+ }
+ 
++/* The largest width and height that cairo supports for image surfaces */
++#define MAX_CAIRO_IMAGE_SIZE 32767
++
+ cairo_surface_t *
+ gdk_wayland_display_create_shm_surface (GdkWaylandDisplay *display,
+                                         uint32_t           width,
+@@ -185,10 +188,11 @@ gdk_wayland_display_create_shm_surface (GdkWaylandDisplay *display,
+   if (G_UNLIKELY (data->pool == NULL))
+     g_error ("Unable to create shared memory pool");
+ 
++  /* The buffer has the full size, the part beyond the limit stays transparent */
+   surface = cairo_image_surface_create_for_data (data->buf,
+                                                  CAIRO_FORMAT_ARGB32,
+-                                                 width,
+-                                                 height,
++                                                 MIN (width, MAX_CAIRO_IMAGE_SIZE),
++                                                 MIN (height, MAX_CAIRO_IMAGE_SIZE),
+                                                  stride);
+ 
+   data->buffer = wl_shm_pool_create_buffer (data->pool, 0,
