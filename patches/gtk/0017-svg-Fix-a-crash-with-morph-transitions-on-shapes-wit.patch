@@ -49,10 +49,10 @@ index fd4ed8a7de3bb4fb70dd713a4aadc76130c8684a..64be702a49a1a6885d07c7d6d4766825
  }
 diff --git a/testsuite/svg/parser/crash-morph-id.ref.svg b/testsuite/svg/parser/crash-morph-id.ref.svg
 new file mode 100644
-index 0000000000000000000000000000000000000000..35a7148851cb4567906a0810a9972ecd300f9f99
+index 0000000000000000000000000000000000000000..6c6be60c17d41c737c5544d0cd586a5923f824ec
 --- /dev/null
 +++ b/testsuite/svg/parser/crash-morph-id.ref.svg
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,110 @@
 +<svg
 +        xmlns='http://www.w3.org/2000/svg'
 +        xmlns:svg='http://www.w3.org/2000/svg'
@@ -106,13 +106,6 @@ index 0000000000000000000000000000000000000000..35a7148851cb4567906a0810a9972ecd
 +              k1='1'>
 +      </feComposite>
 +    </filter>
-+  </defs>
-+  <path
-+          d='M 4 2 L 14 8 L 4 14 Z'
-+          gpa:transition-type='morph'
-+          gpa:transition-duration='500ms'>
-+  </path>
-+  <defs>
 +    <filter
 +            id='gpa:morph-filter:a)'
 +            x='-50%'
@@ -158,6 +151,11 @@ index 0000000000000000000000000000000000000000..35a7148851cb4567906a0810a9972ecd
 +      </feComposite>
 +    </filter>
 +  </defs>
++  <path
++          d='M 4 2 L 14 8 L 4 14 Z'
++          gpa:transition-type='morph'
++          gpa:transition-duration='500ms'>
++  </path>
 +  <path
 +          id='a)'
 +          d='M 4 2 L 14 8 L 4 14 Z'
