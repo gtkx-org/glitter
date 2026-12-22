@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:08:53 +0100
+Subject: [PATCH] popover, menubutton: Clear child pointers in dispose
+
+GtkPopover and GtkMenuButton released their children in dispose, but
+kept the pointers to them. In a destroy handler, or while something still
+referenced the disposed widget, gtk_popover_get_child() returned a freed
+widget, and gtk_menu_button_get_label() read one.
+
+Clear the pointers, as the other containers do. GtkInfoBar and
+GtkAppChooserDialog had the same problem. Tests included.
+
+Packet: gtk-popover-child-after-dispose
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkappchooserdialog.c b/gtk/deprecated/gtkappchooserdialog.c
+index 8715bd7f836d824d966e2339e0011f8479293c53..5dfa886ed99c922a0f7280c7a787243b7e39cd6d 100644
+--- a/gtk/deprecated/gtkappchooserdialog.c
++++ b/gtk/deprecated/gtkappchooserdialog.c
+@@ -513,6 +513,8 @@ gtk_app_chooser_dialog_dispose (GObject *object)
+   self->dismissed = TRUE;
+ 
+   G_OBJECT_CLASS (gtk_app_chooser_dialog_parent_class)->dispose (object);
++
++  self->app_chooser_widget = NULL;
+ }
+ 
+ static void
+diff --git a/gtk/deprecated/gtkinfobar.c b/gtk/deprecated/gtkinfobar.c
+index 54fefe4879f78fecd602f71eec0f09f4ad2e6874..73d6d1c58697b12237a125647eb1cee22441ea92 100644
+--- a/gtk/deprecated/gtkinfobar.c
++++ b/gtk/deprecated/gtkinfobar.c
+@@ -342,6 +342,10 @@ gtk_info_bar_dispose (GObject *object)
+ 
+   g_clear_pointer (&self->revealer, gtk_widget_unparent);
+ 
++  self->content_area = NULL;
++  self->action_area = NULL;
++  self->close_button = NULL;
++
+   G_OBJECT_CLASS (gtk_info_bar_parent_class)->dispose (object);
+ }
+ 
+diff --git a/gtk/gtkmenubutton.c b/gtk/gtkmenubutton.c
+index f42196dc695f8e27ed9b30391787552d7ab38997..05fd7c3b8921ff7e2fa79360c065cb2f79cc4bef 100644
+--- a/gtk/gtkmenubutton.c
++++ b/gtk/gtkmenubutton.c
+@@ -936,6 +936,11 @@ gtk_menu_button_dispose (GObject *object)
+   g_clear_object (&self->model);
+   g_clear_pointer (&self->button, gtk_widget_unparent);
+ 
++  self->child = NULL;
++  self->label_widget = NULL;
++  self->image_widget = NULL;
++  self->arrow_widget = NULL;
++
+   if (self->create_popup_destroy_notify)
+     self->create_popup_destroy_notify (self->create_popup_user_data);
+ 
+diff --git a/gtk/gtkpopover.c b/gtk/gtkpopover.c
+index 6f65188b649ad11ac2adf54cc57e81e1c2922380..e30bb5e02ef4aaf89440ad63fcb308096ad7d32b 100644
+--- a/gtk/gtkpopover.c
++++ b/gtk/gtkpopover.c
+@@ -1259,6 +1259,7 @@ gtk_popover_dispose (GObject *object)
+   GtkPopoverPrivate *priv = gtk_popover_get_instance_private (popover);
+ 
+   g_clear_object (&priv->default_widget);
++  g_clear_pointer (&priv->child, gtk_widget_unparent);
+   g_clear_pointer (&priv->contents_widget, gtk_widget_unparent);
+   g_clear_pointer (&priv->arrow_render_node, gsk_render_node_unref);
+ 
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 72183e3874182930637c5c9d90ac5c74cd951fa4..f62374fa26b949c4eed2fbc7e0ab6fe28ef6f0c3 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -156,6 +156,32 @@ test_window_default_finalized (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_popover_child_after_dispose (void)
++{
++  GtkWidget *popover = g_object_ref_sink (gtk_popover_menu_new_from_model (NULL));
++
++  g_assert_nonnull (gtk_popover_get_child (GTK_POPOVER (popover)));
++
++  g_object_run_dispose (G_OBJECT (popover));
++  g_assert_null (gtk_popover_get_child (GTK_POPOVER (popover)));
++
++  g_object_unref (popover);
++}
++
++static void
++test_menu_button_child_after_dispose (void)
++{
++  GtkWidget *button = g_object_ref_sink (gtk_menu_button_new ());
++
++  gtk_menu_button_set_child (GTK_MENU_BUTTON (button), gtk_label_new ("Content"));
++
++  g_object_run_dispose (G_OBJECT (button));
++  g_assert_null (gtk_menu_button_get_child (GTK_MENU_BUTTON (button)));
++
++  g_object_unref (button);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -166,6 +192,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/popover/popup-without-focus", test_popover_popup_without_focus);
+   g_test_add_func ("/regression/popover/activate-default-without-focus", test_popover_activate_default_without_focus);
+   g_test_add_func ("/regression/window/default-finalized", test_window_default_finalized);
++  g_test_add_func ("/regression/popover/child-after-dispose", test_popover_child_after_dispose);
++  g_test_add_func ("/regression/menubutton/child-after-dispose", test_menu_button_child_after_dispose);
+ 
+   return g_test_run ();
+ }
