@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 00:22:19 +0100
+Subject: [PATCH] build: Bind the library's symbols on first use
+
+A library such as gtk4-layer-shell replaces functions of libwayland. It has
+to be found before libwayland when GTK's calls are bound. An application
+opens it after GTK, because Glitter opens GTK first, so don't bind the calls
+when GTK is opened.
+
+Forwarded: not-needed
+
+diff --git a/meson.build b/meson.build
+index 272fdbfc7d946c9dd5e134280ff9ed7582020996..14fa4de5868086e4b879ddf34ee16f2e5caf4f6a 100644
+--- a/meson.build
++++ b/meson.build
+@@ -419,7 +419,6 @@ common_cflags = cc.get_supported_arguments(test_cflags)
+ common_ldflags = cc.get_supported_link_arguments([
+   '-Wl,-Bsymbolic',
+   '-Wl,-z,relro',
+-  '-Wl,-z,now',
+ ])
+ 
+ confinc = include_directories('.')

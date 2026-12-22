@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { afterEach, test } from "node:test";
 
 const system = `/usr/lib/${process.arch === "x64" ? "x86_64" : "aarch64"}-linux-gnu`;
@@ -8,21 +8,44 @@ const own = "/usr/lib/glitter-probe/glitter";
 const major = readFileSync(`${own}/VERSION`, "utf8").split(".")[0];
 const shared = `/usr/lib/glitter/${major}`;
 const copy = "/tmp/glitter";
+const app = "/tmp/app";
+const unpacked = "/tmp";
 
-const run = (root, script) =>
-    spawnSync(process.execPath, ["-e", `process.dlopen({ exports: {} }, "${root}/glitter.node"); ${script}`], {
+const printMaps = `console.log(process.getBuiltinModule("fs").readFileSync("/proc/self/maps", "utf8"))`;
+
+const run = (root, script, executable = process.execPath) =>
+    spawnSync(executable, ["-e", `process.dlopen({ exports: {} }, "${root}/glitter.node"); ${script}`], {
         encoding: "utf8",
     });
 
-const foldersOf = (root) => {
-    const { stdout, stderr } = run(root, `console.log(process.getBuiltinModule("fs").readFileSync("/proc/self/maps", "utf8"))`);
+const foldersIn = (maps) => {
+    const folders = new Map();
+    for (const [, folder, library] of maps.matchAll(/(\/\S+)\/(\S+\.so)[.\d]*$/gm)) {
+        assert.equal(folders.get(library) ?? folder, folder, `${library} is loaded twice`);
+        folders.set(library, folder);
+    }
+    return folders;
+};
+
+const foldersOf = (root, executable) => {
+    const { stdout, stderr } = run(root, printMaps, executable);
     assert.equal(stderr, "");
-    return new Map([...stdout.matchAll(/(\/\S+)\/(\S+\.so)[.\d]*$/gm)].map(([, folder, library]) => [library, folder]));
+    return foldersIn(stdout);
+};
+
+const unpackLoader = () => {
+    cpSync(`${own}/glitter.node`, `${unpacked}/glitter.node`);
+    mkdirSync(app);
+    cpSync(process.execPath, `${app}/app`);
 };
 
 afterEach(() => {
     rmSync(shared, { recursive: true, force: true });
     rmSync(copy, { recursive: true, force: true });
+    rmSync(app, { recursive: true, force: true });
+    for (const file of ["glitter.node", "VERSION", "lib"]) {
+        rmSync(`${unpacked}/${file}`, { recursive: true, force: true });
+    }
 });
 
 test("opens the GTK and libadwaita beside the loader", () => {
@@ -61,6 +84,42 @@ test("ignores an older shared copy", () => {
     writeFileSync(`${shared}/VERSION`, `${major}.1\n`);
     writeFileSync(`${copy}/VERSION`, `${major}.2\n`);
     assert.equal(foldersOf(copy).get("libgtk-4.so"), `${copy}/lib`);
+});
+
+test("finds the copy beside the executable when the loader is unpacked alone", () => {
+    unpackLoader();
+    cpSync(own, `${app}/glitter`, { recursive: true });
+    const folders = foldersOf(unpacked, `${app}/app`);
+    assert.equal(folders.get("libgtk-4.so"), `${app}/glitter/lib`);
+    assert.equal(folders.get("libwayland-client.so"), `${app}/glitter/lib/wayland`);
+});
+
+test("uses the shared copy when the application has none", () => {
+    unpackLoader();
+    cpSync(own, shared, { recursive: true });
+    assert.equal(foldersOf(unpacked, `${app}/app`).get("libgtk-4.so"), `${shared}/lib`);
+});
+
+test("ignores a copy that any user can put beside an unpacked loader", () => {
+    unpackLoader();
+    cpSync(own, `${app}/glitter`, { recursive: true });
+    cpSync(`${own}/lib`, `${unpacked}/lib`, { recursive: true });
+    writeFileSync(`${unpacked}/VERSION`, `${major}.999\n`);
+    assert.equal(foldersOf(unpacked, `${app}/app`).get("libgtk-4.so"), `${app}/glitter/lib`);
+});
+
+test("throws when there is no copy", () => {
+    unpackLoader();
+    assert.notEqual(run(unpacked, "", `${app}/app`).status, 0);
+});
+
+test("lets the system's libraries use its GTK", () => {
+    const { stdout } = run(own, `process.dlopen({ exports: {} }, "/package/stage/system.so"); ${printMaps}`);
+    const folders = foldersIn(stdout);
+    assert.match(stdout, /^layer surface: 800x200$/m);
+    assert.equal(folders.get("libgtk-4.so"), `${own}/lib`);
+    assert.equal(folders.get("libgtksourceview-5.so"), system);
+    assert.equal(folders.get("libim-fcitx5.so"), `${system}/gtk-4.0/4.0.0/immodules`);
 });
 
 test("leaves the environment unchanged", () => {

@@ -10,6 +10,16 @@ An archive holds GTK, libadwaita, the libraries they need where a system's own a
 
 `GtkVideo` and `GtkMediaFile` play files only where the system has GStreamer 1.24 or later.
 
+## Packaging an application
+
+1. Put the unpacked archive in the package with everything in it, for example in `/usr/lib/<application>/glitter`.
+2. Load `glitter.node` before anything that links GLib or GTK.
+3. Take the package's dependencies and recommendations from the archive's `depends.json`, which lists them for a deb and an rpm. The application starts without the recommended packages.
+
+A single executable, such as one from `bun build --compile`, cannot hold the libraries. Put them in a folder named `glitter` beside the executable.
+
+`glitter.node` keeps the symbols of the libraries local. If your application looks up GTK's functions by name in the whole process, for example for the signal handlers in a `GtkBuilder` file, open `libgtk-4.so.1` again with `RTLD_GLOBAL`. Open gtk4-layer-shell with `RTLD_GLOBAL` too, after `glitter.node` and before that.
+
 ## Building
 
 You need Podman, Git, `jq` and `curl`, and Node.js for the test of the loader.
@@ -36,7 +46,7 @@ Every push is built and tested for x86-64 and arm64. To release, set `VERSION`, 
 
 ```sh
 test/package                      # a deb and an rpm of a small application, in build/test/
-test/loader                       # the loader's choices, on Debian 13
+test/loader                       # the loader's choices and the system's libraries that link GTK, on Debian 13
 test/install build/test           # install and run the package on every supported distribution
 test/install build/test debian12  # or only on some
 ```

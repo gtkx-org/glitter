@@ -1,5 +1,5 @@
 #!/bin/bash
-# loader: test the loader with Node on Debian 13, with the package that test/package built
+# loader: test the loader with Node on Debian 13, with the package that test/package built and in a headless compositor
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -7,6 +7,12 @@ scripts/base-image debian13
 podman run --rm --name glitter-test-loader --security-opt label=disable --volume "$PWD/test:/test:ro" \
   --volume "$PWD/build/test:/package:ro" --volume "$(dirname "$(dirname "$(node -p process.execPath)")"):/node:ro" \
   localhost/glitter-base-debian13 bash -c '
-    { apt-get update && apt-get install -y libatomic1 /package/*.deb; } > /tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }
+    { apt-get update && apt-get install -y --no-install-recommends sway libgtk4-layer-shell0 libgtksourceview-5-0 fcitx5-frontend-gtk4 &&
+      apt-get install -y libatomic1 /package/*.deb; } > /tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }
+
+    export XDG_RUNTIME_DIR=$(mktemp -d) WAYLAND_DISPLAY=wayland-1 GTK_IM_MODULE=fcitx
+    echo "output HEADLESS-1 resolution 800x600" > /tmp/sway.conf
+    WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 sway --config /tmp/sway.conf > /tmp/sway.log 2>&1 &
+    for _ in $(seq 100); do [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || break; sleep 0.1; done
     /node/bin/node --test /test/loader.test.mjs
   '
