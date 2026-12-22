@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:29 +0100
+Subject: [PATCH] editablelabel: Don't claim presses when not editable
+
+A primary press does nothing on a label that is not editable, but it was
+claimed anyway, so clicking or dragging a parent did not work on the
+label.
+
+Only claim it when editing starts.
+
+Packet: gtk-editable-label-claims-press
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkeditablelabel.c b/gtk/gtkeditablelabel.c
+index 37e48508bbe294d72a8764c2511974310817cab6..30aa2ccb5f3e608a76d14378a779e4479ddf564d 100644
+--- a/gtk/gtkeditablelabel.c
++++ b/gtk/gtkeditablelabel.c
+@@ -208,6 +208,9 @@ clicked_cb (GtkGestureClick  *gesture,
+ 
+   if (button == GDK_BUTTON_PRIMARY)
+     {
++      if (!gtk_editable_get_editable (GTK_EDITABLE (self)))
++        return;
++
+       gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+       gtk_widget_activate_action (GTK_WIDGET (self), "editing.start", NULL);
+     }

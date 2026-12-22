@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:29 +0100
+Subject: [PATCH] filechooserwidget: Avoid criticals when disposed twice
+
+The column view is gone after the first dispose, but the second one
+still disconnected from its sorter.
+
+Test included.
+
+Packet: gtk-file-chooser-list-handlers
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilechooserwidget.c b/gtk/gtkfilechooserwidget.c
+index 272e92da0affc5e6b16645e376c11369db36f64e..dcdba297019d4ce073021280e06f7bbc8e23d104 100644
+--- a/gtk/gtkfilechooserwidget.c
++++ b/gtk/gtkfilechooserwidget.c
+@@ -3119,8 +3119,11 @@ gtk_file_chooser_widget_dispose (GObject *object)
+   g_signal_handlers_disconnect_by_data (impl->selection_model, impl);
+   gtk_filter_list_model_set_model (impl->filter_model, NULL);
+ 
+-  sorter = gtk_column_view_get_sorter (GTK_COLUMN_VIEW (impl->browse_files_column_view));
+-  g_signal_handlers_disconnect_by_func (sorter, G_CALLBACK (sorter_changed), impl);
++  if (impl->browse_files_column_view)
++    {
++      sorter = gtk_column_view_get_sorter (GTK_COLUMN_VIEW (impl->browse_files_column_view));
++      g_signal_handlers_disconnect_by_func (sorter, G_CALLBACK (sorter_changed), impl);
++    }
+ 
+   /* browse_files_popover is not a template child */
+   g_clear_pointer (&impl->browse_files_popover, gtk_widget_unparent);
+diff --git a/testsuite/gtk/widget-refcount.c b/testsuite/gtk/widget-refcount.c
+index 76ee02de2c654aa53eef5c62c0fc16bc8f3755bc..4039672c44020a5b203609031da25e8493b15127 100644
+--- a/testsuite/gtk/widget-refcount.c
++++ b/testsuite/gtk/widget-refcount.c
+@@ -73,6 +73,21 @@ G_GNUC_END_IGNORE_DEPRECATIONS
+   g_assert_true (finalized);
+ }
+ 
++static void
++filechooserwidget_dispose_twice (void)
++{
++  GtkWidget *w;
++
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++  w = gtk_file_chooser_widget_new (GTK_FILE_CHOOSER_ACTION_OPEN);
++G_GNUC_END_IGNORE_DEPRECATIONS
++
++  g_object_ref_sink (w);
++  g_object_run_dispose (G_OBJECT (w));
++  g_object_run_dispose (G_OBJECT (w));
++  g_assert_finalize_object (w);
++}
++
+ static void
+ window (void)
+ {
+@@ -153,6 +168,7 @@ main (int argc, char **argv)
+   g_test_add_func ("/gtk/widget-refcount/popover", popover);
+   g_test_add_func ("/gtk/widget-refcount/popover2", popover2);
+   g_test_add_func ("/gtk/widget-refcount/filechoosewidget", filechooserwidget);
++  g_test_add_func ("/gtk/widget-refcount/filechoosewidget-dispose-twice", filechooserwidget_dispose_twice);
+   g_test_add_func ("/gtk/widget-refcount/window", window);
+   g_test_add_func ("/gtk/widget-refcount/textview-popover", textview_popover);
+   g_test_add_func ("/gtk/widget-refcount/notebook-pages", notebook_pages);

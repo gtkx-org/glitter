@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:29 +0100
+Subject: [PATCH] textbuffer: Call commit notify for paintables and anchors
+
+Inserting a paintable or a child anchor adds a character to the buffer,
+but the commit notify callbacks were only called for text. Callbacks
+that track the buffer lost their position, although deleting the same
+character was reported.
+
+Report these insertions as one character.
+
+Test included.
+
+Packet: gtk-textbuffer-commit-notify-skips-paintables
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextbuffer.c b/gtk/gtktextbuffer.c
+index ac02d3ec369c290e1cfaaedd91c866ed08c2f557..3cc1e43111951862c42c7e7ffdc1392bce2d7b61 100644
+--- a/gtk/gtktextbuffer.c
++++ b/gtk/gtktextbuffer.c
+@@ -2370,7 +2370,17 @@ gtk_text_buffer_real_insert_paintable (GtkTextBuffer *buffer,
+                                        GtkTextIter   *iter,
+                                        GdkPaintable  *paintable)
+ {
++  guint position = gtk_text_iter_get_offset (iter);
++
++  if (buffer->priv->commit_funcs != NULL)
++    gtk_text_buffer_commit_notify (buffer,
++                                   GTK_TEXT_BUFFER_NOTIFY_BEFORE_INSERT,
++                                   position, 1);
+   _gtk_text_btree_insert_paintable (iter, paintable);
++  if (buffer->priv->commit_funcs != NULL)
++    gtk_text_buffer_commit_notify (buffer,
++                                   GTK_TEXT_BUFFER_NOTIFY_AFTER_INSERT,
++                                   position, 1);
+ 
+   g_signal_emit (buffer, signals[CHANGED], 0);
+ }
+@@ -2397,6 +2407,7 @@ gtk_text_buffer_insert_paintable (GtkTextBuffer *buffer,
+                                   GdkPaintable  *paintable)
+ {
+   g_return_if_fail (GTK_IS_TEXT_BUFFER (buffer));
++  g_return_if_fail (buffer->priv->in_commit_notify == FALSE);
+   g_return_if_fail (iter != NULL);
+   g_return_if_fail (GDK_IS_PAINTABLE (paintable));
+   g_return_if_fail (gtk_text_iter_get_buffer (iter) == buffer);
+@@ -2414,7 +2425,17 @@ gtk_text_buffer_real_insert_anchor (GtkTextBuffer      *buffer,
+                                     GtkTextIter        *iter,
+                                     GtkTextChildAnchor *anchor)
+ {
++  guint position = gtk_text_iter_get_offset (iter);
++
++  if (buffer->priv->commit_funcs != NULL)
++    gtk_text_buffer_commit_notify (buffer,
++                                   GTK_TEXT_BUFFER_NOTIFY_BEFORE_INSERT,
++                                   position, 1);
+   _gtk_text_btree_insert_child_anchor (iter, anchor);
++  if (buffer->priv->commit_funcs != NULL)
++    gtk_text_buffer_commit_notify (buffer,
++                                   GTK_TEXT_BUFFER_NOTIFY_AFTER_INSERT,
++                                   position, 1);
+ 
+   g_signal_emit (buffer, signals[CHANGED], 0);
+ }
+@@ -2445,6 +2466,7 @@ gtk_text_buffer_insert_child_anchor (GtkTextBuffer      *buffer,
+                                      GtkTextChildAnchor *anchor)
+ {
+   g_return_if_fail (GTK_IS_TEXT_BUFFER (buffer));
++  g_return_if_fail (buffer->priv->in_commit_notify == FALSE);
+   g_return_if_fail (iter != NULL);
+   g_return_if_fail (GTK_IS_TEXT_CHILD_ANCHOR (anchor));
+   g_return_if_fail (gtk_text_iter_get_buffer (iter) == buffer);
+diff --git a/testsuite/gtk/textbuffer.c b/testsuite/gtk/textbuffer.c
+index e6efc702b123e730de1710e310fe89792a69b9d8..a3a7b205da48f014553492377bbc80360a9d9cce 100644
+--- a/testsuite/gtk/textbuffer.c
++++ b/testsuite/gtk/textbuffer.c
+@@ -1921,6 +1921,46 @@ test_serialize_wrap_mode (void)
+   g_assert_finalize_object (buffer);
+ }
+ 
++static void
++append_commit (GtkTextBuffer            *buffer,
++               GtkTextBufferNotifyFlags  flags,
++               guint                     position,
++               guint                     length,
++               gpointer                  user_data)
++{
++  g_string_append_printf (user_data, "%s %u %u, ",
++                          flags == GTK_TEXT_BUFFER_NOTIFY_BEFORE_INSERT ? "before" : "after",
++                          position, length);
++}
++
++static void
++test_commit_notify_non_text (void)
++{
++  GtkTextBuffer *buffer = gtk_text_buffer_new (NULL);
++  GdkPaintable *paintable = gdk_paintable_new_empty (10, 10);
++  GString *commits = g_string_new ("");
++  GtkTextIter iter;
++
++  gtk_text_buffer_set_text (buffer, "abc", -1);
++  gtk_text_buffer_add_commit_notify (buffer,
++                                     GTK_TEXT_BUFFER_NOTIFY_BEFORE_INSERT |
++                                     GTK_TEXT_BUFFER_NOTIFY_AFTER_INSERT,
++                                     append_commit, commits, NULL);
++
++  gtk_text_buffer_get_iter_at_offset (buffer, &iter, 1);
++  gtk_text_buffer_insert_paintable (buffer, &iter, paintable);
++  g_assert_cmpstr (commits->str, ==, "before 1 1, after 1 1, ");
++
++  g_string_truncate (commits, 0);
++  gtk_text_buffer_get_end_iter (buffer, &iter);
++  gtk_text_buffer_create_child_anchor (buffer, &iter);
++  g_assert_cmpstr (commits->str, ==, "before 4 1, after 4 1, ");
++
++  g_assert_finalize_object (buffer);
++  g_string_free (commits, TRUE);
++  g_object_unref (paintable);
++}
++
+ int
+ main (int argc, char** argv)
+ {
+@@ -1949,6 +1989,7 @@ main (int argc, char** argv)
+   g_test_add_func ("/TextBuffer/Undo 4", test_undo4);
+   g_test_add_func ("/TextBuffer/Undo 5", test_undo5);
+   g_test_add_func ("/TextBuffer/Serialize wrap-mode", test_serialize_wrap_mode);
++  g_test_add_func ("/TextBuffer/Commit notify for paintables and anchors", test_commit_notify_non_text);
+ 
+   return g_test_run();
+ }

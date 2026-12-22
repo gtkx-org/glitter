@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 20:46:29 +0100
+Subject: [PATCH] wayland: Don't emit an enter event when a popup grabs
+
+Opening an autohide popover sent an enter event at -1, -1 to its
+surface, although the pointer was elsewhere. GTK picked a widget for it,
+and the last one in the popover got the hover state.
+
+Only send the leave event. The compositor sends the enter event when the
+pointer moves over the popup.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1885
+Packet: gtk-popover-autohide-enter
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/5887
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/wayland/gdkdevice-wayland.c b/gdk/wayland/gdkdevice-wayland.c
+index 9cf9af3aa4c7fcdfef488a556c24b80faa2f90e9..71e3828dc6609170202b0fd2861098b9d2099a2c 100644
+--- a/gdk/wayland/gdkdevice-wayland.c
++++ b/gdk/wayland/gdkdevice-wayland.c
+@@ -808,8 +808,16 @@ gdk_wayland_device_maybe_emit_grab_crossing (GdkDevice  *device,
+   GdkSurface *surface = gdk_wayland_device_get_focus (device);
+   GdkSurface *focus = window;
+ 
+-  if (focus != surface)
+-    device_emit_grab_crossing (device, focus, window, GDK_CROSSING_GRAB, time);
++  if (focus == surface)
++    return;
++
++  /* The pointer is not over the grab surface. The compositor sends
++   * an enter event once it is.
++   */
++  if (gdk_device_get_source (device) != GDK_SOURCE_KEYBOARD)
++    window = NULL;
++
++  device_emit_grab_crossing (device, focus, window, GDK_CROSSING_GRAB, time);
+ }
+ 
+ GdkSurface *
