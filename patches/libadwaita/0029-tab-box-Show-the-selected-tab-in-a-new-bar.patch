@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:39:23 +0100
+Subject: [PATCH] tab-box: Show the selected tab in a new bar
+
+A bar that got a view with more tabs than fit didn't show the selected tab.
+It scrolled to every page while it attached them, so the last one stayed
+visible. Scroll to the selected tab afterwards. The bar has no size then,
+which made the padding that centers a tab negative. Use at least the space
+between tabs.
+
+Packet: adw-tab-bar-selected-tab-out-of-view
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab-box.c b/src/adw-tab-box.c
+index 8e3c09a736c76d8936c2b6c2215e8a1ea6be813a..9a5cd8dbeae681f7bf1039d1917240de32965620 100644
+--- a/src/adw-tab-box.c
++++ b/src/adw-tab-box.c
+@@ -950,7 +950,7 @@ scroll_to_tab_full (AdwTabBox *self,
+   value = gtk_adjustment_get_value (self->adjustment);
+   page_size = gtk_adjustment_get_page_size (self->adjustment);
+ 
+-  padding = MIN (tab_width, page_size - tab_width) / 2.0;
++  padding = MAX (MIN (tab_width, page_size - tab_width) / 2.0, SPACING);
+ 
+   if (pos < 0)
+     pos = get_tab_position (self, info, TRUE);
+@@ -3907,6 +3907,10 @@ adw_tab_box_set_view (AdwTabBox  *self,
+     for (i = n_pages - 1; i >= 0; i--)
+       page_attached_cb (self, adw_tab_view_get_nth_page (self->view, i), 0);
+ 
++    /* Attaching the other pages has scrolled to them */
++    if (self->selected_tab)
++      scroll_to_tab (self, self->selected_tab, FOCUS_ANIMATION_DURATION);
++
+     g_signal_connect_object (self->view, "page-attached", G_CALLBACK (page_attached_cb), self, G_CONNECT_SWAPPED);
+     g_signal_connect_object (self->view, "page-detached", G_CALLBACK (page_detached_cb), self, G_CONNECT_SWAPPED);
+     g_signal_connect_object (self->view, "page-reordered", G_CALLBACK (page_reordered_cb), self, G_CONNECT_SWAPPED);
+diff --git a/tests/test-tab-bar.c b/tests/test-tab-bar.c
+index 3c88c11c3784bec0ee633dcb4d0adc003f7ee61b..21e49abcb6e68f80caa50164c51e8c2a7c2311dd 100644
+--- a/tests/test-tab-bar.c
++++ b/tests/test-tab-bar.c
+@@ -241,6 +241,93 @@ test_adw_tab_bar_inverted (void)
+   g_assert_finalize_object (bar);
+ }
+ 
++static GtkWidget *
++find_tab_box (GtkWidget *widget)
++{
++  GtkWidget *child;
++
++  if (!g_strcmp0 (gtk_widget_get_css_name (widget), "tabboxchild"))
++    return gtk_widget_get_parent (widget);
++
++  for (child = gtk_widget_get_first_child (widget); child; child = gtk_widget_get_next_sibling (child)) {
++    GtkWidget *box = find_tab_box (child);
++
++    if (box)
++      return box;
++  }
++
++  return NULL;
++}
++
++/* The distance from the start edge of the bar to the first tab */
++static double
++get_start_offset (GtkWidget *box)
++{
++  gboolean rtl = gtk_widget_get_direction (box) == GTK_TEXT_DIR_RTL;
++  double offset = G_MAXDOUBLE;
++  GtkWidget *child;
++
++  gtk_test_widget_wait_for_draw (box);
++
++  for (child = gtk_widget_get_first_child (box); child; child = gtk_widget_get_next_sibling (child)) {
++    graphene_rect_t bounds;
++
++    if (g_strcmp0 (gtk_widget_get_css_name (child), "tabboxchild"))
++      continue;
++
++    g_assert_true (gtk_widget_compute_bounds (child, box, &bounds));
++
++    if (rtl)
++      offset = MIN (offset, gtk_widget_get_width (box) - bounds.origin.x - bounds.size.width);
++    else
++      offset = MIN (offset, bounds.origin.x);
++  }
++
++  return offset;
++}
++
++static GtkWidget *
++create_scrolling_tab_bar (GtkTextDirection   direction,
++                          AdwTabView       **view)
++{
++  AdwTabBar *bar;
++  GtkWidget *window;
++  int i;
++
++  gtk_widget_set_default_direction (direction);
++
++  bar = adw_tab_bar_new ();
++  *view = g_object_ref_sink (adw_tab_view_new ());
++
++  for (i = 0; i < 20; i++)
++    adw_tab_view_append (*view, gtk_button_new ());
++
++  adw_tab_view_set_selected_page (*view, adw_tab_view_get_nth_page (*view, 0));
++  adw_tab_bar_set_view (bar, *view);
++
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 100);
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (bar));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  return window;
++}
++
++static void
++test_adw_tab_bar_selected_visible (gconstpointer data)
++{
++  GtkTextDirection saved_direction = gtk_widget_get_default_direction ();
++  AdwTabView *view;
++  GtkWidget *window = create_scrolling_tab_bar (GPOINTER_TO_INT (data), &view);
++
++  g_assert_cmpfloat (get_start_offset (find_tab_box (window)), >, 0);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (view);
++  gtk_widget_set_default_direction (saved_direction);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -255,6 +342,8 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/TabBar/tabs_revealed", test_adw_tab_bar_tabs_revealed);
+   g_test_add_func ("/Adwaita/TabBar/expand_tabs", test_adw_tab_bar_expand_tabs);
+   g_test_add_func ("/Adwaita/TabBar/inverted", test_adw_tab_bar_inverted);
++  g_test_add_data_func ("/Adwaita/TabBar/selected_visible/ltr", GINT_TO_POINTER (GTK_TEXT_DIR_LTR), test_adw_tab_bar_selected_visible);
++  g_test_add_data_func ("/Adwaita/TabBar/selected_visible/rtl", GINT_TO_POINTER (GTK_TEXT_DIR_RTL), test_adw_tab_bar_selected_visible);
+ 
+   return g_test_run ();
+ }

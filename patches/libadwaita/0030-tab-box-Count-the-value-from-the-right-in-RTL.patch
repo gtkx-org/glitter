@@ -1,0 +1,356 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:39:23 +0100
+Subject: [PATCH] tab-box: Count the value from the right in RTL
+
+GTK's scrollable widgets count the horizontal adjustment from the right in
+right-to-left layouts, and GtkScrolledWindow scrolls them accordingly. The
+tab box counted from the left, so scrolling moved the tabs the wrong way.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2691
+Packet: gtk-rtl-horizontal-scroll
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/7916
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab-box.c b/src/adw-tab-box.c
+index 9a5cd8dbeae681f7bf1039d1917240de32965620..e08763a754d0485a7c6635184f58b107622dc677 100644
+--- a/src/adw-tab-box.c
++++ b/src/adw-tab-box.c
+@@ -382,6 +382,24 @@ calculate_tab_offset (AdwTabBox *self,
+   return (int) round (width * (target ? info->end_reorder_offset : info->reorder_offset));
+ }
+ 
++/* The adjustment's value counts from the right in RTL, while the positions of
++ * the tabs always count from the left. Converts one to the other. */
++static double
++convert_scroll_offset (AdwTabBox *self,
++                       double     offset)
++{
++  if (gtk_widget_get_direction (GTK_WIDGET (self)) != GTK_TEXT_DIR_RTL)
++    return offset;
++
++  return self->allocated_width - gtk_widget_get_width (GTK_WIDGET (self)) - offset;
++}
++
++static double
++get_scroll_offset (AdwTabBox *self)
++{
++  return convert_scroll_offset (self, gtk_adjustment_get_value (self->adjustment));
++}
++
+ static void
+ get_visible_range (AdwTabBox *self,
+                    int       *lower,
+@@ -391,7 +409,7 @@ get_visible_range (AdwTabBox *self,
+   int max = self->allocated_width - SPACING;
+ 
+   if (self->adjustment) {
+-    double value = gtk_adjustment_get_value (self->adjustment);
++    double value = get_scroll_offset (self);
+     double page_size = gtk_adjustment_get_page_size (self->adjustment);
+ 
+     min = MAX (min, (int) floor (value) + SPACING);
+@@ -777,7 +795,7 @@ update_visible (AdwTabBox *self)
+   if (!self->adjustment)
+     return;
+ 
+-  value = gtk_adjustment_get_value (self->adjustment);
++  value = get_scroll_offset (self);
+   page_size = gtk_adjustment_get_page_size (self->adjustment);
+ 
+   if (!self->adjustment)
+@@ -813,6 +831,18 @@ update_visible (AdwTabBox *self)
+   gtk_revealer_set_reveal_child (GTK_REVEALER (self->needs_attention_right), right);
+ }
+ 
++/* The distance from the start edge to a tab at @pos */
++static int
++get_tab_start (AdwTabBox *self,
++               int        pos,
++               int        tab_width)
++{
++  if (gtk_widget_get_direction (GTK_WIDGET (self)) != GTK_TEXT_DIR_RTL)
++    return pos;
++
++  return self->allocated_width - pos - tab_width;
++}
++
+ static double
+ get_scroll_animation_value (AdwTabBox *self)
+ {
+@@ -829,7 +859,9 @@ get_scroll_animation_value (AdwTabBox *self)
+   if (self->scroll_animation_tab) {
+     double page_size = gtk_adjustment_get_page_size (self->adjustment);
+ 
+-    to += get_tab_position (self, self->scroll_animation_tab, TRUE);
++    to += get_tab_start (self,
++                         get_tab_position (self, self->scroll_animation_tab, TRUE),
++                         self->scroll_animation_tab->final_width);
+     to = CLAMP (to, 0, self->allocated_width - page_size);
+   }
+ 
+@@ -869,7 +901,7 @@ set_drop_target_tab (AdwTabBox *self,
+ static void
+ adjustment_value_changed_cb (AdwTabBox *self)
+ {
+-  double value = gtk_adjustment_get_value (self->adjustment);
++  double value = get_scroll_offset (self);
+ 
+   update_visible (self);
+ 
+@@ -920,7 +952,9 @@ animate_scroll_relative (AdwTabBox *self,
+     current_value = self->scroll_animation_offset;
+ 
+     if (self->scroll_animation_tab)
+-      current_value += get_tab_position (self, self->scroll_animation_tab, TRUE);
++      current_value += get_tab_start (self,
++                                      get_tab_position (self, self->scroll_animation_tab, TRUE),
++                                      self->scroll_animation_tab->final_width);
+   }
+ 
+   animate_scroll (self, NULL, current_value + delta, duration);
+@@ -955,6 +989,8 @@ scroll_to_tab_full (AdwTabBox *self,
+   if (pos < 0)
+     pos = get_tab_position (self, info, TRUE);
+ 
++  pos = get_tab_start (self, pos, tab_width);
++
+   if (pos - SPACING < value)
+     animate_scroll (self, info, -padding, duration);
+   else if (pos + tab_width + SPACING > value + page_size)
+@@ -996,9 +1032,6 @@ scroll_cb (AdwTabBox          *self,
+   pow_unit = pow (page_size, 2.0 / 3.0);
+   scroll_unit = MIN (pow_unit, page_size / 2.0);
+ 
+-  if (gtk_widget_get_direction (GTK_WIDGET (self)) == GTK_TEXT_DIR_RTL)
+-    dy = -dy;
+-
+   animate_scroll_relative (self, dy * scroll_unit, SCROLL_ANIMATION_DURATION);
+ 
+   return GDK_EVENT_STOP;
+@@ -1427,7 +1460,7 @@ drag_autoscroll_cb (GtkWidget     *widget,
+     return G_SOURCE_CONTINUE;
+   }
+ 
+-  value = gtk_adjustment_get_value (self->adjustment);
++  value = get_scroll_offset (self);
+   page_size = gtk_adjustment_get_page_size (self->adjustment);
+   autoscroll_area = tab_width / 2;
+ 
+@@ -1461,7 +1494,7 @@ drag_autoscroll_cb (GtkWidget     *widget,
+     offset = (int) floor (autoscroll_factor * delta_ms * AUTOSCROLL_SPEED);
+ 
+   self->reorder_x += offset;
+-  gtk_adjustment_set_value (self->adjustment, value + offset);
++  gtk_adjustment_set_value (self->adjustment, convert_scroll_offset (self, value + offset));
+   update_drag_reodering (self);
+ 
+   return G_SOURCE_CONTINUE;
+@@ -1568,7 +1601,7 @@ reorder_begin_cb (AdwTabBox  *self,
+                   double      start_y,
+                   GtkGesture *gesture)
+ {
+-  start_x += gtk_adjustment_get_value (self->adjustment);
++  start_x += get_scroll_offset (self);
+ 
+   self->pressed_tab = find_tab_info_at (self, start_x);
+ 
+@@ -1649,7 +1682,7 @@ reorder_update_cb (AdwTabBox  *self,
+   gtk_gesture_drag_get_start_point (GTK_GESTURE_DRAG (gesture),
+                                     &start_x, &start_y);
+ 
+-  x = start_x + gtk_adjustment_get_value (self->adjustment) + offset_x;
++  x = start_x + get_scroll_offset (self) + offset_x;
+   y = start_y + offset_y;
+ 
+   start_drag_reodering (self, self->pressed_tab, x, y);
+@@ -2657,7 +2690,7 @@ tab_drag_enter_motion_cb (AdwTabBox     *self,
+   if (!self->view || !is_view_in_the_same_group (self, source_tab_box->view))
+     return 0;
+ 
+-  x += gtk_adjustment_get_value (self->adjustment);
++  x += get_scroll_offset (self);
+ 
+   self->can_remove_placeholder = FALSE;
+ 
+@@ -2815,7 +2848,7 @@ drag_enter_motion_cb (AdwTabBox               *self,
+   if (source)
+     return;
+ 
+-  x += gtk_adjustment_get_value (self->adjustment);
++  x += get_scroll_offset (self);
+ 
+   info = find_tab_info_at (self, x);
+ 
+@@ -2892,7 +2925,7 @@ do_popup (AdwTabBox *self,
+       rect.x += info->width;
+   }
+ 
+-  rect.x -= gtk_adjustment_get_value (self->adjustment);
++  rect.x -= get_scroll_offset (self);
+   rect.width = 0;
+   rect.height = 0;
+ 
+@@ -2909,7 +2942,7 @@ long_pressed_cb (AdwTabBox  *self,
+ {
+   TabInfo *info;
+ 
+-  x += gtk_adjustment_get_value (self->adjustment);
++  x += get_scroll_offset (self);
+ 
+   gtk_gesture_set_state (self->drag_gesture, GTK_EVENT_SEQUENCE_DENIED);
+ 
+@@ -2957,7 +2990,7 @@ handle_click (AdwTabBox  *self,
+ 
+   if (self->adjustment) {
+     int pos = get_tab_position (self, info, FALSE);
+-    double value = gtk_adjustment_get_value (self->adjustment);
++    double value = get_scroll_offset (self);
+     double upper = gtk_adjustment_get_upper (self->adjustment);
+     double page_size = gtk_adjustment_get_page_size (self->adjustment);
+ 
+@@ -2999,7 +3032,7 @@ pressed_cb (AdwTabBox  *self,
+   if (is_touchscreen (gesture))
+     return;
+ 
+-  x += gtk_adjustment_get_value (self->adjustment);
++  x += get_scroll_offset (self);
+ 
+   info = find_tab_info_at (self, x);
+ 
+@@ -3035,7 +3068,7 @@ pressed_cb (AdwTabBox  *self,
+     return;
+   }
+ 
+-  x -= gtk_adjustment_get_value (self->adjustment);
++  x -= get_scroll_offset (self);
+ 
+   handle_click (self, info, gesture, x, y);
+ }
+@@ -3050,7 +3083,7 @@ released_cb (AdwTabBox  *self,
+   TabInfo *info;
+   guint button;
+ 
+-  x += gtk_adjustment_get_value (self->adjustment);
++  x += get_scroll_offset (self);
+ 
+   if (y < 0 || y > gtk_widget_get_height (GTK_WIDGET (self))) {
+     gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_DENIED);
+@@ -3082,7 +3115,7 @@ released_cb (AdwTabBox  *self,
+   }
+ 
+   if (is_touchscreen (gesture)) {
+-    x -= gtk_adjustment_get_value (self->adjustment);
++    x -= get_scroll_offset (self);
+ 
+     handle_click (self, info, gesture, x, y);
+   }
+@@ -3309,7 +3342,7 @@ adw_tab_box_size_allocate (GtkWidget *widget,
+   self->block_scrolling = FALSE;
+ 
+   /* The value may have been changed during gtk_adjustment_configure() */
+-  value = gtk_adjustment_get_value (self->adjustment);
++  value = get_scroll_offset (self);
+ 
+   if (self->scroll_animation_done) {
+     self->scroll_animation_tab = NULL;
+@@ -3368,7 +3401,7 @@ snapshot_tabs (AdwTabBox   *self,
+   GList *l;
+   gboolean is_rtl, is_clipping = FALSE;
+ 
+-  scroll_start = (int) floor (gtk_adjustment_get_value (self->adjustment));
++  scroll_start = (int) floor (get_scroll_offset (self));
+   scroll_end = scroll_start + (int) ceil (gtk_adjustment_get_page_size (self->adjustment));
+   is_rtl = gtk_widget_get_direction (GTK_WIDGET (self)) == GTK_TEXT_DIR_RTL;
+ 
+@@ -3439,7 +3472,7 @@ adw_tab_box_snapshot (GtkWidget   *widget,
+                       GtkSnapshot *snapshot)
+ {
+   AdwTabBox *self = ADW_TAB_BOX (widget);
+-  double value = gtk_adjustment_get_value (self->adjustment);
++  double value = get_scroll_offset (self);
+   double page_size = gtk_adjustment_get_page_size (self->adjustment);
+   double upper = gtk_adjustment_get_upper (self->adjustment);
+   gboolean fadeLeft = value > 0;
+@@ -3531,26 +3564,6 @@ adw_tab_box_unmap (GtkWidget *widget)
+   GTK_WIDGET_CLASS (adw_tab_box_parent_class)->unmap (widget);
+ }
+ 
+-static void
+-adw_tab_box_direction_changed (GtkWidget        *widget,
+-                               GtkTextDirection  previous_direction)
+-{
+-  AdwTabBox *self = ADW_TAB_BOX (widget);
+-  double upper, page_size;
+-
+-  if (!self->adjustment)
+-    return;
+-
+-  if (gtk_widget_get_direction (widget) == previous_direction)
+-    return;
+-
+-  upper = gtk_adjustment_get_upper (self->adjustment);
+-  page_size = gtk_adjustment_get_page_size (self->adjustment);
+-
+-  gtk_adjustment_set_value (self->adjustment,
+-                            upper - page_size - self->adjustment_prev_value);
+-}
+-
+ static void
+ adw_tab_box_dispose (GObject *object)
+ {
+@@ -3675,7 +3688,6 @@ adw_tab_box_class_init (AdwTabBoxClass *klass)
+   widget_class->snapshot = adw_tab_box_snapshot;
+   widget_class->focus = adw_tab_box_focus;
+   widget_class->unmap = adw_tab_box_unmap;
+-  widget_class->direction_changed = adw_tab_box_direction_changed;
+ 
+   props[PROP_PINNED] =
+     g_param_spec_boolean ("pinned", NULL, NULL,
+diff --git a/tests/test-tab-bar.c b/tests/test-tab-bar.c
+index 21e49abcb6e68f80caa50164c51e8c2a7c2311dd..e6410fd428d8a4882c5a1c8d8ef3fc64c6630758 100644
+--- a/tests/test-tab-bar.c
++++ b/tests/test-tab-bar.c
+@@ -328,6 +328,32 @@ test_adw_tab_bar_selected_visible (gconstpointer data)
+   gtk_widget_set_default_direction (saved_direction);
+ }
+ 
++static void
++test_adw_tab_bar_scroll (gconstpointer data)
++{
++  GtkTextDirection saved_direction = gtk_widget_get_default_direction ();
++  AdwTabView *view;
++  GtkWidget *window = create_scrolling_tab_bar (GPOINTER_TO_INT (data), &view);
++  GtkWidget *box = find_tab_box (window);
++  GtkAdjustment *adjustment = gtk_scrollable_get_hadjustment (GTK_SCROLLABLE (box));
++  double offset, max;
++
++  max = gtk_adjustment_get_upper (adjustment) - gtk_adjustment_get_page_size (adjustment);
++  g_assert_cmpfloat (max, >, 0);
++
++  /* The value counts from the start edge, where the first tab is */
++  gtk_adjustment_set_value (adjustment, 0);
++  offset = get_start_offset (box);
++  g_assert_cmpfloat (offset, >=, 0);
++
++  gtk_adjustment_set_value (adjustment, max);
++  g_assert_cmpfloat_with_epsilon (get_start_offset (box), offset - max, 1);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (view);
++  gtk_widget_set_default_direction (saved_direction);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -344,6 +370,8 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/TabBar/inverted", test_adw_tab_bar_inverted);
+   g_test_add_data_func ("/Adwaita/TabBar/selected_visible/ltr", GINT_TO_POINTER (GTK_TEXT_DIR_LTR), test_adw_tab_bar_selected_visible);
+   g_test_add_data_func ("/Adwaita/TabBar/selected_visible/rtl", GINT_TO_POINTER (GTK_TEXT_DIR_RTL), test_adw_tab_bar_selected_visible);
++  g_test_add_data_func ("/Adwaita/TabBar/scroll/ltr", GINT_TO_POINTER (GTK_TEXT_DIR_LTR), test_adw_tab_bar_scroll);
++  g_test_add_data_func ("/Adwaita/TabBar/scroll/rtl", GINT_TO_POINTER (GTK_TEXT_DIR_RTL), test_adw_tab_bar_scroll);
+ 
+   return g_test_run ();
+ }
