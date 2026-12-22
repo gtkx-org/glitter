@@ -11,7 +11,7 @@ Without it, GtkMediaFile reports that it has no media support.
 Forwarded: not-needed
 
 diff --git a/gtk/gtkmediafile.c b/gtk/gtkmediafile.c
-index 228e19838e440abfb6747ba91cf49f8cee02cb75..103354722ad929535ca7f97b989c8891bb01bb14 100644
+index 228e19838e440abfb6747ba91cf49f8cee02cb75..1bd791634ebdb6db51b6664798ca7bc56dd1fd96 100644
 --- a/gtk/gtkmediafile.c
 +++ b/gtk/gtkmediafile.c
 @@ -26,9 +26,7 @@
@@ -39,7 +39,7 @@ index 228e19838e440abfb6747ba91cf49f8cee02cb75..103354722ad929535ca7f97b989c8891
 +  if (g_once_init_enter (&loaded))
 +    {
 +      char *path = g_build_filename (_gtk_get_libdir (), "gtk-4.0", GTK_BINARY_VERSION, "libmedia-gstreamer.so", NULL);
-+      GModule *module = g_module_open (path, G_MODULE_BIND_LAZY | G_MODULE_BIND_LOCAL);
++      GModule *module = g_module_open (path, G_MODULE_BIND_LOCAL);
 +      void (* register_types) (void);
 +
 +      if (module == NULL)

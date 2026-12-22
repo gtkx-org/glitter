@@ -12,7 +12,7 @@ activate (GtkApplication *app)
   gtk_box_append (GTK_BOX (box), entry);
   gtk_box_append (GTK_BOX (box), gtk_color_chooser_widget_new ());
   gtk_box_append (GTK_BOX (box), gtk_file_chooser_widget_new (GTK_FILE_CHOOSER_ACTION_OPEN));
-  gtk_box_append (GTK_BOX (box), gtk_video_new_for_filename ("/nonexistent"));
+  gtk_box_append (GTK_BOX (box), gtk_video_new_for_filename ("/etc/os-release"));
   gtk_widget_set_parent (gtk_emoji_chooser_new (), entry);
   adw_application_window_set_content (ADW_APPLICATION_WINDOW (window), box);
   gtk_window_present (GTK_WINDOW (window));

@@ -24,25 +24,36 @@ else
 fi
 sleep 2
 
-LD_BIND_NOW=1 dbus-run-session -- "$command" > /tmp/application.log 2>&1 &
-maps=
-for _ in $(seq 60); do
-  maps=$(grep -ls 'libadwaita-1\.so' /proc/[0-9]*/maps | head -1 || true)
-  [ -z "$maps" ] || break
-  sleep 0.5
-done
-sleep 5
-cat /tmp/application.log
+# Start it with every symbol bound at once, to find those that the system lacks, and then as users start it
+for bind_now in 1 ""; do
+  LD_BIND_NOW=$bind_now dbus-run-session -- "$command" > /tmp/application.log 2>&1 &
+  maps=
+  for _ in $(seq 60); do
+    maps=$(grep -ls 'libadwaita-1\.so' /proc/[0-9]*/maps | head -1 || true)
+    [ -z "$maps" ] || break
+    sleep 0.5
+  done
+  sleep 5
+  cat /tmp/application.log
 
-[ -n "$maps" ] && [ -e "$maps" ] || { echo "the application did not start"; exit 1; }
-libraries=$(grep -o '/[^ ]*\.so[.0-9]*$' "$maps" | sort -u)
-echo "$libraries"
+  [ -n "$maps" ] && [ -e "$maps" ] || { echo "the application did not start"; exit 1; }
+  libraries=$(grep -o '/[^ ]*\.so[.0-9]*$' "$maps" | sort -u)
+  echo "$libraries"
 
-twice=$(sed 's|.*/||; s|\.so.*||' <<< "$libraries" | sort | uniq -d)
-[ -z "$twice" ] || { echo "loaded twice: ${twice//$'\n'/ }"; exit 1; }
-for library in libgtk-4 libadwaita-1; do
-  grep -q "/glitter/.*lib/$library\.so" <<< "$libraries" || { echo "$library is not Glitter's"; exit 1; }
+  twice=$(sed 's|.*/||; s|\.so.*||' <<< "$libraries" | sort | uniq -d)
+  [ -z "$twice" ] || { echo "loaded twice: ${twice//$'\n'/ }"; exit 1; }
+  for library in libgtk-4 libadwaita-1; do
+    grep -q "/glitter/.*lib/$library\.so" <<< "$libraries" || { echo "$library is not Glitter's"; exit 1; }
+  done
+  gstreamer=$(sed -n 's|.*/libgstreamer-1\.0\.so\.0\.\([0-9]*\)\..*|\1|p' <<< "$libraries")
+  if grep -q libmedia-gstreamer <<< "$libraries" && [ "$gstreamer" -lt 2400 ]; then
+    echo "uses a GStreamer that is too old"
+    exit 1
+  fi
+  if grep CRITICAL /tmp/application.log; then exit 1; fi
+
+  kill "$(cut -d/ -f3 <<< "$maps")"
+  wait $! || true
 done
-if grep CRITICAL /tmp/application.log; then exit 1; fi
 
 echo "carried $(sed -n 's|.*/glitter/lib/\([a-z]*\)/.*|\1|p' <<< "$libraries" | sort -u | tr '\n' ' ')"

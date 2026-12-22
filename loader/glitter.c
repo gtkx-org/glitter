@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define EXPORT __attribute__ ((visibility ("default")))
 #define N_ELEMENTS(array) (sizeof (array) / sizeof *(array))
@@ -70,14 +71,21 @@ is_carried (const Group *group)
   return 0;
 }
 
-/* Returns the release of a copy of the given major version, or -1 without one. */
+/* Returns the release of the copy in a folder, or -1 without one. A single executable unpacks the loader to /tmp, where
+ * any user can put a VERSION and libraries, so a folder with the sticky bit of a shared one holds no copy. */
 static int
 copy_release (const char *root)
 {
-  char *path = join (root, "VERSION");
-  FILE *file = fopen (path, "r");
+  struct stat info;
+  char *path;
+  FILE *file;
   int release = -1;
 
+  if (stat (root, &info) != 0 || info.st_mode & S_ISVTX)
+    return -1;
+
+  path = join (root, "VERSION");
+  file = fopen (path, "r");
   free (path);
   if (file)
     {
@@ -89,34 +97,71 @@ copy_release (const char *root)
   return release;
 }
 
+/* Neither binds the calls between the libraries nor makes their symbols global, so that a library that replaces
+ * functions of another one, such as gtk4-layer-shell, can still be opened afterward. */
 static int
 open_library (const char *folder, const char *library)
 {
   char *path = join (folder, library);
-  void *handle = dlopen (path, RTLD_LAZY | RTLD_GLOBAL);
+  void *handle = dlopen (path, RTLD_LAZY | RTLD_LOCAL);
 
   free (path);
 
   return handle != NULL;
 }
 
+/* Returns the folder that holds a file, or an empty string when the file is gone. */
+static char *
+folder_of (const char *file)
+{
+  char *path = realpath (file, NULL);
+
+  if (!path)
+    return strdup ("");
+  *strrchr (path, '/') = '\0';
+
+  return path;
+}
+
+/* Returns the folder of the copy to open, or NULL without one. A single executable unpacks the loader without its
+ * libraries, and then they are in a glitter folder beside the executable. */
+static char *
+find_copy (void)
+{
+  const char *shared = "/usr/lib/glitter/" GLITTER_MAJOR;
+  Dl_info loader;
+  char *copy;
+
+  if (!dladdr ((const void *) copy_release, &loader))
+    return NULL;
+  copy = folder_of (loader.dli_fname);
+
+  if (copy_release (copy) < 0)
+    {
+      free (copy);
+      copy = join (folder_of ("/proc/self/exe"), "glitter");
+    }
+
+  if (copy_release (shared) >= copy_release (copy))
+    {
+      free (copy);
+      copy = strdup (shared);
+    }
+
+  return copy_release (copy) < 0 ? NULL : copy;
+}
+
 /* Returns NULL, or a message when a library does not open. */
 EXPORT const char *
 glitter_open (void)
 {
-  const char *shared = "/usr/lib/glitter/" GLITTER_MAJOR;
-  char own[PATH_MAX];
-  const char *root = own;
+  char *root = find_copy ();
   char *libdir;
-  Dl_info info;
 
-  if (!dladdr ((const void *) copy_release, &info) || !realpath (info.dli_fname, own))
-    return "Glitter does not find its own folder";
-  *strrchr (own, '/') = '\0';
-
-  if (copy_release (shared) >= copy_release (own))
-    root = shared;
+  if (!root)
+    return "Glitter does not find its libraries";
   libdir = join (root, "lib");
+  free (root);
 
   for (size_t i = 0; i < N_ELEMENTS (groups); i++)
     if (is_carried (&groups[i]))

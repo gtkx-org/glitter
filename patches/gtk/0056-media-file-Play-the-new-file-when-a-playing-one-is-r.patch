@@ -12,7 +12,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtkmediafile.c b/gtk/gtkmediafile.c
-index 103354722ad929535ca7f97b989c8891bb01bb14..afc55c77a2bccb91a3050ca36be2566e37fa447b 100644
+index 1bd791634ebdb6db51b6664798ca7bc56dd1fd96..fbb2b9c696f61bb7debd3f74cd002ad6e5b538da 100644
 --- a/gtk/gtkmediafile.c
 +++ b/gtk/gtkmediafile.c
 @@ -536,6 +536,7 @@ gtk_media_file_set_file (GtkMediaFile *self,

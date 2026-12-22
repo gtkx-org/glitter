@@ -30,7 +30,7 @@ LD_LIBRARY_PATH=$deps/lib $deps/bin/glib-compile-schemas --strict "$root/share/g
 cp -r $prefix/share/gtk-4.0/emoji "$root/share/gtk-4.0/"
 (cd $prefix/share && find locale \( -name gtk40.mo -o -name libadwaita.mo \) -exec cp --parents {} "$root/share/" \;)
 
-cp /glitter/VERSION "$root/"
+cp /glitter/VERSION /glitter/depends.json "$root/"
 jq -r 'to_entries[] | select(.value.license) | .key as $name | .value.licenseFiles[] | "\($name) \(.)"' /glitter/sources.json |
   while read -r component file; do
     mkdir -p "$root/licenses/$component"
