@@ -1,0 +1,1612 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:34:12 +0100
+Subject: [PATCH] Count the horizontal value from the right in RTL
+
+A scrollbar is mirrored in right-to-left layouts: its lower end is at the
+right. GtkColumnView counts its horizontal adjustment from there too, but
+the other scrollable widgets counted from the left, so the thumb was at the
+wrong end and moved against the contents.
+
+Count from the right edge in all of them. GtkScrolledWindow moves the value
+to the side that the wheel, a touch or a key asks for, which was the wrong
+one around GtkColumnView, and gives its scrollbar the direction of its
+child.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2691
+Packet: gtk-rtl-horizontal-scroll
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/7916
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkiconview.c b/gtk/deprecated/gtkiconview.c
+index 5b30d8757995c75d60418baea2c79887eb7df29f..240b07649e641668b9bb8d4fa64e44af70034267 100644
+--- a/gtk/deprecated/gtkiconview.c
++++ b/gtk/deprecated/gtkiconview.c
+@@ -32,7 +32,7 @@
+ #include "gtkmarshalers.h"
+ #include "gtkorientable.h"
+ #include "gtkprivate.h"
+-#include "gtkscrollable.h"
++#include "gtkscrollableprivate.h"
+ #include "gtksizerequest.h"
+ #include "gtkrenderbackgroundprivate.h"
+ #include "gtkrenderborderprivate.h"
+@@ -1648,6 +1648,26 @@ gtk_icon_view_size_allocate (GtkWidget *widget,
+   g_object_thaw_notify (G_OBJECT (icon_view->priv->vadjustment));
+ }
+ 
++/* The left edge of the visible area in icon coordinates */
++static double
++gtk_icon_view_get_x_offset (GtkIconView *icon_view)
++{
++  GtkIconViewPrivate *priv = icon_view->priv;
++
++  return gtk_scrollable_convert_x (GTK_WIDGET (icon_view), priv->hadjustment,
++                                   gtk_adjustment_get_value (priv->hadjustment));
++}
++
++static void
++gtk_icon_view_set_x_offset (GtkIconView *icon_view,
++                            double       x_offset)
++{
++  GtkIconViewPrivate *priv = icon_view->priv;
++
++  gtk_adjustment_set_value (priv->hadjustment,
++                            gtk_scrollable_convert_x (GTK_WIDGET (icon_view), priv->hadjustment, x_offset));
++}
++
+ static void
+ gtk_icon_view_snapshot (GtkWidget   *widget,
+                         GtkSnapshot *snapshot)
+@@ -1669,7 +1689,7 @@ gtk_icon_view_snapshot (GtkWidget   *widget,
+   width = gtk_widget_get_width (widget);
+   height = gtk_widget_get_height (widget);
+ 
+-  offset_x = gtk_adjustment_get_value (icon_view->priv->hadjustment);
++  offset_x = gtk_icon_view_get_x_offset (icon_view);
+   offset_y = gtk_adjustment_get_value (icon_view->priv->vadjustment);
+ 
+   gtk_snapshot_save (snapshot);
+@@ -1787,7 +1807,7 @@ _gtk_icon_view_get_item_at_widget_coords (GtkIconView      *icon_view,
+                                           gboolean          only_in_cell,
+                                           GtkCellRenderer **cell_at_pos)
+ {
+-  x += gtk_adjustment_get_value (icon_view->priv->hadjustment);
++  x += gtk_icon_view_get_x_offset (icon_view);
+   y += gtk_adjustment_get_value (icon_view->priv->vadjustment);
+ 
+   return _gtk_icon_view_get_item_at_coords (icon_view, x, y,
+@@ -2295,7 +2315,7 @@ gtk_icon_view_update_rubberband (GtkIconView *icon_view)
+   x = MAX (icon_view->priv->mouse_x, 0);
+   y = MAX (icon_view->priv->mouse_y, 0);
+ 
+-  icon_view->priv->rubberband_x2 = x + gtk_adjustment_get_value (icon_view->priv->hadjustment);
++  icon_view->priv->rubberband_x2 = x + gtk_icon_view_get_x_offset (icon_view);
+   icon_view->priv->rubberband_y2 = y + gtk_adjustment_get_value (icon_view->priv->vadjustment);
+ 
+   gtk_icon_view_update_rubberband_selection (icon_view);
+@@ -2322,7 +2342,7 @@ gtk_icon_view_start_rubberbanding (GtkIconView  *icon_view,
+       item->selected_before_rubberbanding = item->selected;
+     }
+ 
+-  priv->rubberband_x1 = x + gtk_adjustment_get_value (priv->hadjustment);
++  priv->rubberband_x1 = x + gtk_icon_view_get_x_offset (icon_view);
+   priv->rubberband_y1 = y + gtk_adjustment_get_value (priv->vadjustment);
+   priv->rubberband_x2 = priv->rubberband_x1;
+   priv->rubberband_y2 = priv->rubberband_y1;
+@@ -2547,42 +2567,13 @@ gtk_icon_view_set_hadjustment_values (GtkIconView *icon_view)
+ {
+   int width;
+   GtkAdjustment *adj = icon_view->priv->hadjustment;
+-  double old_page_size;
+-  double old_upper;
+-  double old_value;
+-  double new_value;
+-  double new_upper;
+ 
+   width = gtk_widget_get_width (GTK_WIDGET (icon_view));
+ 
+-  old_value = gtk_adjustment_get_value (adj);
+-  old_upper = gtk_adjustment_get_upper (adj);
+-  old_page_size = gtk_adjustment_get_page_size (adj);
+-  new_upper = MAX (width, icon_view->priv->width);
+-
+-  if (gtk_widget_get_direction (GTK_WIDGET (icon_view)) == GTK_TEXT_DIR_RTL)
+-    {
+-      /* Make sure no scrolling occurs for RTL locales also (if possible) */
+-      /* Quick explanation:
+-       *   In LTR locales, leftmost portion of visible rectangle should stay
+-       *   fixed, which means left edge of scrollbar thumb should remain fixed
+-       *   and thus adjustment's value should stay the same.
+-       *
+-       *   In RTL locales, we want to keep rightmost portion of visible
+-       *   rectangle fixed. This means right edge of thumb should remain fixed.
+-       *   In this case, upper - value - page_size should remain constant.
+-       */
+-      new_value = (new_upper - width) -
+-                  (old_upper - old_value - old_page_size);
+-      new_value = CLAMP (new_value, 0, new_upper - width);
+-    }
+-  else
+-    new_value = CLAMP (old_value, 0, new_upper - width);
+-
+   gtk_adjustment_configure (adj,
+-                            new_value,
++                            gtk_adjustment_get_value (adj),
+                             0.0,
+-                            new_upper,
++                            MAX (width, icon_view->priv->width),
+                             width * 0.1,
+                             width * 0.9,
+                             width);
+@@ -3928,8 +3919,7 @@ gtk_icon_view_scroll_to_path (GtkIconView *icon_view,
+ 
+       offset = x + item_area.x - col_align * (width - item_area.width);
+ 
+-      gtk_adjustment_set_value (icon_view->priv->hadjustment,
+-                                gtk_adjustment_get_value (icon_view->priv->hadjustment) + offset);
++      gtk_icon_view_set_x_offset (icon_view, gtk_icon_view_get_x_offset (icon_view) + offset);
+     }
+   else
+     gtk_icon_view_scroll_to_item (icon_view, item);
+@@ -3958,7 +3948,7 @@ gtk_icon_view_scroll_to_item (GtkIconView     *icon_view,
+   hadj = icon_view->priv->hadjustment;
+   vadj = icon_view->priv->vadjustment;
+ 
+-  x = - gtk_adjustment_get_value (hadj);
++  x = - gtk_icon_view_get_x_offset (icon_view);
+   y = - gtk_adjustment_get_value (vadj);
+ 
+   if (y + item_area.y < 0)
+@@ -3972,12 +3962,11 @@ gtk_icon_view_scroll_to_item (GtkIconView     *icon_view,
+ 
+   if (x + item_area.x < 0)
+     gtk_adjustment_animate_to_value (hadj,
+-                                     gtk_adjustment_get_value (hadj)
+-                                     + x + item_area.x);
++                                     gtk_scrollable_convert_x (widget, hadj, item_area.x));
+   else if (x + item_area.x + item_area.width > widget_width)
+     gtk_adjustment_animate_to_value (hadj,
+-                                     gtk_adjustment_get_value (hadj)
+-                                     + x + item_area.x + item_area.width - widget_width);
++                                     gtk_scrollable_convert_x (widget, hadj,
++                                                               item_area.x + item_area.width - widget_width));
+ }
+ 
+ /* GtkCellLayout implementation */
+@@ -4493,10 +4482,10 @@ gtk_icon_view_get_visible_range (GtkIconView  *icon_view,
+       GtkIconViewItem *item = icons->data;
+       GdkRectangle    *item_area = &item->cell_area;
+ 
+-      if ((item_area->x + item_area->width >= (int)gtk_adjustment_get_value (icon_view->priv->hadjustment)) &&
++      if ((item_area->x + item_area->width >= (int)gtk_icon_view_get_x_offset (icon_view)) &&
+ 	  (item_area->y + item_area->height >= (int)gtk_adjustment_get_value (icon_view->priv->vadjustment)) &&
+ 	  (item_area->x <=
+-	   (int) (gtk_adjustment_get_value (icon_view->priv->hadjustment) +
++	   (int) (gtk_icon_view_get_x_offset (icon_view) +
+ 		  gtk_adjustment_get_page_size (icon_view->priv->hadjustment))) &&
+ 	  (item_area->y <=
+ 	   (int) (gtk_adjustment_get_value (icon_view->priv->vadjustment) +
+@@ -5827,8 +5816,7 @@ gtk_icon_view_autoscroll (GtkIconView *icon_view)
+                               gtk_adjustment_get_value (icon_view->priv->vadjustment) + voffset);
+ 
+   if (hoffset != 0)
+-    gtk_adjustment_set_value (icon_view->priv->hadjustment,
+-                              gtk_adjustment_get_value (icon_view->priv->hadjustment) + hoffset);
++    gtk_icon_view_set_x_offset (icon_view, gtk_icon_view_get_x_offset (icon_view) + hoffset);
+ }
+ 
+ static gboolean
+@@ -6619,7 +6607,7 @@ gtk_icon_view_get_dest_item_at_pos (GtkIconView              *icon_view,
+     *path = NULL;
+ 
+   item = _gtk_icon_view_get_item_at_coords (icon_view,
+-					   drag_x + gtk_adjustment_get_value (icon_view->priv->hadjustment),
++					   drag_x + gtk_icon_view_get_x_offset (icon_view),
+ 					   drag_y + gtk_adjustment_get_value (icon_view->priv->vadjustment),
+ 					   FALSE, NULL);
+ 
+diff --git a/gtk/deprecated/gtktreeview.c b/gtk/deprecated/gtktreeview.c
+index ffe0ffa6e31e52c54f0fbf5e08d1c4ac886ed9f7..b950231fe2d02ba40f4888b64784b89cd0d761b3 100644
+--- a/gtk/deprecated/gtktreeview.c
++++ b/gtk/deprecated/gtktreeview.c
+@@ -48,7 +48,7 @@
+ #include "gtktext.h"
+ #include "gtktreerbtreeprivate.h"
+ #include "gtkrendericonprivate.h"
+-#include "gtkscrollable.h"
++#include "gtkscrollableprivate.h"
+ #include "gtksettingsprivate.h"
+ #include "gtkshortcutcontroller.h"
+ #include "deprecated/gtkrender.h"
+@@ -2342,6 +2342,26 @@ gtk_tree_view_measure (GtkWidget        *widget,
+     }
+ }
+ 
++/* The left edge of the visible area in tree coordinates */
++static double
++gtk_tree_view_get_x_offset (GtkTreeView *tree_view)
++{
++  GtkTreeViewPrivate *priv = gtk_tree_view_get_instance_private (tree_view);
++
++  return gtk_scrollable_convert_x (GTK_WIDGET (tree_view), priv->hadjustment,
++                                   gtk_adjustment_get_value (priv->hadjustment));
++}
++
++static void
++gtk_tree_view_set_x_offset (GtkTreeView *tree_view,
++                            double       x_offset)
++{
++  GtkTreeViewPrivate *priv = gtk_tree_view_get_instance_private (tree_view);
++
++  gtk_adjustment_set_value (priv->hadjustment,
++                            gtk_scrollable_convert_x (GTK_WIDGET (tree_view), priv->hadjustment, x_offset));
++}
++
+ static int
+ gtk_tree_view_calculate_width_before_expander (GtkTreeView *tree_view)
+ {
+@@ -2369,10 +2389,10 @@ gtk_tree_view_size_allocate_columns (GtkWidget *widget)
+ {
+   GtkTreeView *tree_view = GTK_TREE_VIEW (widget);
+   GtkTreeViewPrivate *priv = gtk_tree_view_get_instance_private (tree_view);
+-  const int x_offset = - gtk_adjustment_get_value (priv->hadjustment);
+   GList *list, *first_column, *last_column;
+   GtkTreeViewColumn *column;
+   int widget_width, width = 0;
++  int scroll_offset;
+   int extra, extra_per_column;
+   int full_requested_width = 0;
+   int number_of_expand_columns = 0;
+@@ -2397,6 +2417,12 @@ gtk_tree_view_size_allocate_columns (GtkWidget *widget)
+ 
+   rtl = (_gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL);
+ 
++  /* Rounds in RTL so that the headers stay aligned with the rows */
++  if (rtl)
++    scroll_offset = ceil (gtk_adjustment_get_value (priv->hadjustment));
++  else
++    scroll_offset = gtk_adjustment_get_value (priv->hadjustment);
++
+   /* find out how many extra space and expandable columns we have */
+   for (list = priv->columns; list != last_column->next; list = list->next)
+     {
+@@ -2456,10 +2482,10 @@ gtk_tree_view_size_allocate_columns (GtkWidget *widget)
+ 	}
+ 
+       if (rtl)
+-        _gtk_tree_view_column_allocate (column, widget_width - width - column_width + x_offset,
++        _gtk_tree_view_column_allocate (column, widget_width - width - column_width + scroll_offset,
+                                         column_width, priv->header_height);
+       else
+-        _gtk_tree_view_column_allocate (column, width + x_offset,
++        _gtk_tree_view_column_allocate (column, width - scroll_offset,
+                                         column_width, priv->header_height);
+   next:
+       width += column_width;
+@@ -2513,10 +2539,8 @@ gtk_tree_view_size_allocate (GtkWidget *widget,
+   gtk_tree_view_size_allocate_columns (widget);
+   gtk_tree_view_size_allocate_drag_column (widget);
+ 
+-  page_size = gtk_adjustment_get_page_size (priv->vadjustment);
+   gtk_adjustment_configure (priv->hadjustment,
+-                            gtk_adjustment_get_value (priv->hadjustment) +
+-                            (_gtk_widget_get_direction(widget) == GTK_TEXT_DIR_RTL ? width - page_size : 0),
++                            gtk_adjustment_get_value (priv->hadjustment),
+                             0,
+                             MAX (width, priv->width),
+                             width * 0.1,
+@@ -3584,7 +3608,7 @@ gtk_tree_view_update_current_reorder (GtkTreeView *tree_view)
+     (GTK_GESTURE_SINGLE (priv->column_drag_gesture));
+   gtk_gesture_get_point (priv->column_drag_gesture,
+                          sequence, &x, NULL);
+-  x += gtk_adjustment_get_value (priv->hadjustment);
++  x += gtk_tree_view_get_x_offset (tree_view);
+ 
+   for (list = priv->column_drag_info; list; list = list->next)
+     {
+@@ -3652,7 +3676,7 @@ gtk_tree_view_horizontal_autoscroll (GtkTreeView *tree_view)
+                          sequence, &x, NULL);
+   gtk_tree_view_get_visible_rect (tree_view, &visible_rect);
+ 
+-  x += gtk_adjustment_get_value (priv->hadjustment);
++  x += gtk_tree_view_get_x_offset (tree_view);
+ 
+   /* See if we are near the edge. */
+   offset = x - (visible_rect.x + SCROLL_EDGE_SIZE);
+@@ -3664,8 +3688,7 @@ gtk_tree_view_horizontal_autoscroll (GtkTreeView *tree_view)
+     }
+   offset = offset/3;
+ 
+-  gtk_adjustment_set_value (priv->hadjustment,
+-                            MAX (gtk_adjustment_get_value (priv->hadjustment) + offset, 0.0));
++  gtk_tree_view_set_x_offset (tree_view, gtk_tree_view_get_x_offset (tree_view) + offset);
+ }
+ 
+ static void
+@@ -3679,7 +3702,7 @@ gtk_tree_view_motion_drag_column (GtkTreeView *tree_view,
+   int width, button_width;
+ 
+   button = gtk_tree_view_column_get_button (column);
+-  x += gtk_adjustment_get_value (priv->hadjustment);
++  x += gtk_tree_view_get_x_offset (tree_view);
+ 
+   /* Handle moving the header */
+   width = gtk_widget_get_allocated_width (GTK_WIDGET (tree_view));
+@@ -4387,7 +4410,7 @@ gtk_tree_view_bin_snapshot (GtkWidget   *widget,
+ {
+   GtkTreeView *tree_view = GTK_TREE_VIEW (widget);
+   GtkTreeViewPrivate *priv = gtk_tree_view_get_instance_private (tree_view);
+-  const int x_scroll_offset = - gtk_adjustment_get_value (priv->hadjustment);
++  const int x_scroll_offset = - gtk_tree_view_get_x_offset (tree_view);
+   GtkTreePath *path;
+   GtkTreeRBTree *tree;
+   GList *list;
+@@ -5008,7 +5031,7 @@ gtk_tree_view_snapshot (GtkWidget   *widget,
+ 
+   gtk_snapshot_save (snapshot);
+   gtk_snapshot_translate (snapshot, &GRAPHENE_POINT_INIT (
+-                          - (int) gtk_adjustment_get_value (priv->hadjustment),
++                          - (int) gtk_tree_view_get_x_offset (tree_view),
+                           gtk_tree_view_get_effective_header_height (tree_view)));
+   gtk_tree_view_bin_snapshot (widget, snapshot);
+   gtk_snapshot_restore (snapshot);
+@@ -8684,13 +8707,15 @@ gtk_tree_view_clamp_column_visible (GtkTreeView       *tree_view,
+ {
+   GtkTreeViewPrivate *priv = gtk_tree_view_get_instance_private (tree_view);
+   GtkAllocation allocation;
++  double x_offset;
+   int x, width;
+ 
+   if (column == NULL)
+     return;
+ 
+   gtk_widget_get_allocation (gtk_tree_view_column_get_button (column), &allocation);
+-  x = allocation.x;
++  x_offset = gtk_tree_view_get_x_offset (tree_view);
++  x = allocation.x + x_offset;
+   width = allocation.width;
+ 
+   if (width > gtk_adjustment_get_page_size (priv->hadjustment))
+@@ -8718,24 +8743,24 @@ gtk_tree_view_clamp_column_visible (GtkTreeView       *tree_view,
+             {
+               if (width < gtk_adjustment_get_page_size (priv->hadjustment))
+                 {
+-                  if (gtk_adjustment_get_value (priv->hadjustment) + gtk_adjustment_get_page_size (priv->hadjustment) < x + width)
+-                    gtk_adjustment_set_value (priv->hadjustment,
+-                                              x + width - gtk_adjustment_get_page_size (priv->hadjustment));
+-                  else if (gtk_adjustment_get_value (priv->hadjustment) > x)
+-                    gtk_adjustment_set_value (priv->hadjustment, x);
++                  if (x_offset + gtk_adjustment_get_page_size (priv->hadjustment) < x + width)
++                    gtk_tree_view_set_x_offset (tree_view,
++                                                x + width - gtk_adjustment_get_page_size (priv->hadjustment));
++                  else if (x_offset > x)
++                    gtk_tree_view_set_x_offset (tree_view, x);
+                 }
+             }
+         }
+ 
+-      gtk_adjustment_set_value (priv->hadjustment, x);
++      gtk_tree_view_set_x_offset (tree_view, x);
+     }
+   else
+     {
+-      if ((gtk_adjustment_get_value (priv->hadjustment) + gtk_adjustment_get_page_size (priv->hadjustment)) < (x + width))
+-	  gtk_adjustment_set_value (priv->hadjustment,
+-				    x + width - gtk_adjustment_get_page_size (priv->hadjustment));
+-      else if (gtk_adjustment_get_value (priv->hadjustment) > x)
+-	gtk_adjustment_set_value (priv->hadjustment, x);
++      if ((x_offset + gtk_adjustment_get_page_size (priv->hadjustment)) < (x + width))
++	  gtk_tree_view_set_x_offset (tree_view,
++				      x + width - gtk_adjustment_get_page_size (priv->hadjustment));
++      else if (x_offset > x)
++	gtk_tree_view_set_x_offset (tree_view, x);
+   }
+ }
+ 
+@@ -11201,7 +11226,7 @@ gtk_tree_view_scroll_to_point (GtkTreeView *tree_view,
+   vadj = priv->vadjustment;
+ 
+   if (tree_x != -1)
+-    gtk_adjustment_animate_to_value (hadj, tree_x);
++    gtk_adjustment_animate_to_value (hadj, gtk_scrollable_convert_x (GTK_WIDGET (tree_view), hadj, tree_x));
+   if (tree_y != -1)
+     gtk_adjustment_animate_to_value (vadj, tree_y);
+ }
+@@ -12535,7 +12560,7 @@ gtk_tree_view_get_visible_rect (GtkTreeView  *tree_view,
+   if (visible_rect)
+     {
+       gtk_widget_get_allocation (widget, &allocation);
+-      visible_rect->x = gtk_adjustment_get_value (priv->hadjustment);
++      visible_rect->x = gtk_tree_view_get_x_offset (tree_view);
+       visible_rect->y = gtk_adjustment_get_value (priv->vadjustment);
+       visible_rect->width = allocation.width;
+       visible_rect->height = allocation.height - gtk_tree_view_get_effective_header_height (tree_view);
+@@ -12625,12 +12650,10 @@ gtk_tree_view_convert_widget_to_bin_window_coords (GtkTreeView *tree_view,
+                                                    int         *bx,
+                                                    int         *by)
+ {
+-  GtkTreeViewPrivate *priv = gtk_tree_view_get_instance_private (tree_view);
+-
+   g_return_if_fail (GTK_IS_TREE_VIEW (tree_view));
+ 
+   if (bx)
+-    *bx = wx + gtk_adjustment_get_value (priv->hadjustment);
++    *bx = wx + gtk_tree_view_get_x_offset (tree_view);
+   if (by)
+     *by = wy - gtk_tree_view_get_effective_header_height (tree_view);
+ }
+@@ -12654,12 +12677,10 @@ gtk_tree_view_convert_bin_window_to_widget_coords (GtkTreeView *tree_view,
+                                                    int         *wx,
+                                                    int         *wy)
+ {
+-  GtkTreeViewPrivate *priv = gtk_tree_view_get_instance_private (tree_view);
+-
+   g_return_if_fail (GTK_IS_TREE_VIEW (tree_view));
+ 
+   if (wx)
+-    *wx = bx - gtk_adjustment_get_value (priv->hadjustment);
++    *wx = bx - gtk_tree_view_get_x_offset (tree_view);
+   if (wy)
+     *wy = by + gtk_tree_view_get_effective_header_height (tree_view);
+ }
+diff --git a/gtk/gtkcolumnview.c b/gtk/gtkcolumnview.c
+index f921d91da99d61df2b7f6e82bc195605b2b04176..5f34e3aca2add3dfc0d025711c45a37c5ecff6d3 100644
+--- a/gtk/gtkcolumnview.c
++++ b/gtk/gtkcolumnview.c
+@@ -991,7 +991,10 @@ autoscroll_cb (GtkWidget     *widget,
+   gtk_adjustment_set_value (self->hadjustment,
+                             gtk_adjustment_get_value (self->hadjustment) + self->autoscroll_delta);
+ 
+-  self->autoscroll_x += self->autoscroll_delta;
++  if (gtk_widget_get_direction (GTK_WIDGET (self)) == GTK_TEXT_DIR_RTL)
++    self->autoscroll_x -= self->autoscroll_delta;
++  else
++    self->autoscroll_x += self->autoscroll_delta;
+ 
+   if (self->in_column_resize)
+     update_column_resize (self, self->autoscroll_x);
+@@ -1813,6 +1816,8 @@ gtk_column_view_scroll_to_column (GtkColumnView       *self,
+   int col_x, col_width, new_value;
+ 
+   gtk_column_view_column_get_header_allocation (column, &col_x, &col_width);
++  if (gtk_widget_get_direction (GTK_WIDGET (self)) == GTK_TEXT_DIR_RTL)
++    col_x = gtk_widget_get_width (self->header) - col_x - col_width;
+ 
+   new_value = gtk_scroll_info_compute_for_orientation (scroll_info,
+                                                        GTK_ORIENTATION_HORIZONTAL,
+diff --git a/gtk/gtkflowbox.c b/gtk/gtkflowbox.c
+index 6787e22e5548235c2d0f5dfbecd036536c5170f8..e0fec30a2d2c000de565fe70a416e2a54b40efd3 100644
+--- a/gtk/gtkflowbox.c
++++ b/gtk/gtkflowbox.c
+@@ -114,6 +114,7 @@
+ #include "gtkmarshalers.h"
+ #include "gtkorientable.h"
+ #include "gtkprivate.h"
++#include "gtkscrollableprivate.h"
+ #include "gtksizerequest.h"
+ #include "gtksnapshot.h"
+ #include "gtkrenderbackgroundprivate.h"
+@@ -2736,6 +2737,10 @@ autoscroll_cb (GtkWidget     *widget,
+ 
+   increment = gtk_adjustment_get_step_increment (adjustment) / factor;
+ 
++  if (priv->orientation == GTK_ORIENTATION_VERTICAL &&
++      gtk_widget_get_direction (gtk_widget_get_parent (GTK_WIDGET (box))) == GTK_TEXT_DIR_RTL)
++    increment = - increment;
++
+   value = gtk_adjustment_get_value (adjustment);
+   value += increment;
+   gtk_adjustment_set_value (adjustment, value);
+@@ -2783,7 +2788,8 @@ get_view_rect (GtkFlowBox   *box,
+   parent = gtk_widget_get_parent (GTK_WIDGET (box));
+   if (GTK_IS_VIEWPORT (parent))
+     {
+-      rect->x = gtk_adjustment_get_value (priv->hadjustment);
++      rect->x = gtk_scrollable_convert_x (parent, priv->hadjustment,
++                                          gtk_adjustment_get_value (priv->hadjustment));
+       rect->y = gtk_adjustment_get_value (priv->vadjustment);
+       rect->width = gtk_widget_get_width (parent);
+       rect->height = gtk_widget_get_height (parent);
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index fcbce6ca3bd63b3c873be96ddd1bb0f600ae3a6d..90b4833f13ae71a7acc0384df0d30cd36799a519 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -149,16 +149,6 @@ gtk_list_base_get_position_from_allocation (GtkListBase           *self,
+   return GTK_LIST_BASE_GET_CLASS (self)->get_position_from_allocation (self, across, along, pos, area);
+ }
+ 
+-static gboolean
+-gtk_list_base_adjustment_is_flipped (GtkListBase    *self,
+-                                     GtkOrientation  orientation)
+-{
+-  if (orientation == GTK_ORIENTATION_VERTICAL)
+-    return FALSE;
+-
+-  return gtk_widget_get_direction (GTK_WIDGET (self)) == GTK_TEXT_DIR_RTL;
+-}
+-
+ static void
+ gtk_list_base_get_adjustment_values (GtkListBase    *self,
+                                      GtkOrientation  orientation,
+@@ -167,20 +157,13 @@ gtk_list_base_get_adjustment_values (GtkListBase    *self,
+                                      int            *page_size)
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+-  int val, upper, ps;
+-
+-  val = gtk_adjustment_get_value (priv->adjustment[orientation]);
+-  upper = gtk_adjustment_get_upper (priv->adjustment[orientation]);
+-  ps = gtk_adjustment_get_page_size (priv->adjustment[orientation]);
+-  if (gtk_list_base_adjustment_is_flipped (self, orientation))
+-    val = upper - ps - val;
+ 
+   if (value)
+-    *value = val;
++    *value = gtk_adjustment_get_value (priv->adjustment[orientation]);
+   if (size)
+-    *size = upper;
++    *size = gtk_adjustment_get_upper (priv->adjustment[orientation]);
+   if (page_size)
+-    *page_size = ps;
++    *page_size = gtk_adjustment_get_page_size (priv->adjustment[orientation]);
+ }
+ 
+ static void
+@@ -1446,14 +1429,8 @@ add_autoscroll (GtkListBase *self,
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+ 
+-  if (gtk_list_base_adjustment_is_flipped (self, GTK_ORIENTATION_HORIZONTAL))
+-    priv->autoscroll_delta_x = -delta_x;
+-  else
+-    priv->autoscroll_delta_x = delta_x;
+-  if (gtk_list_base_adjustment_is_flipped (self, GTK_ORIENTATION_VERTICAL))
+-    priv->autoscroll_delta_y = -delta_y;
+-  else
+-    priv->autoscroll_delta_y = delta_y;
++  priv->autoscroll_delta_x = delta_x;
++  priv->autoscroll_delta_y = delta_y;
+ 
+   if (priv->autoscroll_id == 0)
+     priv->autoscroll_id = gtk_widget_add_tick_callback (GTK_WIDGET (self), autoscroll_cb, self, NULL);
+@@ -2123,8 +2100,6 @@ gtk_list_base_set_adjustment_values (GtkListBase    *self,
+   size = MAX (size, page_size);
+   value = MAX (value, 0);
+   value = MIN (value, size - page_size);
+-  if (gtk_list_base_adjustment_is_flipped (self, orientation))
+-    value = size - page_size - value;
+ 
+   g_signal_handlers_block_by_func (priv->adjustment[orientation],
+                                    gtk_list_base_adjustment_value_changed_cb,
+diff --git a/gtk/gtkscrollable.c b/gtk/gtkscrollable.c
+index a0862bf3ebec6fc17ba6b677c256f373343590ae..326164c22300b00ce2e850eece837b05005b6f39 100644
+--- a/gtk/gtkscrollable.c
++++ b/gtk/gtkscrollable.c
+@@ -46,11 +46,14 @@
+  *
+  * - When any of the adjustments emits the [signal@Gtk.Adjustment::value-changed]
+  *   signal, the scrollable widget should scroll its contents.
++ *
++ * - In right-to-left layouts, the value of the horizontal adjustment counts
++ *   from the right edge of the contents: the lower value shows their right end.
+  */
+ 
+ #include "config.h"
+ 
+-#include "gtkscrollable.h"
++#include "gtkscrollableprivate.h"
+ 
+ #include "gtkadjustment.h"
+ #include "gtkprivate.h"
+@@ -303,3 +306,26 @@ gtk_scrollable_get_border (GtkScrollable *scrollable,
+ 
+   return FALSE;
+ }
++
++/*< private >
++ * gtk_scrollable_convert_x:
++ * @widget: the widget that @hadjustment scrolls
++ * @hadjustment: a horizontal adjustment
++ * @x: a value of @hadjustment, or an offset from the left edge of the contents
++ *
++ * Converts a value of a horizontal adjustment to an offset from the
++ * left edge of the contents of @widget, or such an offset to a value.
++ *
++ * Returns: the offset for a value, or the value for an offset
++ */
++double
++gtk_scrollable_convert_x (GtkWidget     *widget,
++                          GtkAdjustment *hadjustment,
++                          double         x)
++{
++  if (gtk_widget_get_direction (widget) != GTK_TEXT_DIR_RTL)
++    return x;
++
++  return gtk_adjustment_get_lower (hadjustment) + gtk_adjustment_get_upper (hadjustment) -
++         gtk_adjustment_get_page_size (hadjustment) - x;
++}
+diff --git a/gtk/gtkscrollableprivate.h b/gtk/gtkscrollableprivate.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..55968a8e584664ca87da284a242bfa66c16e7cef
+--- /dev/null
++++ b/gtk/gtkscrollableprivate.h
+@@ -0,0 +1,29 @@
++/*
++ * Copyright © 2026 Eugenio Depalo
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include "gtkscrollable.h"
++#include "gtkwidget.h"
++
++G_BEGIN_DECLS
++
++double gtk_scrollable_convert_x (GtkWidget     *widget,
++                                 GtkAdjustment *hadjustment,
++                                 double         x);
++
++G_END_DECLS
+diff --git a/gtk/gtkscrollbar.c b/gtk/gtkscrollbar.c
+index c3c49ced704b0316b864c2e518eee8cf3d6a9bfb..c90576f0c982f4c4c5c1c0af5726096e262290e0 100644
+--- a/gtk/gtkscrollbar.c
++++ b/gtk/gtkscrollbar.c
+@@ -229,6 +229,18 @@ gtk_scrollbar_dispose (GObject *object)
+   G_OBJECT_CLASS (gtk_scrollbar_parent_class)->dispose (object);
+ }
+ 
++static void
++gtk_scrollbar_direction_changed (GtkWidget        *widget,
++                                 GtkTextDirection  previous_direction)
++{
++  GtkScrollbar *self = GTK_SCROLLBAR (widget);
++  GtkScrollbarPrivate *priv = gtk_scrollbar_get_instance_private (self);
++
++  gtk_widget_set_direction (priv->range, gtk_widget_get_direction (widget));
++
++  GTK_WIDGET_CLASS (gtk_scrollbar_parent_class)->direction_changed (widget, previous_direction);
++}
++
+ static void
+ gtk_scrollbar_class_init (GtkScrollbarClass *class)
+ {
+@@ -239,6 +251,8 @@ gtk_scrollbar_class_init (GtkScrollbarClass *class)
+   object_class->set_property = gtk_scrollbar_set_property;
+   object_class->dispose = gtk_scrollbar_dispose;
+ 
++  widget_class->direction_changed = gtk_scrollbar_direction_changed;
++
+   /**
+    * GtkScrollbar:adjustment:
+    *
+diff --git a/gtk/gtkscrolledwindow.c b/gtk/gtkscrolledwindow.c
+index f476b2ba27c2aa257fcef0ea4b050dfd976af4c8..b7096c4eddf426691e939efc2a7a9584624995e1 100644
+--- a/gtk/gtkscrolledwindow.c
++++ b/gtk/gtkscrolledwindow.c
+@@ -45,7 +45,7 @@
+ #include "gtkmarshalers.h"
+ #include "gtkprivate.h"
+ #include "gtkprogresstrackerprivate.h"
+-#include "gtkscrollable.h"
++#include "gtkscrollableprivate.h"
+ #include "gtkscrollbar.h"
+ #include "gtksettingsprivate.h"
+ #include "gtksnapshot.h"
+@@ -935,6 +935,25 @@ may_vscroll (GtkScrolledWindow *scrolled_window)
+   return priv->vscrollbar_visible || priv->vscrollbar_policy == GTK_POLICY_EXTERNAL;
+ }
+ 
++/* The child decides which edge the value counts from */
++static void
++update_hscrollbar_direction (GtkScrolledWindow *scrolled_window)
++{
++  GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
++
++  gtk_widget_set_direction (priv->hscrollbar,
++                            priv->child ? gtk_widget_get_direction (priv->child) : GTK_TEXT_DIR_NONE);
++}
++
++/* The value of the horizontal adjustment counts from the right edge */
++static gboolean
++hscroll_is_inverted (GtkScrolledWindow *scrolled_window)
++{
++  GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
++
++  return _gtk_widget_get_direction (priv->hscrollbar) == GTK_TEXT_DIR_RTL;
++}
++
+ static inline gboolean
+ policy_may_be_visible (GtkPolicyType policy)
+ {
+@@ -1005,7 +1024,10 @@ scrolled_window_drag_update_cb (GtkScrolledWindow *scrolled_window,
+   hadjustment = gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->hscrollbar));
+   if (hadjustment && may_hscroll (scrolled_window))
+     {
+-      dx = priv->drag_start_x - offset_x;
++      if (hscroll_is_inverted (scrolled_window))
++        dx = priv->drag_start_x + offset_x;
++      else
++        dx = priv->drag_start_x - offset_x;
+       _gtk_scrolled_window_set_adjustment_value (scrolled_window,
+                                                  hadjustment, dx);
+     }
+@@ -1057,7 +1079,10 @@ scrolled_window_swipe_cb (GtkScrolledWindow *scrolled_window,
+                           double             x_velocity,
+                           double             y_velocity)
+ {
+-  gtk_scrolled_window_decelerate (scrolled_window, -x_velocity, -y_velocity);
++  if (!hscroll_is_inverted (scrolled_window))
++    x_velocity = - x_velocity;
++
++  gtk_scrolled_window_decelerate (scrolled_window, x_velocity, -y_velocity);
+ }
+ 
+ static void
+@@ -1394,6 +1419,8 @@ scrolled_window_scroll (GtkScrolledWindow        *scrolled_window,
+       delta_x = delta_y;
+       delta_y = delta;
+     }
++  else if (hscroll_is_inverted (scrolled_window))
++    delta_x = - delta_x;
+ 
+   if (delta_x != 0.0 &&
+       may_hscroll (scrolled_window))
+@@ -1535,6 +1562,8 @@ scroll_controller_decelerate (GtkEventControllerScroll *scroll,
+       initial_vel_x = initial_vel_y;
+       initial_vel_y = tmp;
+     }
++  else if (hscroll_is_inverted (scrolled_window))
++    initial_vel_x = - initial_vel_x;
+ 
+   if (scroll_unit == GDK_SCROLL_UNIT_WHEEL)
+     {
+@@ -2033,6 +2062,9 @@ gtk_scrolled_window_snapshot_overshoot (GtkScrolledWindow *scrolled_window,
+   overshoot_x = CLAMP (overshoot_x, - MAX_OVERSHOOT_DISTANCE, MAX_OVERSHOOT_DISTANCE);
+   overshoot_y = CLAMP (overshoot_y, - MAX_OVERSHOOT_DISTANCE, MAX_OVERSHOOT_DISTANCE);
+ 
++  if (hscroll_is_inverted (scrolled_window))
++    overshoot_x = - overshoot_x;
++
+   if (overshoot_x > 0)
+     {
+       style = gtk_css_node_get_style (priv->overshoot_node[GTK_POS_RIGHT]);
+@@ -2077,11 +2109,13 @@ gtk_scrolled_window_snapshot_undershoot (GtkScrolledWindow *scrolled_window,
+   GdkRectangle rect;
+   GtkAdjustment *adj;
+   GtkCssBoxes boxes;
++  double x;
+ 
+   gtk_scrolled_window_inner_allocation (scrolled_window, &rect);
+ 
+   adj = gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->hscrollbar));
+-  if (gtk_adjustment_get_value (adj) < gtk_adjustment_get_upper (adj) - gtk_adjustment_get_page_size (adj))
++  x = gtk_scrollable_convert_x (priv->hscrollbar, adj, gtk_adjustment_get_value (adj));
++  if (x < gtk_adjustment_get_upper (adj) - gtk_adjustment_get_page_size (adj))
+     {
+       style = gtk_css_node_get_style (priv->undershoot_node[GTK_POS_RIGHT]);
+       gtk_css_boxes_init_border_box (&boxes, style,
+@@ -2089,7 +2123,7 @@ gtk_scrolled_window_snapshot_undershoot (GtkScrolledWindow *scrolled_window,
+       gtk_css_style_snapshot_background (&boxes, snapshot);
+       gtk_css_style_snapshot_border (&boxes, snapshot);
+     }
+-  if (gtk_adjustment_get_value (adj) > gtk_adjustment_get_lower (adj))
++  if (x > gtk_adjustment_get_lower (adj))
+     {
+       style = gtk_css_node_get_style (priv->undershoot_node[GTK_POS_LEFT]);
+       gtk_css_boxes_init_border_box (&boxes, style,
+@@ -2721,6 +2755,9 @@ gtk_scrolled_window_dispose (GObject *object)
+   GtkScrolledWindow *self = GTK_SCROLLED_WINDOW (object);
+   GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (self);
+ 
++  if (priv->child)
++    g_signal_handlers_disconnect_by_func (priv->child, update_hscrollbar_direction, self);
++
+   g_clear_pointer (&priv->child, gtk_widget_unparent);
+ 
+   remove_indicator (self, &priv->hindicator);
+@@ -3011,6 +3048,15 @@ gtk_scrolled_window_scroll_child (GtkScrolledWindow *scrolled_window,
+         return FALSE;
+     }
+ 
++  /* Horizontal steps come from Left and Right, which move to that side */
++  if (horizontal && hscroll_is_inverted (scrolled_window))
++    {
++      if (scroll == GTK_SCROLL_STEP_FORWARD)
++        scroll = GTK_SCROLL_STEP_BACKWARD;
++      else if (scroll == GTK_SCROLL_STEP_BACKWARD)
++        scroll = GTK_SCROLL_STEP_FORWARD;
++    }
++
+   if (adjustment)
+     {
+       double value = gtk_adjustment_get_value (adjustment);
+@@ -3350,8 +3396,7 @@ _gtk_scrolled_window_set_adjustment_value (GtkScrolledWindow *scrolled_window,
+     return;
+ 
+   /* Invert horizontal edge position on RTL */
+-  if (!vertical &&
+-      _gtk_widget_get_direction (GTK_WIDGET (scrolled_window)) == GTK_TEXT_DIR_RTL)
++  if (!vertical && hscroll_is_inverted (scrolled_window))
+     edge_pos = (edge_pos == GTK_POS_LEFT) ? GTK_POS_RIGHT : GTK_POS_LEFT;
+ 
+   g_signal_emit (scrolled_window, signals[EDGE_OVERSHOT], 0, edge_pos);
+@@ -3659,8 +3704,7 @@ maybe_emit_edge_reached (GtkScrolledWindow *scrolled_window,
+   else
+     return;
+ 
+-  if (!vertical &&
+-      _gtk_widget_get_direction (GTK_WIDGET (scrolled_window)) == GTK_TEXT_DIR_RTL)
++  if (!vertical && hscroll_is_inverted (scrolled_window))
+     edge_pos = (edge_pos == GTK_POS_LEFT) ? GTK_POS_RIGHT : GTK_POS_LEFT;
+ 
+   g_signal_emit (scrolled_window, signals[EDGE_REACHED], 0, edge_pos);
+@@ -4359,6 +4403,8 @@ gtk_scrolled_window_set_child (GtkScrolledWindow *scrolled_window,
+                     "vadjustment", NULL,
+                     NULL);
+ 
++      g_signal_handlers_disconnect_by_func (priv->child, update_hscrollbar_direction, scrolled_window);
++
+       g_clear_pointer (&priv->child, gtk_widget_unparent);
+       priv->auto_added_viewport = FALSE;
+     }
+@@ -4394,12 +4440,17 @@ gtk_scrolled_window_set_child (GtkScrolledWindow *scrolled_window,
+       priv->child = scrollable_child;
+       gtk_widget_insert_after (scrollable_child, GTK_WIDGET (scrolled_window), NULL);
+ 
++      g_signal_connect_swapped (scrollable_child, "direction-changed",
++                                G_CALLBACK (update_hscrollbar_direction), scrolled_window);
++
+       g_object_set (scrollable_child,
+                     "hadjustment", hadj,
+                     "vadjustment", vadj,
+                     NULL);
+     }
+ 
++  update_hscrollbar_direction (scrolled_window);
++
+   if (priv->child)
+     {
+       gtk_accessible_update_relation (GTK_ACCESSIBLE (priv->hscrollbar),
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 13355303a001a8402eaa9f05501d0e838c9ffbf0..8f5f199013a4cff6085dbb80f6754c296b6a1cd8 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -49,7 +49,7 @@
+ #include "gtkpangoprivate.h"
+ #include "gtkrenderbackgroundprivate.h"
+ #include "gtkrenderborderprivate.h"
+-#include "gtkscrollable.h"
++#include "gtkscrollableprivate.h"
+ #include "gtksettings.h"
+ #include "gtksnapshot.h"
+ #include "gtktextiterprivate.h"
+@@ -762,12 +762,12 @@ get_buffer (GtkTextView *text_view)
+ #define LOWER_OFFSET_ANCHOR 0.2
+ 
+ static gboolean
+-check_scroll (double offset, GtkAdjustment *adjustment)
++check_scroll (double offset, double position, GtkAdjustment *adjustment)
+ {
+   if ((offset > UPPER_OFFSET_ANCHOR &&
+-       gtk_adjustment_get_value (adjustment) + gtk_adjustment_get_page_size (adjustment) < gtk_adjustment_get_upper (adjustment)) ||
++       position + gtk_adjustment_get_page_size (adjustment) < gtk_adjustment_get_upper (adjustment)) ||
+       (offset < LOWER_OFFSET_ANCHOR &&
+-       gtk_adjustment_get_value (adjustment) > gtk_adjustment_get_lower (adjustment)))
++       position > gtk_adjustment_get_lower (adjustment)))
+     return TRUE;
+ 
+   return FALSE;
+@@ -794,8 +794,8 @@ gtk_text_view_drop_motion_scroll_timeout (gpointer data)
+   pointer_xoffset = (double) priv->dnd_x / text_window_get_width (priv->text_window);
+   pointer_yoffset = (double) priv->dnd_y / text_window_get_height (priv->text_window);
+ 
+-  if (check_scroll (pointer_xoffset, priv->hadjustment) ||
+-      check_scroll (pointer_yoffset, priv->vadjustment))
++  if (check_scroll (pointer_xoffset, priv->xoffset, priv->hadjustment) ||
++      check_scroll (pointer_yoffset, gtk_adjustment_get_value (priv->vadjustment), priv->vadjustment))
+     {
+       /* do not make offsets surpass lower nor upper anchors, this makes
+        * scrolling speed relative to the distance of the pointer to the
+@@ -2755,6 +2755,7 @@ _gtk_text_view_scroll_to_iter (GtkTextView   *text_view,
+    *
+    * Hadjustment value:
+    * [left padding] (0) [left margin][text][right margin][right padding]
++   * In right-to-left layouts, it counts from the other end.
+    *
+    * Buffer coordinates:
+    * on x: (0) [left margin][text][right margin]
+@@ -2894,7 +2895,8 @@ _gtk_text_view_scroll_to_iter (GtkTextView   *text_view,
+ 
+   if (screen_dest.x != screen.x)
+     {
+-      gtk_adjustment_animate_to_value (priv->hadjustment, screen_dest.x);
++      gtk_adjustment_animate_to_value (priv->hadjustment,
++                                       gtk_scrollable_convert_x (widget, priv->hadjustment, screen_dest.x));
+ 
+       DV (g_print (" horiz increment %d\n", screen_dest.x - screen.x));
+     }
+@@ -5365,6 +5367,8 @@ gtk_text_view_direction_changed (GtkWidget        *widget,
+ 
+       gtk_text_layout_default_style_changed (priv->layout);
+     }
++
++  gtk_text_view_set_hadjustment_values (GTK_TEXT_VIEW (widget));
+ }
+ 
+ static void
+@@ -6951,6 +6955,11 @@ gtk_text_view_move_viewport (GtkTextView     *text_view,
+       break;
+     }
+ 
++  /* Left and Right move to that side, whichever way the value counts */
++  if (step == GTK_SCROLL_HORIZONTAL_STEPS &&
++      gtk_widget_get_direction (GTK_WIDGET (text_view)) == GTK_TEXT_DIR_RTL)
++    increment = - increment;
++
+   value = quantize_value (adjustment, GTK_WIDGET (text_view));
+   gtk_adjustment_animate_to_value (adjustment, value + count * increment);
+ }
+@@ -7123,7 +7132,8 @@ gtk_text_view_scroll_hpages (GtkTextView *text_view,
+       newval += count * gtk_adjustment_get_page_increment (adjustment);
+ 
+       gtk_adjustment_animate_to_value (adjustment, newval);
+-      cursor_x_pos += newval - oldval;
++      cursor_x_pos += gtk_scrollable_convert_x (GTK_WIDGET (text_view), adjustment, newval) -
++                      gtk_scrollable_convert_x (GTK_WIDGET (text_view), adjustment, oldval);
+ 
+       gtk_text_layout_get_iter_at_pixel (priv->layout, &new_insert, cursor_x_pos, cursor_y_pos);
+       move_cursor (text_view, &new_insert, extend_selection);
+@@ -8742,6 +8752,8 @@ gtk_text_view_set_hadjustment_values (GtkTextView *text_view)
+   new_value = CLAMP (old_value, 0, new_upper - screen_width);
+   if (new_value != old_value)
+     gtk_adjustment_set_value (priv->hadjustment, new_value);
++  else if (gtk_scrollable_convert_x (GTK_WIDGET (text_view), priv->hadjustment, new_value) != priv->xoffset)
++    gtk_text_view_value_changed (priv->hadjustment, text_view);
+ }
+ 
+ static void
+@@ -8809,6 +8821,7 @@ gtk_text_view_value_changed (GtkAdjustment *adjustment,
+ 
+   if (adjustment == priv->hadjustment)
+     {
++      value = gtk_scrollable_convert_x (GTK_WIDGET (text_view), adjustment, value);
+       dx = priv->xoffset - value;
+       priv->xoffset = value;
+     }
+diff --git a/gtk/gtkviewport.c b/gtk/gtkviewport.c
+index 2bdf73201786c86896f027cf5da256b2c6f12233..ed13bd9be9efb489ca85600ec2d235f47173db6b 100644
+--- a/gtk/gtkviewport.c
++++ b/gtk/gtkviewport.c
+@@ -29,7 +29,7 @@
+ #include "gtkadjustmentprivate.h"
+ #include "gtkmarshalers.h"
+ #include "gtkprivate.h"
+-#include "gtkscrollable.h"
++#include "gtkscrollableprivate.h"
+ #include "gtkscrollinfoprivate.h"
+ #include "gtktypebuiltins.h"
+ #include "gtkwidgetprivate.h"
+@@ -159,26 +159,13 @@ viewport_set_adjustment_values (GtkViewport    *viewport,
+                                 int             child_size)
+ {
+   GtkAdjustment *adjustment;
+-  double upper, value;
+ 
+   adjustment = viewport->adjustment[orientation];
+-  upper = child_size;
+-  value = gtk_adjustment_get_value (adjustment);
+-
+-  /* We clamp to the left in RTL mode */
+-  if (orientation == GTK_ORIENTATION_HORIZONTAL &&
+-      _gtk_widget_get_direction (GTK_WIDGET (viewport)) == GTK_TEXT_DIR_RTL)
+-    {
+-      double dist = gtk_adjustment_get_upper (adjustment)
+-                     - value
+-                     - gtk_adjustment_get_page_size (adjustment);
+-      value = upper - dist - viewport_size;
+-    }
+ 
+   gtk_adjustment_configure (adjustment,
+-                            value,
++                            gtk_adjustment_get_value (adjustment),
+                             0,
+-                            upper,
++                            child_size,
+                             viewport_size * 0.1,
+                             viewport_size * 0.9,
+                             viewport_size);
+@@ -496,6 +483,7 @@ static void
+ viewport_allocate_child (GtkViewport *viewport,
+                          const int    child_size[2])
+ {
++  GtkAdjustment *hadjustment = viewport->adjustment[GTK_ORIENTATION_HORIZONTAL];
+   GtkAllocation child_allocation;
+ 
+   if (!viewport->child || !gtk_widget_get_visible (viewport->child))
+@@ -503,7 +491,8 @@ viewport_allocate_child (GtkViewport *viewport,
+ 
+   child_allocation.width = child_size[GTK_ORIENTATION_HORIZONTAL];
+   child_allocation.height = child_size[GTK_ORIENTATION_VERTICAL];
+-  child_allocation.x = - gtk_adjustment_get_value (viewport->adjustment[GTK_ORIENTATION_HORIZONTAL]);
++  child_allocation.x = - gtk_scrollable_convert_x (GTK_WIDGET (viewport), hadjustment,
++                                                   gtk_adjustment_get_value (hadjustment));
+   child_allocation.y = - gtk_adjustment_get_value (viewport->adjustment[GTK_ORIENTATION_VERTICAL]);
+ 
+   gtk_widget_size_allocate (viewport->child, &child_allocation, -1);
+@@ -735,6 +724,7 @@ gtk_viewport_scroll_to (GtkViewport   *viewport,
+                         GtkWidget     *descendant,
+                         GtkScrollInfo *scroll)
+ {
++  GtkAdjustment *hadjustment;
+   graphene_rect_t bounds;
+   int x, y;
+   double adj_x, adj_y;
+@@ -745,7 +735,9 @@ gtk_viewport_scroll_to (GtkViewport   *viewport,
+   if (!gtk_widget_compute_bounds (descendant, GTK_WIDGET (viewport), &bounds))
+     return;
+ 
+-  adj_x = gtk_adjustment_get_value (viewport->adjustment[GTK_ORIENTATION_HORIZONTAL]);
++  hadjustment = viewport->adjustment[GTK_ORIENTATION_HORIZONTAL];
++  adj_x = gtk_scrollable_convert_x (GTK_WIDGET (viewport), hadjustment,
++                                    gtk_adjustment_get_value (hadjustment));
+   adj_y = gtk_adjustment_get_value (viewport->adjustment[GTK_ORIENTATION_VERTICAL]);
+ 
+   gtk_scroll_info_compute_scroll (scroll,
+@@ -763,7 +755,8 @@ gtk_viewport_scroll_to (GtkViewport   *viewport,
+                                   },
+                                   &x, &y);
+ 
+-  gtk_adjustment_animate_to_value (viewport->adjustment[GTK_ORIENTATION_HORIZONTAL], x);
++  gtk_adjustment_animate_to_value (hadjustment,
++                                   gtk_scrollable_convert_x (GTK_WIDGET (viewport), hadjustment, x));
+   gtk_adjustment_animate_to_value (viewport->adjustment[GTK_ORIENTATION_VERTICAL], y);
+ 
+   g_clear_pointer (&scroll, gtk_scroll_info_unref);
+diff --git a/testsuite/gtk/scrolledwindow.c b/testsuite/gtk/scrolledwindow.c
+index b870dc9d09ce9477ec16ce8987a73997a877e92e..a5e316587f7b99533c5407c4dafb4f6e4963b7e1 100644
+--- a/testsuite/gtk/scrolledwindow.c
++++ b/testsuite/gtk/scrolledwindow.c
+@@ -1,5 +1,8 @@
+ #include <gtk/gtk.h>
+ 
++#define GTK_COMPILATION
++#include "gdk/gdkeventsprivate.h"
++
+ #define MIN_SIZE 150
+ #define MAX_SIZE 300
+ #define BOX_SIZE 600
+@@ -265,6 +268,495 @@ nonoverlay_always_height_min_max (void)
+   test_size (FALSE, GTK_POLICY_ALWAYS, GTK_ORIENTATION_VERTICAL, MINIMUM_CONTENT | MAXIMUM_CONTENT);
+ }
+ 
++#define VIEW_SIZE 300
++
++typedef struct
++{
++  const char *name;
++  GtkWidget * (* create) (void);
++  double (* get_content_x) (GtkWidget *child);
++  void (* scroll_to) (GtkWidget *child, gboolean end);
++} HScrollChild;
++
++static double
++get_x_in_parent (GtkWidget *widget)
++{
++  graphene_rect_t bounds;
++
++  g_assert_true (gtk_widget_compute_bounds (widget, gtk_widget_get_parent (widget), &bounds));
++
++  return bounds.origin.x;
++}
++
++static double
++get_first_child_x (GtkWidget *widget)
++{
++  return get_x_in_parent (gtk_widget_get_first_child (widget));
++}
++
++static GtkWidget *
++create_box (void)
++{
++  GtkWidget *box = gtk_center_box_new ();
++
++  gtk_widget_set_size_request (box, BOX_SIZE, -1);
++  gtk_center_box_set_start_widget (GTK_CENTER_BOX (box), gtk_label_new ("start"));
++  gtk_center_box_set_end_widget (GTK_CENTER_BOX (box), gtk_label_new ("end"));
++
++  return box;
++}
++
++static GtkWidget *
++create_viewport (void)
++{
++  GtkWidget *viewport = gtk_viewport_new (NULL, NULL);
++
++  gtk_viewport_set_child (GTK_VIEWPORT (viewport), create_box ());
++
++  return viewport;
++}
++
++static void
++scroll_viewport_to (GtkWidget *viewport,
++                    gboolean   end)
++{
++  GtkCenterBox *box = GTK_CENTER_BOX (gtk_viewport_get_child (GTK_VIEWPORT (viewport)));
++
++  if (gtk_widget_get_direction (viewport) != gtk_widget_get_direction (GTK_WIDGET (box)))
++    end = !end;
++
++  gtk_viewport_scroll_to (GTK_VIEWPORT (viewport),
++                          end ? gtk_center_box_get_end_widget (box) : gtk_center_box_get_start_widget (box),
++                          NULL);
++}
++
++static GtkWidget *
++create_text_view (void)
++{
++  GtkWidget *text_view = gtk_text_view_new ();
++  GString *text = g_string_new (NULL);
++
++  for (int i = 0; i < 20; i++)
++    g_string_append (text, "scrollable ");
++  gtk_text_buffer_set_text (gtk_text_view_get_buffer (GTK_TEXT_VIEW (text_view)), text->str, -1);
++  g_string_free (text, TRUE);
++
++  return text_view;
++}
++
++static double
++get_text_x (GtkWidget *text_view)
++{
++  GdkRectangle rect;
++
++  gtk_text_view_get_visible_rect (GTK_TEXT_VIEW (text_view), &rect);
++
++  return - rect.x;
++}
++
++static void
++scroll_text_view_to (GtkWidget *text_view,
++                     gboolean   end)
++{
++  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (text_view));
++  GtkTextIter iter;
++
++  /* The text runs from left to right in either direction */
++  if (gtk_widget_get_direction (text_view) == GTK_TEXT_DIR_RTL)
++    end = !end;
++
++  if (end)
++    gtk_text_buffer_get_end_iter (buffer, &iter);
++  else
++    gtk_text_buffer_get_start_iter (buffer, &iter);
++
++  gtk_text_view_scroll_to_iter (GTK_TEXT_VIEW (text_view), &iter, 0, FALSE, 0, 0);
++}
++
++static GtkSelectionModel *
++create_model (void)
++{
++  const char *strings[] = { "item", NULL };
++
++  return GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (gtk_string_list_new (strings))));
++}
++
++static void
++setup_label (GtkSignalListItemFactory *factory,
++             GtkListItem              *item)
++{
++  gtk_list_item_set_child (item, gtk_label_new ("cell"));
++}
++
++static GtkWidget *
++create_column_view (void)
++{
++  GtkWidget *column_view = gtk_column_view_new (create_model ());
++
++  for (int i = 0; i < 3; i++)
++    {
++      GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++      GtkColumnViewColumn *column = gtk_column_view_column_new ("Column", factory);
++
++      g_signal_connect (factory, "setup", G_CALLBACK (setup_label), NULL);
++
++      gtk_column_view_column_set_fixed_width (column, BOX_SIZE / 3);
++      gtk_column_view_append_column (GTK_COLUMN_VIEW (column_view), column);
++      g_object_unref (column);
++    }
++
++  return column_view;
++}
++
++static void
++scroll_column_view_to (GtkWidget *column_view,
++                       gboolean   end)
++{
++  GListModel *columns = gtk_column_view_get_columns (GTK_COLUMN_VIEW (column_view));
++  GtkColumnViewColumn *column = g_list_model_get_item (columns, end ? 2 : 0);
++
++  gtk_column_view_scroll_to (GTK_COLUMN_VIEW (column_view), 0, column, GTK_LIST_SCROLL_NONE, NULL);
++  g_object_unref (column);
++}
++
++static void
++setup_wide_item (GtkSignalListItemFactory *factory,
++                 GtkListItem              *item)
++{
++  gtk_list_item_set_child (item, create_box ());
++}
++
++static GtkWidget *
++create_list_view (void)
++{
++  GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++
++  g_signal_connect (factory, "setup", G_CALLBACK (setup_wide_item), NULL);
++
++  return gtk_list_view_new (create_model (), factory);
++}
++
++static GtkWidget *
++create_grid_view (void)
++{
++  GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++
++  g_signal_connect (factory, "setup", G_CALLBACK (setup_wide_item), NULL);
++
++  return gtk_grid_view_new (create_model (), factory);
++}
++
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++
++static GtkWidget *
++create_tree_view (void)
++{
++  GtkListStore *store = gtk_list_store_new (1, G_TYPE_STRING);
++  GtkWidget *tree_view;
++
++  gtk_list_store_insert_with_values (store, NULL, -1, 0, "item", -1);
++  tree_view = gtk_tree_view_new_with_model (GTK_TREE_MODEL (store));
++  g_object_unref (store);
++
++  for (int i = 0; i < 3; i++)
++    {
++      GtkTreeViewColumn *column = gtk_tree_view_column_new ();
++
++      gtk_tree_view_column_set_sizing (column, GTK_TREE_VIEW_COLUMN_FIXED);
++      gtk_tree_view_column_set_fixed_width (column, BOX_SIZE / 3);
++      gtk_tree_view_append_column (GTK_TREE_VIEW (tree_view), column);
++    }
++
++  return tree_view;
++}
++
++static double
++get_tree_x (GtkWidget *tree_view)
++{
++  GtkTreeViewColumn *column;
++  GdkRectangle rect;
++
++  gtk_tree_view_get_visible_rect (GTK_TREE_VIEW (tree_view), &rect);
++
++  /* The headers move with the rows */
++  column = gtk_tree_view_get_column (GTK_TREE_VIEW (tree_view),
++                                     gtk_widget_get_direction (tree_view) == GTK_TEXT_DIR_RTL ? 2 : 0);
++  g_assert_cmpfloat (get_x_in_parent (gtk_tree_view_column_get_button (column)), ==, - rect.x);
++
++  return - rect.x;
++}
++
++static void
++scroll_tree_view_to (GtkWidget *tree_view,
++                     gboolean   end)
++{
++  gtk_tree_view_scroll_to_cell (GTK_TREE_VIEW (tree_view), NULL,
++                                gtk_tree_view_get_column (GTK_TREE_VIEW (tree_view), end ? 2 : 0),
++                                FALSE, 0, 0);
++}
++
++static GtkWidget *
++create_icon_view (void)
++{
++  GtkListStore *store = gtk_list_store_new (1, G_TYPE_STRING);
++  GtkWidget *icon_view;
++
++  for (int i = 0; i < 6; i++)
++    gtk_list_store_insert_with_values (store, NULL, -1, 0, "item", -1);
++
++  icon_view = gtk_icon_view_new_with_model (GTK_TREE_MODEL (store));
++  gtk_icon_view_set_text_column (GTK_ICON_VIEW (icon_view), 0);
++  gtk_icon_view_set_columns (GTK_ICON_VIEW (icon_view), 6);
++  gtk_icon_view_set_item_width (GTK_ICON_VIEW (icon_view), BOX_SIZE / 6);
++  g_object_unref (store);
++
++  return icon_view;
++}
++
++/* Finds the left edge of an item, as only hit testing knows the scroll position */
++static double
++get_icon_x (GtkWidget *icon_view)
++{
++  int last_index = -1;
++
++  for (int x = 0; x < VIEW_SIZE; x++)
++    {
++      GtkTreePath *path;
++      GdkRectangle rect;
++      int index = -1;
++
++      if (gtk_icon_view_get_dest_item_at_pos (GTK_ICON_VIEW (icon_view), x, 20, &path, NULL))
++        {
++          index = gtk_tree_path_get_indices (path)[0];
++          gtk_icon_view_get_cell_rect (GTK_ICON_VIEW (icon_view), path, NULL, &rect);
++          gtk_tree_path_free (path);
++        }
++
++      if (x > 0 && index != -1 && index != last_index)
++        return x - rect.x;
++
++      last_index = index;
++    }
++
++  g_assert_not_reached ();
++}
++
++static void
++scroll_icon_view_to (GtkWidget *icon_view,
++                     gboolean   end)
++{
++  GtkTreePath *path = gtk_tree_path_new_from_indices (end ? 5 : 0, -1);
++
++  gtk_icon_view_scroll_to_path (GTK_ICON_VIEW (icon_view), path, FALSE, 0, 0);
++  gtk_tree_path_free (path);
++}
++
++G_GNUC_END_IGNORE_DEPRECATIONS
++
++static const HScrollChild hscroll_children[] = {
++  { "viewport", create_viewport, get_first_child_x, scroll_viewport_to },
++  { "textview", create_text_view, get_text_x, scroll_text_view_to },
++  { "columnview", create_column_view, get_first_child_x, scroll_column_view_to },
++  { "listview", create_list_view, get_first_child_x, NULL },
++  { "gridview", create_grid_view, get_first_child_x, NULL },
++  { "treeview", create_tree_view, get_tree_x, scroll_tree_view_to },
++  { "iconview", create_icon_view, get_icon_x, scroll_icon_view_to },
++};
++
++static void
++inject_event (GtkWidget *widget,
++              GdkEvent  *event)
++{
++  gboolean handled;
++
++  g_signal_emit_by_name (gtk_native_get_surface (gtk_widget_get_native (widget)), "event", event, &handled);
++  gdk_event_unref (event);
++}
++
++static gpointer
++create_event (GtkWidget    *widget,
++              GType         type,
++              GdkEventType  event_type)
++{
++  GdkEvent *event = (GdkEvent *) g_type_create_instance (type);
++  GdkSeat *seat = gdk_display_get_default_seat (gtk_widget_get_display (widget));
++
++  event->event_type = event_type;
++  event->surface = g_object_ref (gtk_native_get_surface (gtk_widget_get_native (widget)));
++  event->device = g_object_ref (gdk_seat_get_pointer (seat));
++  event->time = GDK_CURRENT_TIME;
++
++  return event;
++}
++
++static void
++turn_wheel (GtkWidget       *widget,
++            GdkModifierType  state,
++            double           delta_x,
++            double           delta_y)
++{
++  GdkMotionEvent *motion = create_event (widget, GDK_TYPE_MOTION_EVENT, GDK_MOTION_NOTIFY);
++  GdkScrollEvent *event = create_event (widget, GDK_TYPE_SCROLL_EVENT, GDK_SCROLL);
++
++  motion->x = motion->y = VIEW_SIZE / 2;
++  inject_event (widget, (GdkEvent *) motion);
++
++  event->state = state;
++  event->direction = GDK_SCROLL_SMOOTH;
++  event->delta_x = delta_x;
++  event->delta_y = delta_y;
++  event->unit = GDK_SCROLL_UNIT_WHEEL;
++  inject_event (widget, (GdkEvent *) event);
++}
++
++static void
++touch (GtkWidget    *widget,
++       GdkEventType  event_type,
++       double        x)
++{
++  GdkTouchEvent *event = create_event (widget, GDK_TYPE_TOUCH_EVENT, event_type);
++
++  event->sequence = GINT_TO_POINTER (1);
++  event->x = x;
++  event->y = VIEW_SIZE / 2;
++  inject_event (widget, (GdkEvent *) event);
++}
++
++/* Returns the horizontal position of the contents and checks that the thumb shows it */
++static double
++check_thumb (GtkScrolledWindow  *scrolled_window,
++             const HScrollChild *data)
++{
++  GtkWidget *range, *trough, *slider;
++  GtkAdjustment *hadjustment;
++  graphene_rect_t bounds;
++  double x;
++
++  gtk_test_widget_wait_for_draw (GTK_WIDGET (scrolled_window));
++
++  x = data->get_content_x (gtk_scrolled_window_get_child (scrolled_window));
++
++  hadjustment = gtk_scrolled_window_get_hadjustment (scrolled_window);
++  range = gtk_widget_get_first_child (gtk_scrolled_window_get_hscrollbar (scrolled_window));
++  trough = gtk_widget_get_first_child (range);
++  slider = gtk_widget_get_first_child (trough);
++  g_assert_true (gtk_widget_compute_bounds (slider, trough, &bounds));
++  g_assert_cmpfloat_with_epsilon (bounds.origin.x / gtk_widget_get_width (trough),
++                                  - x / gtk_adjustment_get_upper (hadjustment),
++                                  0.05);
++
++  return x;
++}
++
++static void
++test_hscroll (const HScrollChild *data,
++              GtkTextDirection    default_direction,
++              GtkTextDirection    child_direction)
++{
++  GtkTextDirection saved_direction = gtk_widget_get_default_direction ();
++  GtkWidget *window, *scrolled_window, *child;
++  GtkAdjustment *hadjustment;
++  gboolean rtl, animations;
++  double x, new_x, min_x;
++
++  g_object_get (gtk_settings_get_default (), "gtk-enable-animations", &animations, NULL);
++  g_object_set (gtk_settings_get_default (), "gtk-enable-animations", FALSE, NULL);
++  gtk_widget_set_default_direction (default_direction);
++
++  child = data->create ();
++  gtk_widget_set_direction (child, child_direction);
++  scrolled_window = gtk_scrolled_window_new ();
++  gtk_scrolled_window_set_overlay_scrolling (GTK_SCROLLED_WINDOW (scrolled_window), FALSE);
++  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scrolled_window), child);
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), VIEW_SIZE, VIEW_SIZE);
++  gtk_window_set_decorated (GTK_WINDOW (window), FALSE);
++  gtk_window_set_child (GTK_WINDOW (window), scrolled_window);
++  gtk_window_present (GTK_WINDOW (window));
++
++  /* The start of the contents is visible at first, and the end at the upper value */
++  rtl = gtk_widget_get_direction (gtk_widget_get_first_child (scrolled_window)) == GTK_TEXT_DIR_RTL;
++  hadjustment = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (scrolled_window));
++  x = check_thumb (GTK_SCROLLED_WINDOW (scrolled_window), data);
++  min_x = gtk_adjustment_get_page_size (hadjustment) - gtk_adjustment_get_upper (hadjustment);
++  g_assert_cmpfloat (gtk_adjustment_get_value (hadjustment), ==, 0);
++  g_assert_cmpfloat_with_epsilon (x, rtl ? min_x : 0, 10);
++
++  gtk_adjustment_set_value (hadjustment, gtk_adjustment_get_upper (hadjustment));
++  x = check_thumb (GTK_SCROLLED_WINDOW (scrolled_window), data);
++  g_assert_cmpfloat_with_epsilon (x, rtl ? 0 : min_x, 10);
++
++  gtk_adjustment_set_value (hadjustment, - min_x / 2);
++  x = check_thumb (GTK_SCROLLED_WINDOW (scrolled_window), data);
++
++  if (data->scroll_to)
++    {
++      child = gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (scrolled_window));
++
++      data->scroll_to (child, TRUE);
++      x = check_thumb (GTK_SCROLLED_WINDOW (scrolled_window), data);
++      g_assert_cmpfloat_with_epsilon (x, rtl ? 0 : min_x, 10);
++
++      gtk_adjustment_set_value (hadjustment, - min_x / 2);
++      check_thumb (GTK_SCROLLED_WINDOW (scrolled_window), data);
++      data->scroll_to (child, FALSE);
++      x = check_thumb (GTK_SCROLLED_WINDOW (scrolled_window), data);
++      g_assert_cmpfloat_with_epsilon (x, rtl ? min_x : 0, 10);
++
++      gtk_adjustment_set_value (hadjustment, - min_x / 2);
++      x = check_thumb (GTK_SCROLLED_WINDOW (scrolled_window), data);
++    }
++
++  /* Whatever moves to the right does so in both directions */
++  gtk_test_widget_wait_for_draw (scrolled_window);
++  g_signal_emit_by_name (scrolled_window, "scroll-child", GTK_SCROLL_STEP_RIGHT, TRUE, &(gboolean) { FALSE });
++  new_x = check_thumb (GTK_SCROLLED_WINDOW (scrolled_window), data);
++  g_assert_cmpfloat (new_x, <, x);
++  x = new_x;
++
++  turn_wheel (scrolled_window, 0, 1, 0);
++  new_x = check_thumb (GTK_SCROLLED_WINDOW (scrolled_window), data);
++  g_assert_cmpfloat (new_x, <, x);
++  x = new_x;
++
++  touch (scrolled_window, GDK_TOUCH_BEGIN, VIEW_SIZE / 2);
++  touch (scrolled_window, GDK_TOUCH_UPDATE, VIEW_SIZE / 2 + 20);
++  touch (scrolled_window, GDK_TOUCH_UPDATE, VIEW_SIZE / 2 + 40);
++  new_x = check_thumb (GTK_SCROLLED_WINDOW (scrolled_window), data);
++  g_assert_cmpfloat (new_x, >, x);
++  x = new_x;
++  touch (scrolled_window, GDK_TOUCH_CANCEL, VIEW_SIZE / 2 + 40);
++
++  /* With Shift, the wheel moves towards the end */
++  turn_wheel (scrolled_window, GDK_SHIFT_MASK, 0, 1);
++  new_x = check_thumb (GTK_SCROLLED_WINDOW (scrolled_window), data);
++  if (rtl)
++    g_assert_cmpfloat (new_x, >, x);
++  else
++    g_assert_cmpfloat (new_x, <, x);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  gtk_widget_set_default_direction (saved_direction);
++  g_object_set (gtk_settings_get_default (), "gtk-enable-animations", animations, NULL);
++}
++
++static void
++hscroll_ltr (gconstpointer data)
++{
++  test_hscroll (data, GTK_TEXT_DIR_LTR, GTK_TEXT_DIR_NONE);
++}
++
++static void
++hscroll_rtl (gconstpointer data)
++{
++  test_hscroll (data, GTK_TEXT_DIR_RTL, GTK_TEXT_DIR_NONE);
++}
++
++static void
++hscroll_rtl_child (gconstpointer data)
++{
++  test_hscroll (data, GTK_TEXT_DIR_LTR, GTK_TEXT_DIR_RTL);
++}
+ 
+ int
+ main (int argc, char **argv)
+@@ -300,5 +792,23 @@ main (int argc, char **argv)
+   g_test_add_func ("/sizing/scrolledwindow/nonoverlay_always_width_min_max", nonoverlay_always_width_min_max);
+   g_test_add_func ("/sizing/scrolledwindow/nonoverlay_always_height_min_max", nonoverlay_always_height_min_max);
+ 
++  for (guint i = 0; i < G_N_ELEMENTS (hscroll_children); i++)
++    {
++      const HScrollChild *child = &hscroll_children[i];
++      char *path;
++
++      path = g_strdup_printf ("/hscroll/ltr/%s", child->name);
++      g_test_add_data_func (path, child, hscroll_ltr);
++      g_free (path);
++
++      path = g_strdup_printf ("/hscroll/rtl/%s", child->name);
++      g_test_add_data_func (path, child, hscroll_rtl);
++      g_free (path);
++
++      path = g_strdup_printf ("/hscroll/rtl-child/%s", child->name);
++      g_test_add_data_func (path, child, hscroll_rtl_child);
++      g_free (path);
++    }
++
+   return g_test_run ();
+ }

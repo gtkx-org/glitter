@@ -1,0 +1,272 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:34:13 +0100
+Subject: [PATCH] columnview: Add gtk_column_view_add_sort_column()
+
+An application could only sort by a single column. Adding a column to the
+sorting, as a click on its header does, had no public function. Add one,
+and call it for the click.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1234
+Packet: gtk-column-view-add-sort-column
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnview.c b/gtk/gtkcolumnview.c
+index 5f34e3aca2add3dfc0d025711c45a37c5ecff6d3..8bdf49d6ed2d84254c7016d169b3cd3171aa92af 100644
+--- a/gtk/gtkcolumnview.c
++++ b/gtk/gtkcolumnview.c
+@@ -1949,6 +1949,9 @@ gtk_column_view_get_sorter (GtkColumnView *self)
+  * on @column to associate a sorter with the column.
+  *
+  * If @column is unset, the view will be unsorted.
++ *
++ * To keep the columns that the view is already sorted by,
++ * use [method@Gtk.ColumnView.add_sort_column].
+  */
+ void
+ gtk_column_view_sort_by_column (GtkColumnView       *self,
+@@ -1967,6 +1970,42 @@ gtk_column_view_sort_by_column (GtkColumnView       *self,
+                                        direction == GTK_SORT_DESCENDING);
+ }
+ 
++/**
++ * gtk_column_view_add_sort_column:
++ * @self: a columnview
++ * @column: the column to add to the sorting
++ * @direction: the direction to sort in
++ *
++ * Makes a column the primary sort column of the view.
++ *
++ * The columns that the view was sorted by before are kept
++ * to sort the rows that are equal in @column. If @column is
++ * one of them, it moves to the front.
++ *
++ * This is what happens when users click on a list header.
++ * To sort by several columns, add the primary one last.
++ *
++ * This call only has an effect if the sorter returned by
++ * [method@Gtk.ColumnView.get_sorter] is set on a sort model,
++ * and [method@Gtk.ColumnViewColumn.set_sorter] has been called
++ * on @column to associate a sorter with the column.
++ *
++ * Since: 4.22
++ */
++void
++gtk_column_view_add_sort_column (GtkColumnView       *self,
++                                 GtkColumnViewColumn *column,
++                                 GtkSortType          direction)
++{
++  g_return_if_fail (GTK_IS_COLUMN_VIEW (self));
++  g_return_if_fail (GTK_IS_COLUMN_VIEW_COLUMN (column));
++  g_return_if_fail (gtk_column_view_column_get_column_view (column) == self);
++
++  gtk_column_view_sorter_add_column (GTK_COLUMN_VIEW_SORTER (self->sorter),
++                                     column,
++                                     direction == GTK_SORT_DESCENDING);
++}
++
+ /**
+  * gtk_column_view_set_single_click_activate:
+  * @self: a columnview
+diff --git a/gtk/gtkcolumnview.h b/gtk/gtkcolumnview.h
+index d15c35d7fcdd67ffa301a1e67c35a91283e1cd2e..561af86a9e70784083bd989263eaef6ec9548abf 100644
+--- a/gtk/gtkcolumnview.h
++++ b/gtk/gtkcolumnview.h
+@@ -89,6 +89,11 @@ void            gtk_column_view_sort_by_column                  (GtkColumnView
+                                                                  GtkColumnViewColumn    *column,
+                                                                  GtkSortType             direction);
+ 
++GDK_AVAILABLE_IN_4_22
++void            gtk_column_view_add_sort_column                 (GtkColumnView          *self,
++                                                                 GtkColumnViewColumn    *column,
++                                                                 GtkSortType             direction);
++
+ GDK_AVAILABLE_IN_ALL
+ void            gtk_column_view_set_single_click_activate       (GtkColumnView          *self,
+                                                                  gboolean                single_click_activate);
+diff --git a/gtk/gtkcolumnviewsorter.c b/gtk/gtkcolumnviewsorter.c
+index 75f77ef2328a45f38d3709b8d421206440292edc..8c706bdbf658ac895ede9e9e42f89a1c212a06e6 100644
+--- a/gtk/gtkcolumnviewsorter.c
++++ b/gtk/gtkcolumnviewsorter.c
+@@ -292,7 +292,8 @@ remove_column (GtkColumnViewSorter *self,
+ 
+ gboolean
+ gtk_column_view_sorter_add_column (GtkColumnViewSorter *self,
+-                                   GtkColumnViewColumn *column)
++                                   GtkColumnViewColumn *column,
++                                   gboolean             inverted)
+ {
+   GSequenceIter *iter;
+   GtkSorter *sorter;
+@@ -311,7 +312,7 @@ gtk_column_view_sorter_add_column (GtkColumnViewSorter *self,
+       first = g_sequence_get (iter);
+       if (first->column == column)
+         {
+-          first->inverted = !first->inverted;
++          first->inverted = inverted;
+           goto out;
+         }
+     }
+@@ -324,7 +325,7 @@ gtk_column_view_sorter_add_column (GtkColumnViewSorter *self,
+   s->column = g_object_ref (column);
+   s->sorter = g_object_ref (sorter);
+   s->changed_id = g_signal_connect (sorter, "changed", G_CALLBACK (gtk_column_view_sorter_changed_cb), self);
+-  s->inverted = FALSE;
++  s->inverted = inverted;
+ 
+   g_sequence_insert_before (iter, s);
+ 
+diff --git a/gtk/gtkcolumnviewsorterprivate.h b/gtk/gtkcolumnviewsorterprivate.h
+index 04e2a247fa7ab6e2fbddde4d46d5ea795c5ae994..d11d20814f0b53f0da9b64fd86a80ff0639be5cb 100644
+--- a/gtk/gtkcolumnviewsorterprivate.h
++++ b/gtk/gtkcolumnviewsorterprivate.h
+@@ -30,7 +30,8 @@ G_BEGIN_DECLS
+ GtkColumnViewSorter *   gtk_column_view_sorter_new              (void);
+ 
+ gboolean                gtk_column_view_sorter_add_column       (GtkColumnViewSorter    *self,
+-                                                                 GtkColumnViewColumn    *column);
++                                                                 GtkColumnViewColumn    *column,
++                                                                 gboolean                inverted);
+ gboolean                gtk_column_view_sorter_remove_column    (GtkColumnViewSorter    *self,
+                                                                  GtkColumnViewColumn    *column);
+ 
+diff --git a/gtk/gtkcolumnviewtitle.c b/gtk/gtkcolumnviewtitle.c
+index 3d18cc40dbbf0d49766943a3fa79a855ff7b228e..29bd9ffae866c7d701e7991022e95dfc90cd68ff 100644
+--- a/gtk/gtkcolumnviewtitle.c
++++ b/gtk/gtkcolumnviewtitle.c
+@@ -181,6 +181,7 @@ activate_sort (GtkColumnViewTitle *self)
+   GtkSorter *sorter;
+   GtkColumnView *view;
+   GtkColumnViewSorter *view_sorter;
++  GtkSortType direction = GTK_SORT_ASCENDING;
+ 
+   sorter = gtk_column_view_column_get_sorter (self->column);
+   if (sorter == NULL)
+@@ -188,7 +189,11 @@ activate_sort (GtkColumnViewTitle *self)
+ 
+   view = gtk_column_view_column_get_column_view (self->column);
+   view_sorter = GTK_COLUMN_VIEW_SORTER (gtk_column_view_get_sorter (view));
+-  gtk_column_view_sorter_add_column (view_sorter, self->column);
++  if (gtk_column_view_sorter_get_primary_sort_column (view_sorter) == self->column &&
++      gtk_column_view_sorter_get_primary_sort_order (view_sorter) == GTK_SORT_ASCENDING)
++    direction = GTK_SORT_DESCENDING;
++
++  gtk_column_view_add_sort_column (view, self->column, direction);
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/sorter.c b/testsuite/gtk/sorter.c
+index 1d0895c7a28fabc589ab9f3852e7076bf93c387b..d5b1ec8919e3aecaff05f6e9c65199f1014b69a7 100644
+--- a/testsuite/gtk/sorter.c
++++ b/testsuite/gtk/sorter.c
+@@ -802,6 +802,101 @@ test_multi_buildable (void)
+   g_object_unref (builder);
+ }
+ 
++static int
++compare_quotient (gconstpointer item1,
++                  gconstpointer item2,
++                  gpointer      divisor)
++{
++  guint n1 = get_number (G_OBJECT (item1)) / GPOINTER_TO_UINT (divisor);
++  guint n2 = get_number (G_OBJECT (item2)) / GPOINTER_TO_UINT (divisor);
++
++  return n1 - n2;
++}
++
++static GtkColumnViewColumn *
++append_sorted_column (GtkColumnView *view,
++                      guint          divisor)
++{
++  GtkSorter *sorter;
++  GtkColumnViewColumn *column;
++
++  sorter = GTK_SORTER (gtk_custom_sorter_new (compare_quotient, GUINT_TO_POINTER (divisor), NULL));
++  column = gtk_column_view_column_new (NULL, NULL);
++  gtk_column_view_column_set_sorter (column, sorter);
++  gtk_column_view_append_column (view, column);
++  g_object_unref (column);
++  g_object_unref (sorter);
++
++  return column;
++}
++
++static void
++assert_sort_columns (GtkColumnView       *view,
++                     GtkColumnViewColumn *first,
++                     GtkSortType          first_order,
++                     GtkColumnViewColumn *second,
++                     GtkSortType          second_order)
++{
++  GtkColumnViewSorter *sorter = GTK_COLUMN_VIEW_SORTER (gtk_column_view_get_sorter (view));
++  GtkSortType order;
++
++  g_assert_cmpuint (gtk_column_view_sorter_get_n_sort_columns (sorter), ==, second ? 2 : 1);
++  g_assert_true (gtk_column_view_sorter_get_primary_sort_column (sorter) == first);
++  g_assert_cmpint (gtk_column_view_sorter_get_primary_sort_order (sorter), ==, first_order);
++
++  if (second)
++    {
++      g_assert_true (gtk_column_view_sorter_get_nth_sort_column (sorter, 1, &order) == second);
++      g_assert_cmpint (order, ==, second_order);
++    }
++}
++
++static void
++test_column_view_add_sort_column (void)
++{
++  GtkColumnView *view;
++  GtkColumnViewColumn *tens, *units, *unsortable;
++  GtkSortListModel *model;
++
++  gtk_init ();
++
++  view = GTK_COLUMN_VIEW (g_object_ref_sink (gtk_column_view_new (NULL)));
++  tens = append_sorted_column (view, 10);
++  units = append_sorted_column (view, 1);
++  unsortable = gtk_column_view_column_new (NULL, NULL);
++  gtk_column_view_append_column (view, unsortable);
++  g_object_unref (unsortable);
++
++  model = new_model (20, gtk_column_view_get_sorter (view));
++
++  gtk_column_view_add_sort_column (view, units, GTK_SORT_DESCENDING);
++  assert_sort_columns (view, units, GTK_SORT_DESCENDING, NULL, 0);
++  assert_model (model, "20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1");
++
++  /* The column that the view was sorted by decides between equal rows */
++  gtk_column_view_add_sort_column (view, tens, GTK_SORT_ASCENDING);
++  assert_sort_columns (view, tens, GTK_SORT_ASCENDING, units, GTK_SORT_DESCENDING);
++  assert_model (model, "9 8 7 6 5 4 3 2 1 19 18 17 16 15 14 13 12 11 10 20");
++
++  gtk_column_view_add_sort_column (view, tens, GTK_SORT_DESCENDING);
++  assert_sort_columns (view, tens, GTK_SORT_DESCENDING, units, GTK_SORT_DESCENDING);
++  assert_model (model, "20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1");
++
++  /* A column that is already part of the sorting moves to the front */
++  gtk_column_view_add_sort_column (view, units, GTK_SORT_ASCENDING);
++  assert_sort_columns (view, units, GTK_SORT_ASCENDING, tens, GTK_SORT_DESCENDING);
++  assert_model (model, "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20");
++
++  gtk_column_view_add_sort_column (view, unsortable, GTK_SORT_ASCENDING);
++  assert_sort_columns (view, units, GTK_SORT_ASCENDING, tens, GTK_SORT_DESCENDING);
++
++  gtk_column_view_sort_by_column (view, tens, GTK_SORT_ASCENDING);
++  assert_sort_columns (view, tens, GTK_SORT_ASCENDING, NULL, 0);
++
++  g_object_unref (model);
++  g_object_unref (view);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -829,6 +924,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/sorter/multi/changes", test_multi_changes);
+   g_test_add_func ("/sorter/multi/buildable", test_multi_buildable);
+   g_test_add_func ("/sorter/stable", test_stable);
++  g_test_add_func ("/sorter/column-view/add-sort-column", test_column_view_add_sort_column);
+ 
+   return g_test_run ();
+ }
