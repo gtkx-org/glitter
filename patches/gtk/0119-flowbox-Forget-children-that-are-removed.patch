@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:43:42 +0100
+Subject: [PATCH] flowbox: Forget children that are removed
+
+A child kept its place in the list of the flow box after it was removed,
+or after the flow box was destroyed, so gtk_flow_box_child_get_index()
+read freed memory. The flow box kept pointers to a removed child as
+well, and used the freed child when the one with the cursor was toggled.
+
+Clear the pointers on both sides. Tests included.
+
+Packet: gtk-flow-box-removed-child
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkflowbox.c b/gtk/gtkflowbox.c
+index f24d951004f3444aaca25bee9da9e32d48780df1..aa80700a48b872d55ed2cbf55a1aab6f03863066 100644
+--- a/gtk/gtkflowbox.c
++++ b/gtk/gtkflowbox.c
+@@ -3144,8 +3144,15 @@ gtk_flow_box_remove (GtkFlowBox *box,
+     priv->active_child = NULL;
+   if (child == priv->selected_child)
+     priv->selected_child = NULL;
++  if (child == priv->cursor_child)
++    priv->cursor_child = NULL;
++  if (child == priv->rubberband_first)
++    priv->rubberband_first = NULL;
++  if (child == priv->rubberband_last)
++    priv->rubberband_last = NULL;
+ 
+   g_sequence_remove (CHILD_PRIV (child)->iter);
++  CHILD_PRIV (child)->iter = NULL;
+   gtk_widget_unparent (GTK_WIDGET (child));
+ 
+   if (was_visible && gtk_widget_get_visible (GTK_WIDGET (box)))
+@@ -3641,11 +3648,22 @@ gtk_flow_box_dispose (GObject *obj)
+   for (iter = g_sequence_get_begin_iter (priv->children);
+        !g_sequence_iter_is_end (iter);
+        iter = g_sequence_iter_next (iter))
+-    gtk_widget_unparent (g_sequence_get (iter));
++    {
++      GtkFlowBoxChild *child = g_sequence_get (iter);
++
++      CHILD_PRIV (child)->iter = NULL;
++      gtk_widget_unparent (GTK_WIDGET (child));
++    }
+ 
+   g_sequence_remove_range (g_sequence_get_begin_iter (priv->children),
+                            g_sequence_get_end_iter (priv->children));
+ 
++  priv->cursor_child = NULL;
++  priv->selected_child = NULL;
++  priv->active_child = NULL;
++  priv->rubberband_first = NULL;
++  priv->rubberband_last = NULL;
++
+   g_clear_object (&priv->hadjustment);
+   g_clear_object (&priv->vadjustment);
+ 
+diff --git a/testsuite/gtk/flowbox.c b/testsuite/gtk/flowbox.c
+index feb57667e017514dcb93bee69c8db67b42c3756e..56c25814b86fc3ec2097b74f10ccaceef3f541ff 100644
+--- a/testsuite/gtk/flowbox.c
++++ b/testsuite/gtk/flowbox.c
+@@ -109,6 +109,49 @@ test_destroy_children (void)
+   g_assert_true (checked);
+ }
+ 
++static void
++test_removed_child_index (void)
++{
++  GtkWidget *box = g_object_ref_sink (gtk_flow_box_new ());
++  GtkWidget *child1 = g_object_ref_sink (gtk_flow_box_child_new ());
++  GtkWidget *child2 = g_object_ref_sink (gtk_flow_box_child_new ());
++
++  gtk_flow_box_append (GTK_FLOW_BOX (box), child1);
++  gtk_flow_box_append (GTK_FLOW_BOX (box), child2);
++  g_assert_cmpint (gtk_flow_box_child_get_index (GTK_FLOW_BOX_CHILD (child2)), ==, 1);
++
++  gtk_flow_box_remove (GTK_FLOW_BOX (box), child1);
++  g_assert_cmpint (gtk_flow_box_child_get_index (GTK_FLOW_BOX_CHILD (child1)), ==, -1);
++
++  g_object_unref (box);
++  g_assert_cmpint (gtk_flow_box_child_get_index (GTK_FLOW_BOX_CHILD (child2)), ==, -1);
++
++  g_object_unref (child1);
++  g_object_unref (child2);
++}
++
++static void
++test_removed_cursor_child (void)
++{
++  GtkWidget *box = g_object_ref_sink (gtk_flow_box_new ());
++  GtkFlowBoxChild *child;
++  gboolean handled;
++
++  gtk_flow_box_append (GTK_FLOW_BOX (box), gtk_label_new ("First"));
++  gtk_flow_box_append (GTK_FLOW_BOX (box), gtk_label_new ("Second"));
++  child = g_object_ref (gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (box), 0));
++
++  g_signal_emit_by_name (box, "move-cursor", GTK_MOVEMENT_BUFFER_ENDS, -1, FALSE, FALSE, &handled);
++  gtk_flow_box_unselect_all (GTK_FLOW_BOX (box));
++  gtk_flow_box_remove (GTK_FLOW_BOX (box), GTK_WIDGET (child));
++
++  g_signal_emit_by_name (box, "toggle-cursor-child");
++  g_assert_false (gtk_flow_box_child_is_selected (child));
++
++  g_object_unref (child);
++  g_object_unref (box);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -117,6 +160,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/flowbox/measure-crash", test_measure_crash);
+   g_test_add_func ("/flowbox/dispose-callbacks", test_dispose_callbacks);
+   g_test_add_func ("/flowbox/destroy-children", test_destroy_children);
++  g_test_add_func ("/flowbox/removed-child-index", test_removed_child_index);
++  g_test_add_func ("/flowbox/removed-cursor-child", test_removed_cursor_child);
+ 
+   return g_test_run ();
+ }

@@ -1,0 +1,307 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:42:00 +0100
+Subject: [PATCH] Clear all pointers to children in dispose
+
+GtkCalendar, GtkColorDialogButton, GtkExpander, GtkFontChooserWidget,
+GtkFontDialogButton, GtkHeaderBar, GtkShortcutsSection and
+GtkTreeViewColumn release their child in dispose, but kept pointers to
+the widgets inside of it. Changing one of them in a destroy handler, or
+while something still referenced it, used freed widgets.
+
+Clear these pointers too. Tests included.
+
+Packet: gtk-children-after-dispose
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkshortcutssection.c b/gtk/deprecated/gtkshortcutssection.c
+index 1e03168eab16227a2de8b8abd9d57b6453f651af..24d87bcc84658caa6d158e5d05c08fe693c7a640 100644
+--- a/gtk/deprecated/gtkshortcutssection.c
++++ b/gtk/deprecated/gtkshortcutssection.c
+@@ -204,6 +204,9 @@ gtk_shortcuts_section_dispose (GObject *object)
+   g_clear_pointer ((GtkWidget **)&self->stack, gtk_widget_unparent);
+   g_clear_pointer (&self->footer, gtk_widget_unparent);
+ 
++  self->switcher = NULL;
++  self->show_all = NULL;
++
+   g_list_free (self->groups);
+   self->groups = NULL;
+ 
+diff --git a/gtk/deprecated/gtktreeviewcolumn.c b/gtk/deprecated/gtktreeviewcolumn.c
+index f4fe30c7494dab7c4c845fd3e95edaa64b545fe7..6829a4d38cc9fb8328572bb9c13eed055657e6fb 100644
+--- a/gtk/deprecated/gtktreeviewcolumn.c
++++ b/gtk/deprecated/gtktreeviewcolumn.c
+@@ -508,6 +508,9 @@ gtk_tree_view_column_dispose (GObject *object)
+ 
+   g_clear_object (&priv->button);
+ 
++  priv->frame = NULL;
++  priv->arrow = NULL;
++
+   G_OBJECT_CLASS (gtk_tree_view_column_parent_class)->dispose (object);
+ }
+ 
+diff --git a/gtk/gtkcalendar.c b/gtk/gtkcalendar.c
+index dbf38a84b5199c1cd52c3eac1a15c773ee401871..ea24c1b0fcb79b36300cde58d5c87e63b9c8fe46 100644
+--- a/gtk/gtkcalendar.c
++++ b/gtk/gtkcalendar.c
+@@ -362,6 +362,13 @@ gtk_calendar_dispose (GObject *object)
+   g_clear_pointer (&calendar->header_box, gtk_widget_unparent);
+   g_clear_pointer (&calendar->grid, gtk_widget_unparent);
+ 
++  calendar->year_label = NULL;
++  calendar->month_name_stack = NULL;
++  memset (calendar->arrow_widgets, 0, sizeof (calendar->arrow_widgets));
++  memset (calendar->day_name_labels, 0, sizeof (calendar->day_name_labels));
++  memset (calendar->week_number_labels, 0, sizeof (calendar->week_number_labels));
++  memset (calendar->day_number_labels, 0, sizeof (calendar->day_number_labels));
++
+   G_OBJECT_CLASS (gtk_calendar_parent_class)->dispose (object);
+ }
+ 
+diff --git a/gtk/gtkcolordialogbutton.c b/gtk/gtkcolordialogbutton.c
+index 3d0d2b2c1e37042e85c77e676d79d52a4fae8965..b8cec566f375bd240fb022a92d530bebd1d69ce1 100644
+--- a/gtk/gtkcolordialogbutton.c
++++ b/gtk/gtkcolordialogbutton.c
+@@ -233,6 +233,8 @@ gtk_color_dialog_button_dispose (GObject *object)
+ 
+   g_clear_pointer (&self->button, gtk_widget_unparent);
+ 
++  self->swatch = NULL;
++
+   G_OBJECT_CLASS (gtk_color_dialog_button_parent_class)->dispose (object);
+ }
+ 
+@@ -544,8 +546,6 @@ void
+ gtk_color_dialog_button_set_rgba (GtkColorDialogButton *self,
+                                   const GdkRGBA        *color)
+ {
+-  char *text;
+-
+   g_return_if_fail (GTK_IS_COLOR_DIALOG_BUTTON (self));
+   g_return_if_fail (color != NULL);
+ 
+@@ -553,13 +553,19 @@ gtk_color_dialog_button_set_rgba (GtkColorDialogButton *self,
+     return;
+ 
+   self->color = *color;
+-  gtk_color_swatch_set_rgba (GTK_COLOR_SWATCH (self->swatch), color);
+ 
+-  text = accessible_color_name (color);
+-  gtk_accessible_update_property (GTK_ACCESSIBLE (self->swatch),
+-                                  GTK_ACCESSIBLE_PROPERTY_LABEL, text,
+-                                  -1);
+-  g_free (text);
++  if (self->swatch)
++    {
++      char *text;
++
++      gtk_color_swatch_set_rgba (GTK_COLOR_SWATCH (self->swatch), color);
++
++      text = accessible_color_name (color);
++      gtk_accessible_update_property (GTK_ACCESSIBLE (self->swatch),
++                                      GTK_ACCESSIBLE_PROPERTY_LABEL, text,
++                                      -1);
++      g_free (text);
++    }
+ 
+   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_RGBA]);
+ }
+diff --git a/gtk/gtkexpander.c b/gtk/gtkexpander.c
+index e392e78b5cb7ea45cc9dee02a9cf507cf2fa55f4..09e5611365b84148b79144f4a10c59d9cb32dc7e 100644
+--- a/gtk/gtkexpander.c
++++ b/gtk/gtkexpander.c
+@@ -583,6 +583,7 @@ gtk_expander_dispose (GObject *object)
+       gtk_widget_unparent (expander->box);
+       expander->box = NULL;
+       expander->child = NULL;
++      expander->title_widget = NULL;
+       expander->label_widget = NULL;
+       expander->arrow_widget = NULL;
+     }
+diff --git a/gtk/gtkfontchooserwidget.c b/gtk/gtkfontchooserwidget.c
+index 191bd80e9138ec46006764588643c052c37e98f8..e5aed506aebdea4462582594d1069578fcc1a307 100644
+--- a/gtk/gtkfontchooserwidget.c
++++ b/gtk/gtkfontchooserwidget.c
+@@ -846,6 +846,8 @@ gtk_font_chooser_widget_dispose (GObject *object)
+   g_clear_pointer (&self->stack, gtk_widget_unparent);
+   g_clear_object (&self->language_selection); 
+   g_clear_pointer (&self->language_table, g_hash_table_unref);
++  g_clear_list (&self->feature_items, g_free);
++  g_hash_table_remove_all (self->axes);
+ 
+   G_OBJECT_CLASS (gtk_font_chooser_widget_parent_class)->dispose (object);
+ }
+@@ -1378,8 +1380,6 @@ gtk_font_chooser_widget_finalize (GObject *object)
+ 
+   g_object_unref (fontchooser->tweak_action);
+ 
+-  g_list_free_full (fontchooser->feature_items, g_free);
+-
+   g_hash_table_unref (fontchooser->axes);
+ 
+   g_free (fontchooser->font_features);
+diff --git a/gtk/gtkfontdialogbutton.c b/gtk/gtkfontdialogbutton.c
+index a1ef396704b7703c9de5d2d1ac0e23c20567f095..ea348f3c3e18559e79c4a4cd36f4ba67157c0199 100644
+--- a/gtk/gtkfontdialogbutton.c
++++ b/gtk/gtkfontdialogbutton.c
+@@ -266,6 +266,10 @@ gtk_font_dialog_button_dispose (GObject *object)
+ 
+   g_clear_pointer (&self->button, gtk_widget_unparent);
+ 
++  self->font_label = NULL;
++  self->size_label = NULL;
++  self->font_size_box = NULL;
++
+   G_OBJECT_CLASS (gtk_font_dialog_button_parent_class)->dispose (object);
+ }
+ 
+diff --git a/gtk/gtkheaderbar.c b/gtk/gtkheaderbar.c
+index f7a678f08de3851f1e84345748a957a304956325..63b2d2759d9a9585f130b25e0f9e3689d5ed64bb 100644
+--- a/gtk/gtkheaderbar.c
++++ b/gtk/gtkheaderbar.c
+@@ -390,8 +390,12 @@ gtk_header_bar_dispose (GObject *object)
+ 
+   bar->title_widget = NULL;
+   bar->title_label = NULL;
++  bar->center_box = NULL;
+   bar->start_box = NULL;
+   bar->end_box = NULL;
++  bar->start_window_controls = NULL;
++  bar->end_window_controls = NULL;
++  bar->track_default_decoration = FALSE;
+ 
+   g_clear_pointer (&bar->handle, gtk_widget_unparent);
+ 
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 7a98c283ac7a31a35481ef991170cddedf3d3888..2cad9cba557ed7b96099358658939399134469a4 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -273,6 +273,113 @@ test_shortcuts_window_replaced_child (void)
+ 
+ G_GNUC_END_IGNORE_DEPRECATIONS
+ 
++static void
++test_header_bar_set_after_dispose (void)
++{
++  GtkWidget *bar = g_object_ref_sink (gtk_header_bar_new ());
++  GtkWidget *title = g_object_ref_sink (gtk_label_new ("Title"));
++  GtkWidget *center_box;
++  GLogLevelFlags fatal_mask;
++
++  gtk_header_bar_set_title_widget (GTK_HEADER_BAR (bar), title);
++  center_box = g_object_ref (gtk_widget_get_parent (title));
++
++  g_object_run_dispose (G_OBJECT (bar));
++  gtk_center_box_set_center_widget (GTK_CENTER_BOX (center_box), NULL);
++
++  fatal_mask = g_log_set_always_fatal (G_LOG_FATAL_MASK);
++  gtk_header_bar_set_title_widget (GTK_HEADER_BAR (bar), title);
++  g_assert_null (gtk_widget_get_parent (title));
++  g_log_set_always_fatal (fatal_mask);
++
++  g_object_unref (bar);
++  g_object_unref (center_box);
++  g_object_unref (title);
++}
++
++static void
++test_expander_set_after_dispose (void)
++{
++  GtkWidget *expander = g_object_ref_sink (gtk_expander_new ("Label"));
++  GtkWidget *title = g_object_ref (gtk_widget_get_parent (gtk_expander_get_label_widget (GTK_EXPANDER (expander))));
++  GtkWidget *label = g_object_ref_sink (gtk_label_new ("Other label"));
++  GLogLevelFlags fatal_mask;
++
++  g_object_run_dispose (G_OBJECT (expander));
++
++  fatal_mask = g_log_set_always_fatal (G_LOG_FATAL_MASK);
++  gtk_expander_set_label_widget (GTK_EXPANDER (expander), label);
++  g_assert_null (gtk_widget_get_parent (label));
++  g_log_set_always_fatal (fatal_mask);
++
++  g_object_unref (expander);
++  g_object_unref (title);
++  g_object_unref (label);
++}
++
++static void
++test_calendar_set_after_dispose (void)
++{
++  GtkWidget *calendar = g_object_ref_sink (gtk_calendar_new ());
++  GtkWidget *grid = gtk_widget_get_last_child (calendar);
++  GtkWidget *day_name = g_object_ref (gtk_grid_get_child_at (GTK_GRID (grid), 1, 0));
++  GLogLevelFlags fatal_mask;
++
++  g_object_run_dispose (G_OBJECT (calendar));
++
++  fatal_mask = g_log_set_always_fatal (G_LOG_FATAL_MASK);
++  gtk_calendar_set_show_day_names (GTK_CALENDAR (calendar), FALSE);
++  g_assert_true (gtk_widget_get_visible (day_name));
++  g_log_set_always_fatal (fatal_mask);
++
++  g_object_unref (calendar);
++  g_object_unref (day_name);
++}
++
++static void
++test_color_dialog_button_set_after_dispose (void)
++{
++  GtkWidget *button = g_object_ref_sink (gtk_color_dialog_button_new (NULL));
++  GtkWidget *swatch = g_object_ref (gtk_button_get_child (GTK_BUTTON (gtk_widget_get_first_child (button))));
++  const GdkRGBA red = { 1, 0, 0, 1 };
++  GdkRGBA *color;
++  GLogLevelFlags fatal_mask;
++
++  g_object_run_dispose (G_OBJECT (button));
++
++  fatal_mask = g_log_set_always_fatal (G_LOG_FATAL_MASK);
++  gtk_color_dialog_button_set_rgba (GTK_COLOR_DIALOG_BUTTON (button), &red);
++  g_object_get (swatch, "rgba", &color, NULL);
++  g_assert_false (gdk_rgba_equal (color, &red));
++  g_log_set_always_fatal (fatal_mask);
++
++  gdk_rgba_free (color);
++  g_object_unref (button);
++  g_object_unref (swatch);
++}
++
++static void
++test_font_dialog_button_set_after_dispose (void)
++{
++  GtkWidget *button = g_object_ref_sink (gtk_font_dialog_button_new (NULL));
++  GtkWidget *box = gtk_button_get_child (GTK_BUTTON (gtk_widget_get_first_child (button)));
++  GtkWidget *label = g_object_ref (gtk_widget_get_first_child (box));
++  PangoFontDescription *serif = pango_font_description_from_string ("Serif 12");
++  GLogLevelFlags fatal_mask;
++
++  gtk_label_set_label (GTK_LABEL (label), "Font");
++  g_object_run_dispose (G_OBJECT (button));
++
++  fatal_mask = g_log_set_always_fatal (G_LOG_FATAL_MASK);
++  gtk_font_dialog_button_set_font_desc (GTK_FONT_DIALOG_BUTTON (button), serif);
++  g_log_set_always_fatal (fatal_mask);
++  g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (label)), ==, "Font");
++
++  pango_font_description_free (serif);
++  g_object_unref (button);
++  g_object_unref (label);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -291,6 +398,11 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/printunixdialog/settings-after-dispose", test_print_dialog_settings_after_dispose);
+ #endif
+   g_test_add_func ("/regression/shortcutswindow/replaced-child", test_shortcuts_window_replaced_child);
++  g_test_add_func ("/regression/headerbar/set-after-dispose", test_header_bar_set_after_dispose);
++  g_test_add_func ("/regression/expander/set-after-dispose", test_expander_set_after_dispose);
++  g_test_add_func ("/regression/calendar/set-after-dispose", test_calendar_set_after_dispose);
++  g_test_add_func ("/regression/colordialogbutton/set-after-dispose", test_color_dialog_button_set_after_dispose);
++  g_test_add_func ("/regression/fontdialogbutton/set-after-dispose", test_font_dialog_button_set_after_dispose);
+ 
+   return g_test_run ();
+ }

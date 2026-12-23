@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 00:29:09 +0100
+Subject: [PATCH] textview: Handle NULL buffer resets
+
+Setting a text view's buffer to NULL detaches it from the layout until
+the default buffer is created lazily. Cursor visibility updates during
+that interval dereference the missing layout buffer.
+
+Skip cursor invalidation while the layout is detached.
+Cover setter and property resets as well as cursor visibility changes.
+
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10527
+Applied-Upstream: main, commit:0a8f0d71ecea51ba6a831b4404c3efcedfb33777
+
+diff --git a/gtk/gtktextlayout.c b/gtk/gtktextlayout.c
+index f938c0db65dafe0a61554546a8abb10fa4cda8d0..266b067ba9bda9e5c8967acab4a7c3a86bbc9426 100644
+--- a/gtk/gtktextlayout.c
++++ b/gtk/gtktextlayout.c
+@@ -536,6 +536,9 @@ gtk_text_layout_set_cursor_visible (GtkTextLayout *layout,
+ 
+       layout->cursor_visible = cursor_visible;
+ 
++      if (layout->buffer == NULL)
++        return;
++
+       /* Now queue a redraw on the paragraph containing the cursor
+        */
+       gtk_text_buffer_get_iter_at_mark (layout->buffer, &iter,
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 2cad9cba557ed7b96099358658939399134469a4..494c7cf3ada86388aca7ebdf66664656fc891181 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -380,6 +380,60 @@ test_font_dialog_button_set_after_dispose (void)
+   g_object_unref (label);
+ }
+ 
++static void
++test_text_view_reset_buffer (gconstpointer use_property)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkTextView *view = GTK_TEXT_VIEW (gtk_text_view_new ());
++  GtkTextBuffer *original = g_object_ref (gtk_text_view_get_buffer (view));
++  GtkTextBuffer *replacement;
++  GtkTextIter iter;
++  GdkRectangle rect;
++
++  gtk_widget_set_focusable (GTK_WIDGET (view), FALSE);
++  gtk_text_buffer_set_text (original, "First paragraph\nSecond paragraph", -1);
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (view));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (GTK_WIDGET (view));
++
++  if (use_property)
++    g_object_set (view, "buffer", NULL, NULL);
++  else
++    gtk_text_view_set_buffer (view, NULL);
++
++  gtk_test_widget_wait_for_draw (GTK_WIDGET (view));
++  replacement = gtk_text_view_get_buffer (view);
++  g_assert_true (replacement != original);
++  g_assert_cmpint (gtk_text_buffer_get_char_count (replacement), ==, 0);
++
++  gtk_text_buffer_set_text (replacement, "Replacement", -1);
++  gtk_text_buffer_get_start_iter (replacement, &iter);
++  gtk_text_view_get_iter_location (view, &iter, &rect);
++  g_assert_cmpint (rect.height, >, 0);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (original);
++}
++
++static void
++test_text_view_detached_layout_cursor (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkTextView *view = GTK_TEXT_VIEW (gtk_text_view_new ());
++
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (view));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (GTK_WIDGET (view));
++
++  gtk_window_set_focus (GTK_WINDOW (window), GTK_WIDGET (view));
++  g_assert_true (gtk_widget_is_focus (GTK_WIDGET (view)));
++
++  gtk_text_view_set_buffer (view, NULL);
++  gtk_window_set_focus (GTK_WINDOW (window), NULL);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -403,6 +457,9 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/calendar/set-after-dispose", test_calendar_set_after_dispose);
+   g_test_add_func ("/regression/colordialogbutton/set-after-dispose", test_color_dialog_button_set_after_dispose);
+   g_test_add_func ("/regression/fontdialogbutton/set-after-dispose", test_font_dialog_button_set_after_dispose);
++  g_test_add_data_func ("/regression/textview/reset-buffer", NULL, test_text_view_reset_buffer);
++  g_test_add_data_func ("/regression/textview/reset-buffer-property", GINT_TO_POINTER (1), test_text_view_reset_buffer);
++  g_test_add_func ("/regression/textview/detached-layout-cursor", test_text_view_detached_layout_cursor);
+ 
+   return g_test_run ();
+ }

@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:48:01 +0100
+Subject: [PATCH] textlayout: Forget the cursor line when the buffer is unset
+
+The layout kept a pointer to the line with the cursor after its buffer
+was unset, which frees the line. The next change of the overwrite mode
+or of the editable state read the freed line.
+
+Clear the pointer with the buffer. Test included.
+
+Packet: gtk-text-layout-cursor-line
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextlayout.c b/gtk/gtktextlayout.c
+index 266b067ba9bda9e5c8967acab4a7c3a86bbc9426..4c1745b256d388d6e1df54f92754765dec4730a2 100644
+--- a/gtk/gtktextlayout.c
++++ b/gtk/gtktextlayout.c
+@@ -332,6 +332,7 @@ gtk_text_layout_set_buffer (GtkTextLayout *layout,
+ 
+       g_object_unref (layout->buffer);
+       layout->buffer = NULL;
++      GTK_TEXT_LAYOUT_GET_PRIVATE (layout)->cursor_line = NULL;
+     }
+ 
+   if (buffer)
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 494c7cf3ada86388aca7ebdf66664656fc891181..c26abd6bb5deba1d49b54c6bf7c35377e29662bd 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -434,6 +434,23 @@ test_text_view_detached_layout_cursor (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_text_view_overwrite_without_buffer (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkTextView *view = GTK_TEXT_VIEW (gtk_text_view_new ());
++
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (view));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (GTK_WIDGET (view));
++
++  gtk_text_view_set_buffer (view, NULL);
++  gtk_text_view_set_overwrite (view, TRUE);
++  g_assert_true (gtk_text_view_get_overwrite (view));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -460,6 +477,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/regression/textview/reset-buffer", NULL, test_text_view_reset_buffer);
+   g_test_add_data_func ("/regression/textview/reset-buffer-property", GINT_TO_POINTER (1), test_text_view_reset_buffer);
+   g_test_add_func ("/regression/textview/detached-layout-cursor", test_text_view_detached_layout_cursor);
++  g_test_add_func ("/regression/textview/overwrite-without-buffer", test_text_view_overwrite_without_buffer);
+ 
+   return g_test_run ();
+ }

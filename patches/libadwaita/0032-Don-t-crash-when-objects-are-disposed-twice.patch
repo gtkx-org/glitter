@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 00:04:59 +0100
+Subject: [PATCH] Don't crash when objects are disposed twice
+
+AdwToggleGroup and AdwSidebarSection read the length of a list that they
+had already released, and AdwShortcutsSection freed its title again. The
+title could also be read after it was freed.
+
+Only release what is still there. Tests included.
+
+Packet: adw-disposed-twice
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-shortcuts-section.c b/src/adw-shortcuts-section.c
+index c80cdc2cbfbd29b42dded8ab84b5f491e9a40134..f52ac9116701acf567f2c277ec9b3eadbc9fe451 100644
+--- a/src/adw-shortcuts-section.c
++++ b/src/adw-shortcuts-section.c
+@@ -61,7 +61,7 @@ adw_shortcuts_section_dispose (GObject *object)
+   AdwShortcutsSection *self = ADW_SHORTCUTS_SECTION (object);
+ 
+   g_clear_pointer (&self->items, g_ptr_array_unref);
+-  g_free (self->title);
++  g_clear_pointer (&self->title, g_free);
+ 
+   G_OBJECT_CLASS (adw_shortcuts_section_parent_class)->dispose (object);
+ }
+diff --git a/src/adw-sidebar-section.c b/src/adw-sidebar-section.c
+index 281f28245df8920b80106d269a6fcd1e6295bf11..45be52242c3549cf9c572619db8ebcf75533c69c 100644
+--- a/src/adw-sidebar-section.c
++++ b/src/adw-sidebar-section.c
+@@ -332,7 +332,7 @@ adw_sidebar_section_dispose (GObject *object)
+ 
+   self->sidebar = NULL;
+ 
+-  if (self->items_model) {
++  if (self->items && self->items_model) {
+     g_list_model_items_changed (G_LIST_MODEL (self->items_model),
+                                 0, self->items->len, 0);
+     g_object_notify_by_pspec (G_OBJECT (self->items_model), items_props[ITEMS_PROP_N_ITEMS]);
+diff --git a/src/adw-toggle-group.c b/src/adw-toggle-group.c
+index 06a3e528ccee3748091efb003cf3a294b9fb7fe0..ffb332c5d9e5acf3be5a3177ac3ffe2657df8b8d 100644
+--- a/src/adw-toggle-group.c
++++ b/src/adw-toggle-group.c
+@@ -1023,14 +1023,14 @@ adw_toggle_group_dispose (GObject *object)
+   AdwToggleGroup *self = ADW_TOGGLE_GROUP (object);
+   int i;
+ 
+-  for (i = 0; i < self->toggles->len; i++) {
++  for (i = 0; self->toggles && i < self->toggles->len; i++) {
+     AdwToggle *toggle = g_ptr_array_index (self->toggles, i);
+ 
+     g_clear_pointer (&toggle->button, gtk_widget_unparent);
+     g_clear_pointer (&toggle->separator, gtk_widget_unparent);
+   }
+ 
+-  if (self->toggles_model) {
++  if (self->toggles && self->toggles_model) {
+     guint n_toggles = self->toggles->len;
+ 
+     g_ptr_array_set_size (self->toggles, 0);
+diff --git a/tests/meson.build b/tests/meson.build
+index 36ce9f0b711f437029c0b8a80ed7e83f6143682f..47d5b430d30a221b5495c77cb1978e9fa2324b73 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -83,6 +83,7 @@ test_names = [
+   'test-sidebar-item',
+   'test-sidebar-section',
+   'test-shortcut-label',
++  'test-shortcuts-section',
+   'test-spinner',
+   'test-spinner-paintable',
+   'test-spin-row',
+diff --git a/tests/test-shortcuts-section.c b/tests/test-shortcuts-section.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..4411fc15f207e5fa6c922f5865160904999b6364
+--- /dev/null
++++ b/tests/test-shortcuts-section.c
+@@ -0,0 +1,29 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#include <adwaita.h>
++
++static void
++test_adw_shortcuts_section_dispose_twice (void)
++{
++  AdwShortcutsSection *section = adw_shortcuts_section_new ("Section");
++
++  g_object_run_dispose (G_OBJECT (section));
++  g_object_run_dispose (G_OBJECT (section));
++  g_assert_null (adw_shortcuts_section_get_title (section));
++
++  g_assert_finalize_object (section);
++}
++
++int
++main (int   argc,
++      char *argv[])
++{
++  gtk_test_init (&argc, &argv, NULL);
++  adw_init ();
++
++  g_test_add_func ("/Adwaita/ShortcutsSection/dispose_twice", test_adw_shortcuts_section_dispose_twice);
++
++  return g_test_run ();
++}
+diff --git a/tests/test-sidebar-section.c b/tests/test-sidebar-section.c
+index a7aa0f151243223add66625fa124f4713e281b0f..7da0feeed089498a2ab3cc162603f4134877e5a0 100644
+--- a/tests/test-sidebar-section.c
++++ b/tests/test-sidebar-section.c
+@@ -254,6 +254,21 @@ test_adw_sidebar_section_get_sidebar (void)
+   g_assert_finalize_object (section);
+ }
+ 
++static void
++test_adw_sidebar_section_dispose_twice (void)
++{
++  AdwSidebarSection *section = adw_sidebar_section_new ();
++  GListModel *items = adw_sidebar_section_get_items (section);
++
++  adw_sidebar_section_append (section, adw_sidebar_item_new ("Item"));
++
++  g_object_run_dispose (G_OBJECT (section));
++  g_object_run_dispose (G_OBJECT (section));
++
++  g_assert_finalize_object (section);
++  g_assert_finalize_object (items);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -266,6 +281,7 @@ main (int   argc,
+   g_test_add_func("/Adwaita/SidebarSection/add_remove", test_adw_sidebar_section_add_remove);
+   g_test_add_func("/Adwaita/SidebarSection/bind_model", test_adw_sidebar_section_bind_model);
+   g_test_add_func("/Adwaita/SidebarSection/get_sidebar", test_adw_sidebar_section_get_sidebar);
++  g_test_add_func("/Adwaita/SidebarSection/dispose_twice", test_adw_sidebar_section_dispose_twice);
+ 
+   return g_test_run();
+ }
+diff --git a/tests/test-toggle-group.c b/tests/test-toggle-group.c
+index 0fd400564c3ff4218a9df075e52824d1dfb5a9f8..892328873e851e3c1d00e09466531020fc33d348 100644
+--- a/tests/test-toggle-group.c
++++ b/tests/test-toggle-group.c
+@@ -873,6 +873,21 @@ test_adw_toggle_enabled (void)
+   g_assert_finalize_object (toggle);
+ }
+ 
++static void
++test_adw_toggle_group_dispose_twice (void)
++{
++  AdwToggleGroup *group = g_object_ref_sink (ADW_TOGGLE_GROUP (adw_toggle_group_new ()));
++  GtkSelectionModel *toggles = adw_toggle_group_get_toggles (group);
++
++  adw_toggle_group_add (group, adw_toggle_new ());
++
++  g_object_run_dispose (G_OBJECT (group));
++  g_object_run_dispose (G_OBJECT (group));
++
++  g_assert_finalize_object (group);
++  g_assert_finalize_object (toggles);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -898,6 +913,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/Toggle/description", test_adw_toggle_description);
+   g_test_add_func ("/Adwaita/Toggle/child", test_adw_toggle_child);
+   g_test_add_func ("/Adwaita/Toggle/enabled", test_adw_toggle_enabled);
++  g_test_add_func ("/Adwaita/ToggleGroup/dispose_twice", test_adw_toggle_group_dispose_twice);
+ 
+   return g_test_run ();
+ }
