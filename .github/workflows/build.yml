@@ -28,6 +28,11 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Cache the source archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: cache
+          key: sources-${{ hashFiles('sources.json') }}
       - name: Build the archives
         run: JOBS=$(nproc) scripts/build
       - name: Build the test packages
@@ -55,6 +60,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Cache the source archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: cache
+          key: sources-${{ hashFiles('sources.json') }}
       - name: Archive the sources
         run: scripts/archive-sources
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
