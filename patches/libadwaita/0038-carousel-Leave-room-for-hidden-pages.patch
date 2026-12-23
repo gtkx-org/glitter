@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 05:59:20 +0100
+Subject: [PATCH] carousel: Leave room for hidden pages
+
+The position and the page indicators count a hidden page, but the pages after
+it were drawn one page too early. Scrolling to one of them showed an empty
+page. Every layout also leaked a transform for each page that is hidden or
+being removed.
+
+Leave the space of a hidden page empty, and only create the transforms that
+are used.
+
+Test included.
+
+Packet: adw-carousel-hidden-page
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-carousel.c b/src/adw-carousel.c
+index 2ca62a8e526aaa02a555a61e231463c4214aa3a4..45d6962348053c210d0ed4df890371fd9e87916c 100644
+--- a/src/adw-carousel.c
++++ b/src/adw-carousel.c
+@@ -868,24 +868,22 @@ adw_carousel_size_allocate (GtkWidget *widget,
+ 
+   for (children = self->children; children; children = children->next) {
+     ChildInfo *child_info = children->data;
+-    GskTransform *transform = gsk_transform_new ();
+ 
+-    if (!child_info->removing) {
+-      if (!gtk_widget_get_visible (child_info->widget))
+-        continue;
++    if (!child_info->removing && gtk_widget_get_visible (child_info->widget)) {
++      GskTransform *transform;
+ 
+       if (self->orientation == GTK_ORIENTATION_VERTICAL) {
+         child_info->position = y;
+         child_info->visible = child_info->position < height &&
+                               child_info->position + child_height > 0;
+ 
+-        transform = gsk_transform_translate (transform, &GRAPHENE_POINT_INIT (0, child_info->position));
++        transform = gsk_transform_translate (NULL, &GRAPHENE_POINT_INIT (0, child_info->position));
+       } else {
+         child_info->position = x;
+         child_info->visible = child_info->position < width &&
+                               child_info->position + child_width > 0;
+ 
+-        transform = gsk_transform_translate (transform, &GRAPHENE_POINT_INIT (child_info->position, 0));
++        transform = gsk_transform_translate (NULL, &GRAPHENE_POINT_INIT (child_info->position, 0));
+       }
+ 
+       gtk_widget_allocate (child_info->widget, child_width, child_height, baseline, transform);
+diff --git a/tests/test-carousel.c b/tests/test-carousel.c
+index 63c3f924ebad5be6041c6da332b37a1cfc3a00e9..30370509207291066f395c87d2e3e6e67bf18774 100644
+--- a/tests/test-carousel.c
++++ b/tests/test-carousel.c
+@@ -407,6 +407,33 @@ test_adw_carousel_reorder_while_removing (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_adw_carousel_hidden_page (void)
++{
++  AdwCarousel *carousel = g_object_ref_sink (ADW_CAROUSEL (adw_carousel_new ()));
++  GtkWidget *child1, *child2, *child3;
++  graphene_rect_t bounds;
++
++  child1 = gtk_label_new ("");
++  child2 = gtk_label_new ("");
++  child3 = gtk_label_new ("");
++  gtk_widget_set_size_request (child1, 100, 100);
++
++  adw_carousel_append (carousel, child1);
++  adw_carousel_append (carousel, child2);
++  adw_carousel_append (carousel, child3);
++  gtk_widget_set_visible (child2, FALSE);
++  allocate_carousel (carousel);
++
++  adw_carousel_scroll_to (carousel, child3, FALSE);
++  allocate_carousel (carousel);
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 2, DBL_EPSILON));
++  g_assert_true (gtk_widget_compute_bounds (child3, GTK_WIDGET (carousel), &bounds));
++  g_assert_cmpfloat_with_epsilon (bounds.origin.x, 0, 0.01);
++
++  g_assert_finalize_object (carousel);
++}
++
+ static void
+ test_adw_carousel_interactive (void)
+ {
+@@ -564,6 +591,7 @@ main (int   argc,
+   g_test_add_func("/Adwaita/Carousel/reorder", test_adw_carousel_reorder);
+   g_test_add_func("/Adwaita/Carousel/reorder_before_allocate", test_adw_carousel_reorder_before_allocate);
+   g_test_add_func("/Adwaita/Carousel/reorder_while_removing", test_adw_carousel_reorder_while_removing);
++  g_test_add_func("/Adwaita/Carousel/hidden_page", test_adw_carousel_hidden_page);
+   g_test_add_func("/Adwaita/Carousel/interactive", test_adw_carousel_interactive);
+   g_test_add_func("/Adwaita/Carousel/spacing", test_adw_carousel_spacing);
+   g_test_add_func("/Adwaita/Carousel/allow_mouse_drag", test_adw_carousel_allow_mouse_drag);

@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 06:01:00 +0100
+Subject: [PATCH] carousel: Go to the next page while another is being removed
+
+The arrow keys took the position for the number of the page, but a page that
+is being removed still counts for the position. The key then skipped a page,
+stayed on the same one, or printed a critical.
+
+Look up the shown page, as scrolling with the wheel does.
+
+Test included.
+
+Packet: adw-carousel-keyboard-while-removing
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-carousel.c b/src/adw-carousel.c
+index 45d6962348053c210d0ed4df890371fd9e87916c..9b3f8a806df1ed8bbd0e95a3929182a0eb29e9f0 100644
+--- a/src/adw-carousel.c
++++ b/src/adw-carousel.c
+@@ -558,7 +558,7 @@ navigate_to_direction (AdwCarousel            *self,
+   if (n_pages == 0)
+     return FALSE;
+ 
+-  index = round (self->position);
++  index = find_child_index (self, get_page_at_position (self, self->position), FALSE);
+ 
+   switch (direction) {
+   case ADW_NAVIGATION_DIRECTION_BACK:
+diff --git a/tests/test-carousel.c b/tests/test-carousel.c
+index 30370509207291066f395c87d2e3e6e67bf18774..83598f3956c97c563c6948c170ac4aaeb7a20efd 100644
+--- a/tests/test-carousel.c
++++ b/tests/test-carousel.c
+@@ -434,6 +434,64 @@ test_adw_carousel_hidden_page (void)
+   g_assert_finalize_object (carousel);
+ }
+ 
++static void
++press_key (GtkWidget *widget,
++           guint      keyval)
++{
++  GListModel *controllers = gtk_widget_observe_controllers (widget);
++  GtkShortcutTrigger *trigger = gtk_keyval_trigger_new (keyval, 0);
++  guint i, j;
++
++  for (i = 0; i < g_list_model_get_n_items (controllers); i++) {
++    GtkEventController *controller = g_list_model_get_item (controllers, i);
++
++    for (j = 0; GTK_IS_SHORTCUT_CONTROLLER (controller) &&
++                j < g_list_model_get_n_items (G_LIST_MODEL (controller)); j++) {
++      GtkShortcut *shortcut = g_list_model_get_item (G_LIST_MODEL (controller), j);
++
++      if (gtk_shortcut_trigger_equal (gtk_shortcut_get_trigger (shortcut), trigger))
++        gtk_shortcut_action_activate (gtk_shortcut_get_action (shortcut), 0, widget,
++                                      gtk_shortcut_get_arguments (shortcut));
++
++      g_object_unref (shortcut);
++    }
++
++    g_object_unref (controller);
++  }
++
++  g_object_unref (trigger);
++  g_object_unref (controllers);
++}
++
++static void
++test_adw_carousel_keynav_while_removing (void)
++{
++  AdwCarousel *carousel = ADW_CAROUSEL (adw_carousel_new ());
++  GtkWidget *child1, *child2, *child3, *child4, *window;
++
++  child1 = gtk_label_new ("");
++  child2 = gtk_label_new ("");
++  child3 = gtk_label_new ("");
++  child4 = gtk_label_new ("");
++
++  adw_carousel_append (carousel, child1);
++  adw_carousel_append (carousel, child2);
++  adw_carousel_append (carousel, child3);
++  adw_carousel_append (carousel, child4);
++  window = present_carousel (carousel);
++
++  adw_carousel_scroll_to (carousel, child2, FALSE);
++  adw_carousel_set_reveal_duration (carousel, 100);
++  adw_carousel_remove (carousel, child1);
++  press_key (GTK_WIDGET (carousel), GDK_KEY_Right);
++  wait_ms (1000);
++
++  g_assert_true (adw_carousel_get_nth_page (carousel, 1) == child3);
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 1, DBL_EPSILON));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_adw_carousel_interactive (void)
+ {
+@@ -592,6 +650,7 @@ main (int   argc,
+   g_test_add_func("/Adwaita/Carousel/reorder_before_allocate", test_adw_carousel_reorder_before_allocate);
+   g_test_add_func("/Adwaita/Carousel/reorder_while_removing", test_adw_carousel_reorder_while_removing);
+   g_test_add_func("/Adwaita/Carousel/hidden_page", test_adw_carousel_hidden_page);
++  g_test_add_func("/Adwaita/Carousel/keynav_while_removing", test_adw_carousel_keynav_while_removing);
+   g_test_add_func("/Adwaita/Carousel/interactive", test_adw_carousel_interactive);
+   g_test_add_func("/Adwaita/Carousel/spacing", test_adw_carousel_spacing);
+   g_test_add_func("/Adwaita/Carousel/allow_mouse_drag", test_adw_carousel_allow_mouse_drag);
