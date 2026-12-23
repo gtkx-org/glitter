@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 01:14:30 +0100
+Subject: [PATCH] checkbutton, togglebutton: Leave the old group before joining
+ another
+
+A group is a doubly linked list. When a button that was in a group
+joined another one, its old neighbors kept their pointers to it. They
+deselected the button that had left, and wrote to it after it was freed.
+When a button joined its own group again, the list could become a loop,
+and activating a button never returned.
+
+Remove the button from its old group first, as gtk_gesture_group() does.
+Tests included.
+
+Packet: gtk-button-group-change
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcheckbutton.c b/gtk/gtkcheckbutton.c
+index 196f0e128d2c7bbaa61c7f1c192a6a361d5c5f77..4af75a57bc41986c8346dc11f34c0d142f65e580 100644
+--- a/gtk/gtkcheckbutton.c
++++ b/gtk/gtkcheckbutton.c
+@@ -460,6 +460,29 @@ get_group_first (GtkCheckButton *self)
+   return group_first;
+ }
+ 
++static void
++leave_group (GtkCheckButton *self)
++{
++  GtkCheckButtonPrivate *priv = gtk_check_button_get_instance_private (self);
++
++  if (priv->group_prev)
++    {
++      GtkCheckButtonPrivate *prev = gtk_check_button_get_instance_private (priv->group_prev);
++
++      prev->group_next = priv->group_next;
++    }
++
++  if (priv->group_next)
++    {
++      GtkCheckButtonPrivate *next = gtk_check_button_get_instance_private (priv->group_next);
++
++      next->group_prev = priv->group_prev;
++    }
++
++  priv->group_next = NULL;
++  priv->group_prev = NULL;
++}
++
+ static GtkCheckButton *
+ get_group_active_button (GtkCheckButton *self)
+ {
+@@ -1079,19 +1102,7 @@ gtk_check_button_set_group (GtkCheckButton *self,
+ 
+   if (!group)
+     {
+-      if (priv->group_prev)
+-        {
+-          GtkCheckButtonPrivate *p = gtk_check_button_get_instance_private (priv->group_prev);
+-          p->group_next = priv->group_next;
+-        }
+-      if (priv->group_next)
+-        {
+-          GtkCheckButtonPrivate *p = gtk_check_button_get_instance_private (priv->group_next);
+-          p->group_prev = priv->group_prev;
+-        }
+-
+-      priv->group_next = NULL;
+-      priv->group_prev = NULL;
++      leave_group (self);
+ 
+       update_button_role (self, GTK_BUTTON_ROLE_CHECK);
+ 
+@@ -1103,9 +1114,10 @@ gtk_check_button_set_group (GtkCheckButton *self,
+   if (priv->group_next == group)
+     return;
+ 
++  leave_group (self);
++
+   group_priv = gtk_check_button_get_instance_private (group);
+ 
+-  priv->group_prev = NULL;
+   if (group_priv->group_prev)
+     {
+       GtkCheckButtonPrivate *prev = gtk_check_button_get_instance_private (group_priv->group_prev);
+diff --git a/gtk/gtktogglebutton.c b/gtk/gtktogglebutton.c
+index 78ad2b29442342869eabac15ebb8ef0f5662520b..7f53bee3641048b4fa3d3890295be82b6b2d4bb2 100644
+--- a/gtk/gtktogglebutton.c
++++ b/gtk/gtktogglebutton.c
+@@ -261,6 +261,29 @@ get_group_first (GtkToggleButton *self)
+   return group_first;
+ }
+ 
++static void
++leave_group (GtkToggleButton *self)
++{
++  GtkToggleButtonPrivate *priv = gtk_toggle_button_get_instance_private (self);
++
++  if (priv->group_prev)
++    {
++      GtkToggleButtonPrivate *prev = gtk_toggle_button_get_instance_private (priv->group_prev);
++
++      prev->group_next = priv->group_next;
++    }
++
++  if (priv->group_next)
++    {
++      GtkToggleButtonPrivate *next = gtk_toggle_button_get_instance_private (priv->group_next);
++
++      next->group_prev = priv->group_prev;
++    }
++
++  priv->group_next = NULL;
++  priv->group_prev = NULL;
++}
++
+ static void
+ gtk_toggle_button_realize (GtkWidget *widget)
+ {
+@@ -519,19 +542,7 @@ gtk_toggle_button_set_group (GtkToggleButton *toggle_button,
+ 
+   if (!group)
+     {
+-      if (priv->group_prev)
+-        {
+-          GtkToggleButtonPrivate *p = gtk_toggle_button_get_instance_private (priv->group_prev);
+-          p->group_next = priv->group_next;
+-        }
+-      if (priv->group_next)
+-        {
+-          GtkToggleButtonPrivate *p = gtk_toggle_button_get_instance_private (priv->group_next);
+-          p->group_prev = priv->group_prev;
+-        }
+-
+-      priv->group_next = NULL;
+-      priv->group_prev = NULL;
++      leave_group (toggle_button);
+       g_object_notify_by_pspec (G_OBJECT (toggle_button), toggle_button_props[PROP_GROUP]);
+       return;
+     }
+@@ -539,9 +550,10 @@ gtk_toggle_button_set_group (GtkToggleButton *toggle_button,
+   if (priv->group_next == group)
+     return;
+ 
++  leave_group (toggle_button);
++
+   group_priv = gtk_toggle_button_get_instance_private (group);
+ 
+-  priv->group_prev = NULL;
+   if (group_priv->group_prev)
+     {
+       GtkToggleButtonPrivate *prev = gtk_toggle_button_get_instance_private (group_priv->group_prev);
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index d4f116fb7322584a25d7eac40bd3799d4d3be808..e8f3c628969d0eb0bb3533b834698c10251105cc 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -460,6 +460,84 @@ test_dispose_twice (gconstpointer data)
+   g_object_unref (object);
+ }
+ 
++static GtkWidget *
++create_button (GType      type,
++               GtkWidget *group)
++{
++  return g_object_ref_sink (g_object_new (type, "group", group, NULL));
++}
++
++static void
++activate_button (GtkWidget *button)
++{
++  g_object_set (button, "active", TRUE, NULL);
++}
++
++static gboolean
++is_button_active (GtkWidget *button)
++{
++  gboolean active;
++
++  g_object_get (button, "active", &active, NULL);
++
++  return active;
++}
++
++static void
++test_button_change_group (gconstpointer data)
++{
++  GType type = GPOINTER_TO_SIZE (data);
++  GtkWidget *old_group = create_button (type, NULL);
++  GtkWidget *new_group = create_button (type, NULL);
++  GtkWidget *other = create_button (type, old_group);
++  GtkWidget *button = create_button (type, old_group);
++
++  g_object_set (button, "group", new_group, NULL);
++
++  /* The buttons that stay are still a group */
++  activate_button (old_group);
++  activate_button (other);
++  g_assert_false (is_button_active (old_group));
++
++  /* The button is in the new group only */
++  activate_button (button);
++  g_assert_true (is_button_active (other));
++  activate_button (old_group);
++  g_assert_true (is_button_active (button));
++  activate_button (new_group);
++  g_assert_false (is_button_active (button));
++
++  /* The old group does not use the button when it is gone */
++  g_object_unref (button);
++  activate_button (other);
++  g_assert_false (is_button_active (old_group));
++
++  g_object_unref (other);
++  g_object_unref (new_group);
++  g_object_unref (old_group);
++}
++
++static void
++test_button_rejoin_group (gconstpointer data)
++{
++  GType type = GPOINTER_TO_SIZE (data);
++  GtkWidget *group = create_button (type, NULL);
++  GtkWidget *button = create_button (type, group);
++  GtkWidget *other = create_button (type, group);
++
++  g_object_set (button, "group", group, NULL);
++
++  activate_button (button);
++  activate_button (other);
++  g_assert_false (is_button_active (button));
++  activate_button (group);
++  g_assert_false (is_button_active (other));
++
++  g_object_unref (other);
++  g_object_unref (button);
++  g_object_unref (group);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -489,6 +567,10 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/textview/overwrite-without-buffer", test_text_view_overwrite_without_buffer);
+   g_test_add_data_func ("/regression/columnviewsorter/dispose-twice", GSIZE_TO_POINTER (GTK_TYPE_COLUMN_VIEW_SORTER), test_dispose_twice);
+   g_test_add_data_func ("/regression/tooltip/dispose-twice", GSIZE_TO_POINTER (GTK_TYPE_TOOLTIP), test_dispose_twice);
++  g_test_add_data_func ("/regression/checkbutton/change-group", GSIZE_TO_POINTER (GTK_TYPE_CHECK_BUTTON), test_button_change_group);
++  g_test_add_data_func ("/regression/checkbutton/rejoin-group", GSIZE_TO_POINTER (GTK_TYPE_CHECK_BUTTON), test_button_rejoin_group);
++  g_test_add_data_func ("/regression/togglebutton/change-group", GSIZE_TO_POINTER (GTK_TYPE_TOGGLE_BUTTON), test_button_change_group);
++  g_test_add_data_func ("/regression/togglebutton/rejoin-group", GSIZE_TO_POINTER (GTK_TYPE_TOGGLE_BUTTON), test_button_rejoin_group);
+ 
+   return g_test_run ();
+ }

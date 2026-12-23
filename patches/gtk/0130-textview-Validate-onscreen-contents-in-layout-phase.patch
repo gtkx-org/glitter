@@ -1,0 +1,246 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sergey Bugaev <bugaevc@gmail.com>
+Date: Fri, 25 Aug 2023 15:12:12 +0300
+Subject: [PATCH] textview: Validate onscreen contents in layout phase
+
+The code was scheduling the validation of onscreen contents on an idle
+source, running it during snapshot () if the idle source hasn't fired
+by the time snapshot () is called. This is broken, since by snapshot ()
+time all layouting information needs to have been figured out. Do it in
+size_allocate () instead. Instead of scheduling an idle source, just
+call queue_allocate (). Offscreen validation remains scheduled with an
+idle source.
+
+Signed-off-by: Sergey Bugaev <bugaevc@gmail.com>
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/6057
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/6334
+Applied-Upstream: main, commit:6ce88c56117d55c032febd7549f64cd072487fa2
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 206ffd3f6a619f9ff215805b96da634e88359f42..be5ae69f982b0ddb14e6443f163f5437d9ec56b2 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -275,7 +275,6 @@ struct _GtkTextViewPrivate
+   guint in_size_allocate : 1;
+   guint needs_resize : 1;
+ 
+-  guint first_validate_idle;        /* Idle to revalidate onscreen portion, runs before resize */
+   guint incremental_validate_idle;  /* Idle to revalidate offscreen portions, runs after redraw */
+ 
+   /* Mark for drop target */
+@@ -327,7 +326,7 @@ struct _GtkTextViewPrivate
+ 
+   guint accepts_tab : 1;
+ 
+-  /* debug flag - means that we've validated onscreen since the
++  /* whether we've validated onscreen since the
+    * last "invalidate" signal from the layout
+    */
+   guint onscreen_validated : 1;
+@@ -4159,22 +4158,11 @@ gtk_text_view_place_cursor_onscreen (GtkTextView *text_view)
+ }
+ 
+ static void
+-gtk_text_view_remove_validate_idles (GtkTextView *text_view)
++gtk_text_view_remove_validate_idle (GtkTextView *text_view)
+ {
+   GtkTextViewPrivate *priv = text_view->priv;
+ 
+-  if (priv->first_validate_idle != 0)
+-    {
+-      DV (g_print ("Removing first validate idle: %s\n", G_STRLOC));
+-      g_source_remove (priv->first_validate_idle);
+-      priv->first_validate_idle = 0;
+-    }
+-
+-  if (priv->incremental_validate_idle != 0)
+-    {
+-      g_source_remove (priv->incremental_validate_idle);
+-      priv->incremental_validate_idle = 0;
+-    }
++  g_clear_handle_id (&priv->incremental_validate_idle, g_source_remove);
+ }
+ 
+ static void
+@@ -4191,7 +4179,7 @@ gtk_text_view_dispose (GObject *object)
+       g_object_set_data (object, "gtk-emoji-chooser", NULL);
+     }
+ 
+-  gtk_text_view_remove_validate_idles (text_view);
++  gtk_text_view_remove_validate_idle (text_view);
+   gtk_text_view_set_buffer (text_view, NULL);
+   gtk_text_view_destroy_layout (text_view);
+ 
+@@ -5053,19 +5041,16 @@ static void
+ gtk_text_view_flush_first_validate (GtkTextView *text_view)
+ {
+   GtkTextViewPrivate *priv = text_view->priv;
+-
+-  if (priv->first_validate_idle == 0)
+-    return;
++  gboolean onscreen_was_validated = priv->onscreen_validated;
+ 
+   /* Do this first, which means that if an "invalidate"
+-   * occurs during any of this process, a new first_validate_callback
+-   * will be installed, and we'll start again.
++   * occurs during any of this process, onscreen_validated will be set
++   * back to false, and we'll start again.
+    */
+-  DV (g_print ("removing first validate in %s\n", G_STRLOC));
+-  g_source_remove (priv->first_validate_idle);
+-  priv->first_validate_idle = 0;
++  DV (g_print ("resetting onscreen_validated in %s\n", G_STRLOC));
++  priv->onscreen_validated = TRUE;
+ 
+-  /* be sure we have up-to-date screen size set on the
++  /* Make sure we have up-to-date screen size set on the
+    * layout.
+    */
+   gtk_text_view_update_layout_width (text_view);
+@@ -5073,42 +5058,26 @@ gtk_text_view_flush_first_validate (GtkTextView *text_view)
+   /* Bail out if we invalidated stuff; scrolling right away will just
+    * confuse the issue.
+    */
+-  if (priv->first_validate_idle != 0)
++  if (!priv->onscreen_validated)
+     {
+       DV(g_print(">Width change forced requeue ("G_STRLOC")\n"));
++      return;
+     }
+-  else
+-    {
+-      /* scroll to any marks, if that's pending. This can jump us to
+-       * the validation codepath used for scrolling onscreen, if so we
+-       * bail out.  It won't jump if already in that codepath since
+-       * value_changed is not recursive, so also validate if
+-       * necessary.
+-       */
+-      if (!gtk_text_view_flush_scroll (text_view) ||
+-          !priv->onscreen_validated)
+-	gtk_text_view_validate_onscreen (text_view);
+-
+-      DV(g_print(">Leaving first validate idle ("G_STRLOC")\n"));
+-
+-      g_assert (priv->onscreen_validated);
+-    }
+-}
+-
+-static gboolean
+-first_validate_callback (gpointer data)
+-{
+-  GtkTextView *text_view = data;
++  priv->onscreen_validated = onscreen_was_validated;
+ 
+-  /* Note that some of this code is duplicated at the end of size_allocate,
+-   * keep in sync with that.
++  /* Scroll to any marks, if that's pending. This can jump us to
++   * the validation codepath used for scrolling onscreen, if so we
++   * bail out.  It won't jump if already in that codepath since
++   * value_changed is not recursive, so also validate if
++   * necessary.
+    */
++  if (!gtk_text_view_flush_scroll (text_view) ||
++      !priv->onscreen_validated)
++    gtk_text_view_validate_onscreen (text_view);
+ 
+-  DV(g_print(G_STRLOC"\n"));
++  DV(g_print(">Leaving flush_first_validate ("G_STRLOC")\n"));
+ 
+-  gtk_text_view_flush_first_validate (text_view);
+-
+-  return FALSE;
++  g_assert (priv->onscreen_validated);
+ }
+ 
+ static gboolean
+@@ -5152,13 +5121,7 @@ gtk_text_view_invalidate (GtkTextView *text_view)
+   if (priv->layout == NULL)
+     return;
+ 
+-  if (!priv->first_validate_idle)
+-    {
+-      priv->first_validate_idle = g_idle_add_full (GTK_PRIORITY_RESIZE - 2, first_validate_callback, text_view, NULL);
+-      gdk_source_set_static_name_by_id (priv->first_validate_idle, "[gtk] first_validate_callback");
+-      DV (g_print (G_STRLOC": adding first validate idle %d\n",
+-                   priv->first_validate_idle));
+-    }
++  gtk_widget_queue_allocate (GTK_WIDGET (text_view));
+ 
+   if (!priv->incremental_validate_idle)
+     {
+@@ -5308,7 +5271,7 @@ gtk_text_view_unrealize (GtkWidget *widget)
+       gtk_text_buffer_remove_selection_clipboard (priv->buffer, clipboard);
+     }
+ 
+-  gtk_text_view_remove_validate_idles (text_view);
++  gtk_text_view_remove_validate_idle (text_view);
+ 
+   g_clear_pointer (&priv->popup_menu, gtk_widget_unparent);
+ 
+@@ -6157,19 +6120,7 @@ gtk_text_view_paint (GtkWidget   *widget,
+   g_return_if_fail (priv->layout != NULL);
+   g_return_if_fail (priv->xoffset >= 0);
+   g_return_if_fail (priv->yoffset >= - priv->top_margin);
+-
+-  while (priv->first_validate_idle != 0)
+-    {
+-      DV (g_print (G_STRLOC": first_validate_idle: %d\n",
+-                   priv->first_validate_idle));
+-      gtk_text_view_flush_first_validate (text_view);
+-    }
+-
+-  if (!priv->onscreen_validated)
+-    {
+-      g_warning (G_STRLOC ": somehow some text lines were modified or scrolling occurred since the last validation of lines on the screen - may be a text widget bug.");
+-      g_assert_not_reached ();
+-    }
++  g_return_if_fail (priv->onscreen_validated);
+ 
+   gtk_snapshot_save (snapshot);
+   gtk_snapshot_translate (snapshot, &GRAPHENE_POINT_INIT (-priv->xoffset, -priv->yoffset));
+@@ -7627,8 +7578,8 @@ move_mark_to_pointer_and_scroll (GtkTextView    *text_view,
+   DV(g_print (G_STRLOC": scrolling onscreen\n"));
+   gtk_text_view_scroll_mark_onscreen (text_view, mark);
+ 
+-  DV (g_print ("first validate idle leaving %s is %d\n",
+-               G_STRLOC, text_view->priv->first_validate_idle));
++  DV (g_print ("onscreen_validated leaving %s is %d\n",
++               G_STRLOC, text_view->priv->onscreen_validated));
+ }
+ 
+ static gboolean
+@@ -8389,7 +8340,7 @@ gtk_text_view_destroy_layout (GtkTextView *text_view)
+     {
+       const GList *iter;
+ 
+-      gtk_text_view_remove_validate_idles (text_view);
++      gtk_text_view_remove_validate_idle (text_view);
+ 
+       g_signal_handlers_disconnect_by_func (priv->layout,
+ 					    invalidated_handler,
+@@ -8851,11 +8802,6 @@ gtk_text_view_value_changed (GtkAdjustment *adjustment,
+         }
+     }
+ 
+-  /* This could result in invalidation, which would install the
+-   * first_validate_idle, which would validate onscreen;
+-   * but we're going to go ahead and validate here, so
+-   * first_validate_idle shouldn't have anything to do.
+-   */
+   gtk_text_view_update_layout_width (text_view);
+ 
+   /* We also update the IM spot location here, since the IM context
+@@ -8870,13 +8816,6 @@ gtk_text_view_value_changed (GtkAdjustment *adjustment,
+    */
+   gtk_text_view_validate_onscreen (text_view);
+ 
+-  /* If this got installed, get rid of it, it's just a waste of time. */
+-  if (priv->first_validate_idle != 0)
+-    {
+-      g_source_remove (priv->first_validate_idle);
+-      priv->first_validate_idle = 0;
+-    }
+-
+   /* Allow to extend selection with mouse scrollwheel. Bug 710612 */
+   if (gtk_gesture_is_active (priv->drag_gesture))
+     {

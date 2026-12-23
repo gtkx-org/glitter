@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling-Ash <private-email-173@users.noreply.gitlab.gnome.org>
+Date: Mon, 20 Jul 2026 15:43:33 +0800
+Subject: [PATCH] gdk/wayland: Avoid destroying toplevel icon buffers twice
+
+Wayland toplevel icons are backed by wl_buffers returned from _gdk_wayland_shm_texture_get_wl_buffer(). Those buffers are owned by the SHM cairo surface data, which destroys the wl_buffer when the compositor releases the buffer.
+
+GdkWaylandToplevel only keeps the returned wl_buffer pointers in self->icons. Freeing that list with wl_buffer_destroy can therefore destroy a stale proxy if the compositor has already sent wl_buffer.release.
+
+Only free the icon list container from GdkWaylandToplevel. The wl_buffer lifetime remains managed by the SHM surface owner.
+
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10146
+Applied-Upstream: 4.24.0, commit:4fb8cf94599c623b563ceea7ad75dca750dd4901
+
+diff --git a/gdk/wayland/gdktoplevel-wayland.c b/gdk/wayland/gdktoplevel-wayland.c
+index facd14caceb7f8dbe59eb26bc1f4ecf77951947b..c7f6ec49ed320aeca9c06e69ea7a270c429c6542 100644
+--- a/gdk/wayland/gdktoplevel-wayland.c
++++ b/gdk/wayland/gdktoplevel-wayland.c
+@@ -1408,8 +1408,7 @@ gdk_wayland_toplevel_set_icon_list (GdkWaylandToplevel *self,
+     return;
+ 
+   g_clear_pointer (&self->display_server.toplevel_icon, xdg_toplevel_icon_v1_destroy);
+-  g_list_free_full (self->icons, (GDestroyNotify) wl_buffer_destroy);
+-  self->icons = NULL;
++  g_clear_list (&self->icons, NULL);
+ 
+   self->display_server.toplevel_icon = xdg_toplevel_icon_manager_v1_create_icon (display_wayland->toplevel_icon);
+ 
+@@ -1611,7 +1610,7 @@ gdk_wayland_toplevel_finalize (GObject *object)
+   g_clear_pointer (&self->idle_inhibitor, zwp_idle_inhibitor_v1_destroy);
+ 
+   g_clear_pointer (&self->display_server.toplevel_icon, xdg_toplevel_icon_v1_destroy);
+-  g_list_free_full (self->icons, (GDestroyNotify) wl_buffer_destroy);
++  g_list_free (self->icons);
+ 
+   g_clear_pointer (&self->a11y.dbus_name, g_free);
+   g_clear_pointer (&self->a11y.toplevel_object_path, g_free);
