@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:39:57 +0100
+Subject: [PATCH] actionbar, flowbox: Don't crash in getters after dispose
+
+In a destroy handler, gtk_action_bar_get_center_widget() and the getters
+for the children of a flow box dereferenced NULL, because dispose has
+already released the center box and the list of children.
+
+Return NULL when there is no center box, and keep the list, which is
+empty by then, until finalize. Tests included.
+
+Packet: gtk-getters-crash-in-destroy
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkactionbar.c b/gtk/gtkactionbar.c
+index e6ded7dd7b777b402975c2dfc67f9adefc4a0fbc..61dc96e0128b367e775feabdffbbbb8c1e348a5d 100644
+--- a/gtk/gtkactionbar.c
++++ b/gtk/gtkactionbar.c
+@@ -322,6 +322,9 @@ gtk_action_bar_get_center_widget (GtkActionBar *action_bar)
+ {
+   g_return_val_if_fail (GTK_IS_ACTION_BAR (action_bar), NULL);
+ 
++  if (action_bar->center_box == NULL)
++    return NULL;
++
+   return gtk_center_box_get_center_widget (GTK_CENTER_BOX (action_bar->center_box));
+ }
+ 
+diff --git a/gtk/gtkflowbox.c b/gtk/gtkflowbox.c
+index 388fb8263bc393d32e680abc815539f1d703ea63..f24d951004f3444aaca25bee9da9e32d48780df1 100644
+--- a/gtk/gtkflowbox.c
++++ b/gtk/gtkflowbox.c
+@@ -3622,6 +3622,7 @@ static void
+ gtk_flow_box_dispose (GObject *obj)
+ {
+   GtkFlowBoxPrivate *priv = BOX_PRIV (obj);
++  GSequenceIter *iter;
+ 
+   if (priv->filter_destroy != NULL)
+     priv->filter_destroy (priv->filter_data);
+@@ -3637,20 +3638,13 @@ gtk_flow_box_dispose (GObject *obj)
+   priv->sort_data = NULL;
+   priv->sort_destroy = NULL;
+ 
+-  if (priv->children)
+-    {
+-      GSequenceIter *iter;
+-      GtkWidget *child;
++  for (iter = g_sequence_get_begin_iter (priv->children);
++       !g_sequence_iter_is_end (iter);
++       iter = g_sequence_iter_next (iter))
++    gtk_widget_unparent (g_sequence_get (iter));
+ 
+-      for (iter = g_sequence_get_begin_iter (priv->children);
+-           !g_sequence_iter_is_end (iter);
+-           iter = g_sequence_iter_next (iter))
+-        {
+-          child = g_sequence_get (iter);
+-          gtk_widget_unparent (child);
+-        }
+-      g_clear_pointer (&priv->children, g_sequence_free);
+-    }
++  g_sequence_remove_range (g_sequence_get_begin_iter (priv->children),
++                           g_sequence_get_end_iter (priv->children));
+ 
+   g_clear_object (&priv->hadjustment);
+   g_clear_object (&priv->vadjustment);
+@@ -3667,6 +3661,14 @@ gtk_flow_box_dispose (GObject *obj)
+   G_OBJECT_CLASS (gtk_flow_box_parent_class)->dispose (obj);
+ }
+ 
++static void
++gtk_flow_box_finalize (GObject *obj)
++{
++  g_sequence_free (BOX_PRIV (obj)->children);
++
++  G_OBJECT_CLASS (gtk_flow_box_parent_class)->finalize (obj);
++}
++
+ static void
+ gtk_flow_box_compute_expand (GtkWidget *widget,
+                              gboolean  *hexpand_p,
+@@ -3695,6 +3697,7 @@ gtk_flow_box_class_init (GtkFlowBoxClass *class)
+   GtkWidgetClass    *widget_class = GTK_WIDGET_CLASS (class);
+ 
+   object_class->dispose = gtk_flow_box_dispose;
++  object_class->finalize = gtk_flow_box_finalize;
+   object_class->get_property = gtk_flow_box_get_property;
+   object_class->set_property = gtk_flow_box_set_property;
+ 
+diff --git a/testsuite/gtk/flowbox.c b/testsuite/gtk/flowbox.c
+index a278d35491ba18d857413648b05a4eb6a770f9a2..feb57667e017514dcb93bee69c8db67b42c3756e 100644
+--- a/testsuite/gtk/flowbox.c
++++ b/testsuite/gtk/flowbox.c
+@@ -86,6 +86,29 @@ test_dispose_callbacks (void)
+   g_assert_cmpint (sort_destroyed, ==, 1);
+ }
+ 
++static void
++check_children (GtkWidget *box,
++                gboolean  *checked)
++{
++  g_assert_null (gtk_flow_box_get_selected_children (GTK_FLOW_BOX (box)));
++  g_assert_null (gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (box), 0));
++  *checked = TRUE;
++}
++
++static void
++test_destroy_children (void)
++{
++  GtkWidget *box = g_object_ref_sink (gtk_flow_box_new ());
++  gboolean checked = FALSE;
++
++  gtk_flow_box_append (GTK_FLOW_BOX (box), gtk_label_new ("Child"));
++  gtk_flow_box_select_child (GTK_FLOW_BOX (box), gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (box), 0));
++  g_signal_connect (box, "destroy", G_CALLBACK (check_children), &checked);
++  g_object_unref (box);
++
++  g_assert_true (checked);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -93,6 +116,7 @@ main (int argc, char *argv[])
+ 
+   g_test_add_func ("/flowbox/measure-crash", test_measure_crash);
+   g_test_add_func ("/flowbox/dispose-callbacks", test_dispose_callbacks);
++  g_test_add_func ("/flowbox/destroy-children", test_destroy_children);
+ 
+   return g_test_run ();
+ }
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 285100ab041d7407787ba1fa3db2be5a1e036df3..5ab661a729102db62d6137389b902cb55b4556ef 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -208,6 +208,27 @@ test_menu_button_dispose_callback (void)
+   g_assert_cmpint (destroyed, ==, 1);
+ }
+ 
++static void
++check_center_widget (GtkWidget *bar,
++                     gboolean  *checked)
++{
++  g_assert_null (gtk_action_bar_get_center_widget (GTK_ACTION_BAR (bar)));
++  *checked = TRUE;
++}
++
++static void
++test_action_bar_destroy_center_widget (void)
++{
++  GtkWidget *bar = g_object_ref_sink (gtk_action_bar_new ());
++  gboolean checked = FALSE;
++
++  gtk_action_bar_set_center_widget (GTK_ACTION_BAR (bar), gtk_label_new ("Center"));
++  g_signal_connect (bar, "destroy", G_CALLBACK (check_center_widget), &checked);
++  g_object_unref (bar);
++
++  g_assert_true (checked);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -221,6 +242,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/popover/child-after-dispose", test_popover_child_after_dispose);
+   g_test_add_func ("/regression/menubutton/child-after-dispose", test_menu_button_child_after_dispose);
+   g_test_add_func ("/regression/menubutton/dispose-callback", test_menu_button_dispose_callback);
++  g_test_add_func ("/regression/actionbar/destroy-center-widget", test_action_bar_destroy_center_widget);
+ 
+   return g_test_run ();
+ }

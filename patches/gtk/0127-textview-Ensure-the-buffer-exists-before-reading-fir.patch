@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Mon, 19 Oct 2026 14:35:36 +0200
+Subject: [PATCH] textview: Ensure the buffer exists before reading
+ first_para_mark
+
+Setting a text view's buffer to NULL clears first_para_mark. The next
+get_buffer() call lazily creates a replacement buffer and initializes
+the mark through gtk_text_view_set_buffer().
+
+C does not specify the order of function argument evaluation. The call
+in gtk_text_view_get_first_para_iter() can therefore read first_para_mark
+before get_buffer() initializes it, passing a NULL mark to
+gtk_text_buffer_get_iter_at_mark().
+
+Call get_buffer() in a separate statement to ensure that the buffer and
+its paragraph mark are initialized before reading the mark.
+
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10527
+Applied-Upstream: main, commit:926e76e37e1d9c6eb53cfe54c0cdf6487c379afb
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 8f5f199013a4cff6085dbb80f6754c296b6a1cd8..206ffd3f6a619f9ff215805b96da634e88359f42 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -5002,7 +5002,9 @@ static void
+ gtk_text_view_get_first_para_iter (GtkTextView *text_view,
+                                    GtkTextIter *iter)
+ {
+-  gtk_text_buffer_get_iter_at_mark (get_buffer (text_view), iter,
++  GtkTextBuffer *buffer = get_buffer (text_view);
++
++  gtk_text_buffer_get_iter_at_mark (buffer, iter,
+                                     text_view->priv->first_para_mark);
+ }
+ 

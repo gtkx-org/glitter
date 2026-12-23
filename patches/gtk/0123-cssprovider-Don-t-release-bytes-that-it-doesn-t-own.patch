@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:44:33 +0100
+Subject: [PATCH] cssprovider: Don't release bytes that it doesn't own
+
+When a file could not be loaded, gtk_css_provider_load_from_file()
+released priv->bytes, which holds no reference. That dropped a reference
+of the application, or used the bytes of the previous load after they
+were freed.
+
+Only forget the pointer, when the provider is reset. Test included.
+
+Packet: gtk-css-provider-failed-load
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcssprovider.c b/gtk/gtkcssprovider.c
+index e841ed2d5f7b4a5cbd7c506193dc2e19e6cb1963..abe00771c280d928e51365a303dcc9360937dc62 100644
+--- a/gtk/gtkcssprovider.c
++++ b/gtk/gtkcssprovider.c
+@@ -997,6 +997,7 @@ gtk_css_provider_reset (GtkCssProvider *css_provider)
+ 
+   g_clear_pointer (&priv->source, g_bytes_unref);
+   g_clear_object (&priv->source_file);
++  priv->bytes = NULL;
+ 
+   if (priv->resource)
+     {
+@@ -1767,7 +1768,6 @@ gtk_css_provider_load_from_file (GtkCssProvider  *css_provider,
+       gtk_css_style_provider_emit_error (GTK_STYLE_PROVIDER (css_provider), section, load_error);
+       gtk_css_section_unref (section);
+ 
+-      g_clear_pointer (&priv->bytes, g_bytes_unref);
+       g_error_free (load_error);
+     }
+   else
+diff --git a/testsuite/css/api.c b/testsuite/css/api.c
+index 97f907618f43fd7aefaffd29128a62436aba5269..cd49515507a5ffdf4c9c171f6a3e82798e0e2eeb 100644
+--- a/testsuite/css/api.c
++++ b/testsuite/css/api.c
+@@ -37,6 +37,38 @@ gtk_css_provider_load_data_not_null_terminated (void)
+ }
+ 
+ 
++static void
++count_free (gpointer data)
++{
++  (*(int *) data)++;
++}
++
++static void
++ignore_error (void)
++{
++}
++
++/* A load that fails must not release the bytes of an earlier one */
++static void
++gtk_css_provider_load_missing_file (void)
++{
++  GtkCssProvider *p;
++  GBytes *bytes;
++  int freed = 0;
++
++  bytes = g_bytes_new_with_free_func ("label { color: red; }", 21, count_free, &freed);
++
++  p = gtk_css_provider_new ();
++  g_signal_connect (p, "parsing-error", G_CALLBACK (ignore_error), NULL);
++  gtk_css_provider_load_from_bytes (p, bytes);
++  gtk_css_provider_load_from_path (p, "/does/not/exist.css");
++  g_object_unref (p);
++  g_assert_cmpint (freed, ==, 0);
++
++  g_bytes_unref (bytes);
++  g_assert_cmpint (freed, ==, 1);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -44,6 +76,8 @@ main (int argc, char *argv[])
+ 
+   g_test_add_func ("/gtk_css_provider_load_data/not_null_terminated",
+       gtk_css_provider_load_data_not_null_terminated);
++  g_test_add_func ("/gtk_css_provider_load_from_path/missing_file",
++                   gtk_css_provider_load_missing_file);
+ 
+   return g_test_run ();
+ }

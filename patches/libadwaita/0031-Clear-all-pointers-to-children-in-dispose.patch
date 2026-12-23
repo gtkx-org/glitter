@@ -1,0 +1,479 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 00:04:59 +0100
+Subject: [PATCH] Clear all pointers to children in dispose
+
+AdwWindow, AdwApplicationWindow, AdwAlertDialog, AdwMessageDialog,
+AdwSplitButton, AdwBottomSheet and AdwPreferencesGroup release their
+children in dispose, but kept pointers to widgets inside of them or to
+their binding. The getters of a window, called in a destroy handler, used
+freed widgets, and so did changes to the other widgets.
+
+Clear these pointers too. Tests included.
+
+Packet: adw-children-after-dispose
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-alert-dialog.c b/src/adw-alert-dialog.c
+index a35c4100884cc994e2b0de7c30d2bcb46369c649..27275244fce9bc7d11fef70a30ef7366b04818cb 100644
+--- a/src/adw-alert-dialog.c
++++ b/src/adw-alert-dialog.c
+@@ -884,6 +884,7 @@ adw_alert_dialog_dispose (GObject *object)
+   AdwAlertDialog *self = ADW_ALERT_DIALOG (object);
+   AdwAlertDialogPrivate *priv = adw_alert_dialog_get_instance_private (self);
+ 
++  g_clear_pointer (&priv->child_visible_binding, g_binding_unbind);
+   priv->child = NULL;
+ 
+   g_clear_pointer (&priv->responses, g_ptr_array_unref);
+diff --git a/src/adw-application-window.c b/src/adw-application-window.c
+index 311267dfbc82b8374116e0435152cd1597e917b6..4e27f14a008361f1e36d2a0353a36b373755c75d 100644
+--- a/src/adw-application-window.c
++++ b/src/adw-application-window.c
+@@ -186,6 +186,20 @@ adw_application_window_set_property (GObject      *object,
+   }
+ }
+ 
++static void
++adw_application_window_dispose (GObject *object)
++{
++  AdwApplicationWindow *self = ADW_APPLICATION_WINDOW (object);
++  AdwApplicationWindowPrivate *priv = adw_application_window_get_instance_private (self);
++
++  priv->titlebar = NULL;
++  priv->dialog_host = NULL;
++  priv->bin = NULL;
++  priv->adaptive_preview = NULL;
++
++  G_OBJECT_CLASS (adw_application_window_parent_class)->dispose (object);
++}
++
+ static void
+ adw_application_window_class_init (AdwApplicationWindowClass *klass)
+ {
+@@ -194,6 +208,7 @@ adw_application_window_class_init (AdwApplicationWindowClass *klass)
+ 
+   object_class->get_property = adw_application_window_get_property;
+   object_class->set_property = adw_application_window_set_property;
++  object_class->dispose = adw_application_window_dispose;
+   widget_class->size_allocate = adw_application_window_size_allocate;
+ 
+   /**
+@@ -402,6 +417,9 @@ adw_application_window_get_content (AdwApplicationWindow *self)
+ 
+   priv = adw_application_window_get_instance_private (self);
+ 
++  if (!priv->bin)
++    return NULL;
++
+   return adw_breakpoint_bin_get_child (ADW_BREAKPOINT_BIN (priv->bin));
+ }
+ 
+@@ -447,6 +465,9 @@ adw_application_window_get_current_breakpoint (AdwApplicationWindow *self)
+ 
+   priv = adw_application_window_get_instance_private (self);
+ 
++  if (!priv->bin)
++    return NULL;
++
+   return adw_breakpoint_bin_get_current_breakpoint (ADW_BREAKPOINT_BIN (priv->bin));
+ }
+ 
+@@ -471,6 +492,9 @@ adw_application_window_get_dialogs (AdwApplicationWindow *self)
+ 
+   priv = adw_application_window_get_instance_private (self);
+ 
++  if (!priv->dialog_host)
++    return NULL;
++
+   return adw_dialog_host_get_dialogs (ADW_DIALOG_HOST (priv->dialog_host));
+ }
+ 
+@@ -493,6 +517,9 @@ adw_application_window_get_visible_dialog (AdwApplicationWindow *self)
+ 
+   priv = adw_application_window_get_instance_private (self);
+ 
++  if (!priv->dialog_host)
++    return NULL;
++
+   return adw_dialog_host_get_visible_dialog (ADW_DIALOG_HOST (priv->dialog_host));
+ }
+ 
+diff --git a/src/adw-bottom-sheet.c b/src/adw-bottom-sheet.c
+index 5f42f90111381da56cde746d1a23b507a1b9eaf9..d90b199c9bb1463f2601673e750c9c749e0c5e0e 100644
+--- a/src/adw-bottom-sheet.c
++++ b/src/adw-bottom-sheet.c
+@@ -687,6 +687,7 @@ adw_bottom_sheet_dispose (GObject *object)
+   self->drag_handle = NULL;
+   self->outline = NULL;
+   self->bottom_bar_bin = NULL;
++  self->bottom_bar = NULL;
+ 
+   G_OBJECT_CLASS (adw_bottom_sheet_parent_class)->dispose (object);
+ }
+diff --git a/src/adw-message-dialog.c b/src/adw-message-dialog.c
+index 3dbd646b588377c72aaee01e73916c9e0453bd76..9436b1cfdd97e5a84febf66aa76882607fba1042 100644
+--- a/src/adw-message-dialog.c
++++ b/src/adw-message-dialog.c
+@@ -971,6 +971,7 @@ adw_message_dialog_dispose (GObject *object)
+ 
+   set_parent (self, NULL);
+ 
++  g_clear_pointer (&priv->child_visible_binding, g_binding_unbind);
+   priv->child = NULL;
+ 
+   g_clear_pointer (&priv->responses, g_ptr_array_unref);
+diff --git a/src/adw-preferences-group.c b/src/adw-preferences-group.c
+index a55a2978fa41e055af1626cacc46f86481fb3107..b530ced0751f577209d60f64f0189b78328c6f22 100644
+--- a/src/adw-preferences-group.c
++++ b/src/adw-preferences-group.c
+@@ -231,6 +231,7 @@ adw_preferences_group_dispose (GObject *object)
+   g_clear_object (&priv->rows);
+ 
+   gtk_widget_dispose_template (GTK_WIDGET (self), ADW_TYPE_PREFERENCES_GROUP);
++  priv->header_suffix = NULL;
+ 
+   G_OBJECT_CLASS (adw_preferences_group_parent_class)->dispose (object);
+ }
+diff --git a/src/adw-split-button.c b/src/adw-split-button.c
+index ac71d554ea3802c832f0aa0f5f2e755602fdc7de..4589e2f7ccabe97ebb3b92fa0d2f5d91186de911 100644
+--- a/src/adw-split-button.c
++++ b/src/adw-split-button.c
+@@ -282,6 +282,7 @@ adw_split_button_dispose (GObject *object)
+   g_clear_pointer (&self->button, gtk_widget_unparent);
+   g_clear_pointer (&self->menu_button, gtk_widget_unparent);
+   g_clear_pointer (&self->separator, gtk_widget_unparent);
++  self->arrow_button = NULL;
+ 
+   G_OBJECT_CLASS (adw_split_button_parent_class)->dispose (object);
+ }
+diff --git a/src/adw-window.c b/src/adw-window.c
+index 78c66bf7a9d5e3fae991806c1ca4aa17cf3ec843..6a4ca2333d92128661d70d37ce4a9325233d6846 100644
+--- a/src/adw-window.c
++++ b/src/adw-window.c
+@@ -234,6 +234,20 @@ adw_window_set_property (GObject      *object,
+   }
+ }
+ 
++static void
++adw_window_dispose (GObject *object)
++{
++  AdwWindow *self = ADW_WINDOW (object);
++  AdwWindowPrivate *priv = adw_window_get_instance_private (self);
++
++  priv->titlebar = NULL;
++  priv->dialog_host = NULL;
++  priv->bin = NULL;
++  priv->adaptive_preview = NULL;
++
++  G_OBJECT_CLASS (adw_window_parent_class)->dispose (object);
++}
++
+ static void
+ adw_window_class_init (AdwWindowClass *klass)
+ {
+@@ -242,6 +256,7 @@ adw_window_class_init (AdwWindowClass *klass)
+ 
+   object_class->get_property = adw_window_get_property;
+   object_class->set_property = adw_window_set_property;
++  object_class->dispose = adw_window_dispose;
+   widget_class->size_allocate = adw_window_size_allocate;
+ 
+   /**
+@@ -445,6 +460,9 @@ adw_window_get_content (AdwWindow *self)
+ 
+   priv = adw_window_get_instance_private (self);
+ 
++  if (!priv->bin)
++    return NULL;
++
+   return adw_breakpoint_bin_get_child (ADW_BREAKPOINT_BIN (priv->bin));
+ }
+ 
+@@ -490,6 +508,9 @@ adw_window_get_current_breakpoint (AdwWindow *self)
+ 
+   priv = adw_window_get_instance_private (self);
+ 
++  if (!priv->bin)
++    return NULL;
++
+   return adw_breakpoint_bin_get_current_breakpoint (ADW_BREAKPOINT_BIN (priv->bin));
+ }
+ 
+@@ -514,6 +535,9 @@ adw_window_get_dialogs (AdwWindow *self)
+ 
+   priv = adw_window_get_instance_private (self);
+ 
++  if (!priv->dialog_host)
++    return NULL;
++
+   return adw_dialog_host_get_dialogs (ADW_DIALOG_HOST (priv->dialog_host));
+ }
+ 
+@@ -536,6 +560,9 @@ adw_window_get_visible_dialog (AdwWindow *self)
+ 
+   priv = adw_window_get_instance_private (self);
+ 
++  if (!priv->dialog_host)
++    return NULL;
++
+   return adw_dialog_host_get_visible_dialog (ADW_DIALOG_HOST (priv->dialog_host));
+ }
+ 
+diff --git a/tests/test-alert-dialog.c b/tests/test-alert-dialog.c
+index 838e055986c04c4fa5e1fe5b2a62670f43f28cfd..06841f34a589f23420ca3b7a9c8c3e5f4fc8e679 100644
+--- a/tests/test-alert-dialog.c
++++ b/tests/test-alert-dialog.c
+@@ -333,6 +333,26 @@ test_adw_alert_dialog_close_response (void)
+   g_assert_finalize_object (dialog);
+ }
+ 
++static void
++test_adw_alert_dialog_extra_child_dispose (void)
++{
++  AdwAlertDialog *dialog = g_object_ref_sink (ADW_ALERT_DIALOG (adw_alert_dialog_new (NULL, NULL)));
++  GtkWidget *widget = g_object_ref_sink (gtk_button_new ());
++  GLogLevelFlags fatal_mask;
++
++  adw_alert_dialog_set_extra_child (dialog, gtk_button_new ());
++
++  g_object_run_dispose (G_OBJECT (dialog));
++  g_assert_null (adw_alert_dialog_get_extra_child (dialog));
++
++  fatal_mask = g_log_set_always_fatal (G_LOG_FATAL_MASK);
++  adw_alert_dialog_set_extra_child (dialog, widget);
++  g_log_set_always_fatal (fatal_mask);
++
++  g_assert_finalize_object (dialog);
++  g_object_unref (widget);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -354,6 +374,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/AlertDialog/response_appearance", test_adw_alert_dialog_response_appearance);
+   g_test_add_func ("/Adwaita/AlertDialog/default_response", test_adw_alert_dialog_default_response);
+   g_test_add_func ("/Adwaita/AlertDialog/close_response", test_adw_alert_dialog_close_response);
++  g_test_add_func ("/Adwaita/AlertDialog/extra_child_dispose", test_adw_alert_dialog_extra_child_dispose);
+ 
+   return g_test_run ();
+ }
+diff --git a/tests/test-application-window.c b/tests/test-application-window.c
+index 91922258d16e4200174a6fc6e711c1fc448d9412..8f06601731e30548c63b013536e90894d3ef22bd 100644
+--- a/tests/test-application-window.c
++++ b/tests/test-application-window.c
+@@ -17,6 +17,27 @@ test_adw_application_window_new (void)
+ }
+ 
+ 
++static void
++destroy_cb (AdwApplicationWindow *window)
++{
++  g_assert_null (adw_application_window_get_content (window));
++  g_assert_null (adw_application_window_get_current_breakpoint (window));
++  g_assert_null (adw_application_window_get_dialogs (window));
++  g_assert_null (adw_application_window_get_visible_dialog (window));
++  g_assert_false (adw_application_window_get_adaptive_preview (window));
++}
++
++static void
++test_adw_application_window_destroy (void)
++{
++  GtkWidget *window = adw_application_window_new (NULL);
++
++  adw_application_window_set_content (ADW_APPLICATION_WINDOW (window), gtk_button_new ());
++  g_signal_connect (window, "destroy", G_CALLBACK (destroy_cb), NULL);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -25,6 +46,7 @@ main (int   argc,
+   adw_init ();
+ 
+   g_test_add_func("/Adwaita/ApplicationWindow/new", test_adw_application_window_new);
++  g_test_add_func("/Adwaita/ApplicationWindow/destroy", test_adw_application_window_destroy);
+ 
+   return g_test_run();
+ }
+diff --git a/tests/test-bottom-sheet.c b/tests/test-bottom-sheet.c
+index d7c81e617176b16bc604a544edb686b4579827d4..08cf02a24bdcd70db99b4d9ea04ad9f669fea2e2 100644
+--- a/tests/test-bottom-sheet.c
++++ b/tests/test-bottom-sheet.c
+@@ -325,6 +325,19 @@ test_adw_bottom_sheet_reveal_bottom_bar (void)
+   g_assert_finalize_object (sheet);
+ }
+ 
++static void
++test_adw_bottom_sheet_bottom_bar_dispose (void)
++{
++  AdwBottomSheet *sheet = ADW_BOTTOM_SHEET (g_object_ref_sink (adw_bottom_sheet_new ()));
++
++  adw_bottom_sheet_set_bottom_bar (sheet, gtk_button_new ());
++
++  g_object_run_dispose (G_OBJECT (sheet));
++  g_assert_null (adw_bottom_sheet_get_bottom_bar (sheet));
++
++  g_assert_finalize_object (sheet);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -343,6 +356,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/BottomSheet/can_open", test_adw_bottom_sheet_can_open);
+   g_test_add_func ("/Adwaita/BottomSheet/can_close", test_adw_bottom_sheet_can_close);
+   g_test_add_func ("/Adwaita/BottomSheet/reveal_bottom_bar", test_adw_bottom_sheet_reveal_bottom_bar);
++  g_test_add_func ("/Adwaita/BottomSheet/bottom_bar_dispose", test_adw_bottom_sheet_bottom_bar_dispose);
+ 
+   return g_test_run ();
+ }
+diff --git a/tests/test-message-dialog.c b/tests/test-message-dialog.c
+index f423abc64b5385df49beb6432752e8f168f13b08..1dcb544f69629ce76ed18dd932791ef36122073d 100644
+--- a/tests/test-message-dialog.c
++++ b/tests/test-message-dialog.c
+@@ -358,6 +358,26 @@ test_adw_message_dialog_close_response (void)
+   g_assert_finalize_object (dialog);
+ }
+ 
++static void
++test_adw_message_dialog_extra_child_dispose (void)
++{
++  AdwMessageDialog *dialog = ADW_MESSAGE_DIALOG (adw_message_dialog_new (NULL, NULL, NULL));
++  GtkWidget *widget = g_object_ref_sink (gtk_button_new ());
++  GLogLevelFlags fatal_mask;
++
++  adw_message_dialog_set_extra_child (dialog, gtk_button_new ());
++
++  g_object_run_dispose (G_OBJECT (dialog));
++  g_assert_null (adw_message_dialog_get_extra_child (dialog));
++
++  fatal_mask = g_log_set_always_fatal (G_LOG_FATAL_MASK);
++  adw_message_dialog_set_extra_child (dialog, widget);
++  g_log_set_always_fatal (fatal_mask);
++
++  g_assert_finalize_object (dialog);
++  g_object_unref (widget);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -380,6 +400,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/MessageDialog/response_signal", test_adw_message_dialog_response_signal);
+   g_test_add_func ("/Adwaita/MessageDialog/default_response", test_adw_message_dialog_default_response);
+   g_test_add_func ("/Adwaita/MessageDialog/close_response", test_adw_message_dialog_close_response);
++  g_test_add_func ("/Adwaita/MessageDialog/extra_child_dispose", test_adw_message_dialog_extra_child_dispose);
+ 
+   return g_test_run ();
+ }
+diff --git a/tests/test-preferences-group.c b/tests/test-preferences-group.c
+index baf937d5b11051c3d0b398b999d5df44c7fa273c..a29f3b541fc36a273bc3b4d3c16259dc44193cc5 100644
+--- a/tests/test-preferences-group.c
++++ b/tests/test-preferences-group.c
+@@ -89,6 +89,19 @@ test_adw_preferences_group_separate_rows (void)
+   g_assert_finalize_object (group);
+ }
+ 
++static void
++test_adw_preferences_group_header_suffix_dispose (void)
++{
++  AdwPreferencesGroup *group = g_object_ref_sink (ADW_PREFERENCES_GROUP (adw_preferences_group_new ()));
++
++  adw_preferences_group_set_header_suffix (group, gtk_button_new ());
++
++  g_object_run_dispose (G_OBJECT (group));
++  g_assert_null (adw_preferences_group_get_header_suffix (group));
++
++  g_assert_finalize_object (group);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -100,6 +113,7 @@ main (int   argc,
+   g_test_add_func("/Adwaita/PreferencesGroup/title", test_adw_preferences_group_title);
+   g_test_add_func("/Adwaita/PreferencesGroup/description", test_adw_preferences_group_description);
+   g_test_add_func("/Adwaita/PreferencesGroup/separate_rows", test_adw_preferences_group_separate_rows);
++  g_test_add_func("/Adwaita/PreferencesGroup/header_suffix_dispose", test_adw_preferences_group_header_suffix_dispose);
+ 
+   return g_test_run();
+ }
+diff --git a/tests/test-split-button.c b/tests/test-split-button.c
+index 89f72a58c807b048c90f29b078bef8d8a423c31d..54f1efe633bf907254b808fe544d131e5ebfb540 100644
+--- a/tests/test-split-button.c
++++ b/tests/test-split-button.c
+@@ -297,6 +297,21 @@ test_adw_split_button_dropdown_tooltip (void)
+   g_assert_finalize_object (button);
+ }
+ 
++static void
++test_adw_split_button_dispose (void)
++{
++  AdwSplitButton *button = g_object_ref_sink (ADW_SPLIT_BUTTON (adw_split_button_new ()));
++  GLogLevelFlags fatal_mask;
++
++  g_object_run_dispose (G_OBJECT (button));
++
++  fatal_mask = g_log_set_always_fatal (G_LOG_FATAL_MASK);
++  adw_split_button_set_label (button, "Open");
++  g_log_set_always_fatal (fatal_mask);
++
++  g_assert_finalize_object (button);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -312,6 +327,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/SplitButton/popover", test_adw_split_button_popover);
+   g_test_add_func ("/Adwaita/SplitButton/direction", test_adw_split_button_direction);
+   g_test_add_func ("/Adwaita/SplitButton/dropdown_tooltip", test_adw_split_button_dropdown_tooltip);
++  g_test_add_func ("/Adwaita/SplitButton/dispose", test_adw_split_button_dispose);
+ 
+   return g_test_run ();
+ }
+diff --git a/tests/test-window.c b/tests/test-window.c
+index 287c250ec6791a5e9cbb2e71395c5d4a05127fc5..99bbe521393c210f9cbe89f4bf66a73fa7068785 100644
+--- a/tests/test-window.c
++++ b/tests/test-window.c
+@@ -17,6 +17,27 @@ test_adw_window_new (void)
+ }
+ 
+ 
++static void
++destroy_cb (AdwWindow *window)
++{
++  g_assert_null (adw_window_get_content (window));
++  g_assert_null (adw_window_get_current_breakpoint (window));
++  g_assert_null (adw_window_get_dialogs (window));
++  g_assert_null (adw_window_get_visible_dialog (window));
++  g_assert_false (adw_window_get_adaptive_preview (window));
++}
++
++static void
++test_adw_window_destroy (void)
++{
++  GtkWidget *window = adw_window_new ();
++
++  adw_window_set_content (ADW_WINDOW (window), gtk_button_new ());
++  g_signal_connect (window, "destroy", G_CALLBACK (destroy_cb), NULL);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -25,6 +46,7 @@ main (int   argc,
+   adw_init ();
+ 
+   g_test_add_func("/Adwaita/Window/new", test_adw_window_new);
++  g_test_add_func("/Adwaita/Window/destroy", test_adw_window_destroy);
+ 
+   return g_test_run();
+ }

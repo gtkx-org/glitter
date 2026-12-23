@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:41:04 +0100
+Subject: [PATCH] shortcutswindow: Hold on to the widgets that it uses
+
+The application can replace the child and the titlebar of a
+GtkShortcutsWindow. That freed the stacks and the search bar, but the
+window went on using them when it was closed or destroyed, and when it
+got another section.
+
+Keep a reference to them until dispose. Test included.
+
+Packet: gtk-shortcuts-window-replaced-child
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkshortcutswindow.c b/gtk/deprecated/gtkshortcutswindow.c
+index c4ee42bf97ffb417d49737225126506d20a796b0..85536d1932e823a7ee0608632c4c02a8c3b1bdde 100644
+--- a/gtk/deprecated/gtkshortcutswindow.c
++++ b/gtk/deprecated/gtkshortcutswindow.c
+@@ -682,11 +682,20 @@ gtk_shortcuts_window_dispose (GObject *object)
+ 
+   gtk_shortcuts_window_set_window (self, NULL);
+ 
+-  self->stack = NULL;
+-  self->search_bar = NULL;
+-  self->main_box = NULL;
+-
+   G_OBJECT_CLASS (gtk_shortcuts_window_parent_class)->dispose (object);
++
++  g_clear_object (&self->stack);
++  g_clear_object (&self->title_stack);
++  g_clear_object (&self->search_bar);
++
++  self->menu_button = NULL;
++  self->popover = NULL;
++  self->list_box = NULL;
++  self->search_entry = NULL;
++  self->search_shortcuts = NULL;
++  self->search_gestures = NULL;
++  self->header_bar = NULL;
++  self->main_box = NULL;
+ }
+ 
+ static void
+@@ -1064,6 +1073,11 @@ gtk_shortcuts_window_init (GtkShortcutsWindow *self)
+ 
+   gtk_stack_add_named (self->stack, empty, "no-search-results");
+ 
++  /* The application can replace the child and the titlebar */
++  g_object_ref (self->stack);
++  g_object_ref (self->title_stack);
++  g_object_ref (self->search_bar);
++
+   g_signal_connect_object (self->stack, "notify::visible-child",
+                            G_CALLBACK (update_title_stack), self, G_CONNECT_SWAPPED);
+ 
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 94422bae299183a06f20e3d12945ce1f9fc33f26..7a98c283ac7a31a35481ef991170cddedf3d3888 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -250,6 +250,29 @@ test_print_dialog_settings_after_dispose (void)
+ }
+ #endif
+ 
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++
++static void
++test_shortcuts_window_replaced_child (void)
++{
++  GtkWidget *window = g_object_new (GTK_TYPE_SHORTCUTS_WINDOW, NULL);
++
++  gtk_window_set_child (GTK_WINDOW (window), gtk_label_new ("Child"));
++  gtk_window_set_titlebar (GTK_WINDOW (window), gtk_header_bar_new ());
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  gtk_shortcuts_window_add_section (GTK_SHORTCUTS_WINDOW (window),
++                                    g_object_new (GTK_TYPE_SHORTCUTS_SECTION,
++                                                  "section-name", "section",
++                                                  "title", "Section",
++                                                  NULL));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++G_GNUC_END_IGNORE_DEPRECATIONS
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -267,6 +290,7 @@ main (int argc, char *argv[])
+ #ifdef HAVE_UNIX_PRINT_WIDGETS
+   g_test_add_func ("/regression/printunixdialog/settings-after-dispose", test_print_dialog_settings_after_dispose);
+ #endif
++  g_test_add_func ("/regression/shortcutswindow/replaced-child", test_shortcuts_window_replaced_child);
+ 
+   return g_test_run ();
+ }

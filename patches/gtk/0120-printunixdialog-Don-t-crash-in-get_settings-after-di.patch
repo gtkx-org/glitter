@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:40:34 +0100
+Subject: [PATCH] printunixdialog: Don't crash in get_settings() after dispose
+
+gtk_print_unix_dialog_get_settings() read the text of entries that
+dispose had already released, and dereferenced NULL.
+
+Return the settings that don't come from a widget. Test included.
+
+Packet: gtk-print-dialog-settings-after-dispose
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/print/gtkprintunixdialog.c b/gtk/print/gtkprintunixdialog.c
+index 34146c84e28ca318aafb32c537dfeec021215bc7..77ff712fd2ee37b6c4cf18c9387dfbbcdd81a20d 100644
+--- a/gtk/print/gtkprintunixdialog.c
++++ b/gtk/print/gtkprintunixdialog.c
+@@ -3239,6 +3239,10 @@ gtk_print_unix_dialog_get_settings (GtkPrintUnixDialog *dialog)
+   gtk_print_settings_set (settings, "format-for-printer",
+                           dialog->format_for_printer);
+ 
++  /* The widgets are gone after dispose */
++  if (dialog->notebook == NULL)
++    return settings;
++
+   gtk_print_settings_set_collate (settings,
+                                   dialog_get_collate (dialog));
+ 
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 5ab661a729102db62d6137389b902cb55b4556ef..94422bae299183a06f20e3d12945ce1f9fc33f26 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -19,6 +19,10 @@
+ 
+ #include <gtk/gtk.h>
+ 
++#ifdef HAVE_UNIX_PRINT_WIDGETS
++#include <gtk/gtkunixprint.h>
++#endif
++
+ static void
+ test_9d6da33ff5c5e41e3521e1afd63d2d67bc915753 (void)
+ {
+@@ -229,6 +233,23 @@ test_action_bar_destroy_center_widget (void)
+   g_assert_true (checked);
+ }
+ 
++#ifdef HAVE_UNIX_PRINT_WIDGETS
++static void
++test_print_dialog_settings_after_dispose (void)
++{
++  GtkWidget *dialog = g_object_ref_sink (gtk_print_unix_dialog_new ("Print", NULL));
++  GtkPrintSettings *settings;
++
++  g_object_run_dispose (G_OBJECT (dialog));
++
++  settings = gtk_print_unix_dialog_get_settings (GTK_PRINT_UNIX_DIALOG (dialog));
++  g_assert_cmpstr (gtk_print_settings_get_printer (settings), ==, "default");
++  g_object_unref (settings);
++
++  g_object_unref (dialog);
++}
++#endif
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -243,6 +264,9 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/menubutton/child-after-dispose", test_menu_button_child_after_dispose);
+   g_test_add_func ("/regression/menubutton/dispose-callback", test_menu_button_dispose_callback);
+   g_test_add_func ("/regression/actionbar/destroy-center-widget", test_action_bar_destroy_center_widget);
++#ifdef HAVE_UNIX_PRINT_WIDGETS
++  g_test_add_func ("/regression/printunixdialog/settings-after-dispose", test_print_dialog_settings_after_dispose);
++#endif
+ 
+   return g_test_run ();
+ }

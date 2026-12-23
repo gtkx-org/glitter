@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 22 Dec 2026 23:42:00 +0100
+Subject: [PATCH] columnviewsorter, tooltip: Don't crash when disposed twice
+
+The dispose functions of GtkColumnViewSorter and GtkTooltip used what
+they had released the first time, and dereferenced NULL when they ran
+again.
+
+Only release what is still there. Tests included.
+
+Packet: gtk-disposed-twice
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnviewsorter.c b/gtk/gtkcolumnviewsorter.c
+index 8c706bdbf658ac895ede9e9e42f89a1c212a06e6..aa399c1d2556e5e4803323ccb1bc0d0760b6a47e 100644
+--- a/gtk/gtkcolumnviewsorter.c
++++ b/gtk/gtkcolumnviewsorter.c
+@@ -170,7 +170,7 @@ gtk_column_view_sorter_dispose (GObject *object)
+    * (the model might still have a ref), but that does
+    * not change the fact that all columns will be gone.
+    */
+-  g_assert (g_sequence_is_empty (self->sorters));
++  g_assert (self->sorters == NULL || g_sequence_is_empty (self->sorters));
+   g_clear_pointer (&self->sorters, g_sequence_free);
+ 
+   G_OBJECT_CLASS (gtk_column_view_sorter_parent_class)->dispose (object);
+diff --git a/gtk/gtktooltip.c b/gtk/gtktooltip.c
+index fcf8e7f440414bdd40823eb89396834e85c40a26..ac7e7a514d5318610f260fa2f1ccecf709e9d8b2 100644
+--- a/gtk/gtktooltip.c
++++ b/gtk/gtktooltip.c
+@@ -180,13 +180,13 @@ gtk_tooltip_dispose (GObject *object)
+       tooltip->browse_mode_timeout_id = 0;
+     }
+ 
+-  gtk_tooltip_set_custom (tooltip, NULL);
+-  gtk_tooltip_set_surface (tooltip, NULL);
+-
+   if (tooltip->window)
+     {
+       GdkDisplay *display;
+ 
++      gtk_tooltip_set_custom (tooltip, NULL);
++      gtk_tooltip_set_surface (tooltip, NULL);
++
+       display = gtk_widget_get_display (tooltip->window);
+       g_signal_handlers_disconnect_by_func (display,
+ 					    gtk_tooltip_display_closed,
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index c26abd6bb5deba1d49b54c6bf7c35377e29662bd..d4f116fb7322584a25d7eac40bd3799d4d3be808 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -451,6 +451,15 @@ test_text_view_overwrite_without_buffer (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_dispose_twice (gconstpointer data)
++{
++  GObject *object = g_object_new (GPOINTER_TO_SIZE (data), NULL);
++
++  g_object_run_dispose (object);
++  g_object_unref (object);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -478,6 +487,8 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/regression/textview/reset-buffer-property", GINT_TO_POINTER (1), test_text_view_reset_buffer);
+   g_test_add_func ("/regression/textview/detached-layout-cursor", test_text_view_detached_layout_cursor);
+   g_test_add_func ("/regression/textview/overwrite-without-buffer", test_text_view_overwrite_without_buffer);
++  g_test_add_data_func ("/regression/columnviewsorter/dispose-twice", GSIZE_TO_POINTER (GTK_TYPE_COLUMN_VIEW_SORTER), test_dispose_twice);
++  g_test_add_data_func ("/regression/tooltip/dispose-twice", GSIZE_TO_POINTER (GTK_TYPE_TOOLTIP), test_dispose_twice);
+ 
+   return g_test_run ();
+ }
