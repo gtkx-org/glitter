@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 10:09:40 +0100
+Subject: [PATCH] widget: Present popovers when allocating a widget without a
+ layout manager
+
+Layout managers present the popovers of their widget again when it is
+allocated. Widgets that allocate their children themselves only did that for
+their own popovers, so one that was added to an entry, a label or a list view
+kept its first size when its contents grew. A menu always grows, as it adds
+its separators after it was opened.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2916
+Packet: gtk-popover-without-layout-manager
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpopover.c b/gtk/gtkpopover.c
+index e30bb5e02ef4aaf89440ad63fcb308096ad7d32b..58a8f08e0b172e95a49256eb33d19a213a53580a 100644
+--- a/gtk/gtkpopover.c
++++ b/gtk/gtkpopover.c
+@@ -29,12 +29,8 @@
+  * </picture>
+  *
+  * It is primarily meant to provide context-dependent information
+- * or options. Popovers are attached to a parent widget. The parent widget
+- * must support popover children, as [class@Gtk.MenuButton] and
+- * [class@Gtk.PopoverMenuBar] do. If you want to make a custom widget that
+- * has an attached popover, you need to call [method@Gtk.Popover.present]
+- * in your [vfunc@Gtk.Widget.size_allocate] vfunc, in order to update the
+- * positioning of the popover.
++ * or options. Popovers are attached to a parent widget, which updates their
++ * size and position when it is allocated.
+  *
+  * The position of a popover relative to the widget it is attached to
+  * can also be changed with [method@Gtk.Popover.set_position]. By default,
+@@ -668,9 +664,8 @@ present_popup (GtkPopover *popover)
+  *
+  * Allocate a size for the `GtkPopover`.
+  *
+- * This function needs to be called in size-allocate by widgets
+- * who have a `GtkPopover` as child. When using a layout manager,
+- * this is happening automatically.
++ * This is happening automatically when the parent of @popover
++ * is allocated.
+  *
+  * To make a popover appear on screen, use [method@Gtk.Popover.popup].
+  */
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index f679c48fc4f085a32ed6d9c308fdf3012bd08a3b..84e6e41346e460183276c3244714a9ce746d9dc5 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -52,6 +52,7 @@
+ #include "gtkrenderborderprivate.h"
+ #include "gtkrootprivate.h"
+ #include "gtknativeprivate.h"
++#include "gtkpopover.h"
+ #include "gtkscrollable.h"
+ #include "gtksettingsprivate.h"
+ #include "gtkshortcut.h"
+@@ -4124,6 +4125,21 @@ gtk_widget_ensure_allocate_on_children (GtkWidget *widget)
+     }
+ }
+ 
++/* Layout managers do this for the widgets that have one */
++static void
++gtk_widget_present_popovers (GtkWidget *widget)
++{
++  GtkWidget *child;
++
++  for (child = _gtk_widget_get_first_child (widget);
++       child != NULL;
++       child = _gtk_widget_get_next_sibling (child))
++    {
++      if (GTK_IS_POPOVER (child))
++        gtk_popover_present (GTK_POPOVER (child));
++    }
++}
++
+ /**
+  * gtk_widget_allocate:
+  * @widget: a widget
+@@ -4342,6 +4358,7 @@ gtk_widget_allocate (GtkWidget    *widget,
+                                                         priv->width,
+                                                         priv->height,
+                                                         baseline);
++          gtk_widget_present_popovers (widget);
+         }
+ 
+       /* Size allocation is god... after consulting god, no further requests or allocations are needed */
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index d11e52e10402843c5cfab1cf8d30be267bc132aa..b7360d0cb99a90da60d6af97aeddd2ef858c831d 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -92,6 +92,67 @@ test_change_old_model (void)
+   g_object_unref (submenu);
+ }
+ 
++static void
++stop (gpointer data)
++{
++  gboolean *done = data;
++
++  *done = TRUE;
++}
++
++static void
++wait_for_natural_height (GtkWidget *popover)
++{
++  gboolean timed_out = FALSE;
++  guint timeout;
++  int height;
++
++  gtk_widget_measure (popover, GTK_ORIENTATION_VERTICAL, -1, NULL, &height, NULL, NULL);
++
++  timeout = g_timeout_add_once (3000, stop, &timed_out);
++  while (!timed_out && gtk_widget_get_height (popover) != height)
++    g_main_context_iteration (NULL, TRUE);
++
++  g_assert_cmpint (gtk_widget_get_height (popover), ==, height);
++  g_source_remove (timeout);
++}
++
++static void
++test_grow (gconstpointer data)
++{
++  GType type = GPOINTER_TO_SIZE (data);
++  GtkWidget *window, *parent, *popover, *scroller, *label;
++  int height;
++
++  parent = g_object_new (type, NULL);
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), parent);
++  gtk_window_present (GTK_WINDOW (window));
++  while (gtk_widget_get_width (parent) == 0)
++    g_main_context_iteration (NULL, TRUE);
++
++  /* Can be smaller than its natural size, as menus can */
++  label = gtk_label_new ("One line");
++  scroller = gtk_scrolled_window_new ();
++  gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (scroller), TRUE);
++  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scroller), label);
++
++  popover = gtk_popover_new ();
++  gtk_popover_set_autohide (GTK_POPOVER (popover), FALSE);
++  gtk_popover_set_child (GTK_POPOVER (popover), scroller);
++  gtk_widget_set_parent (popover, parent);
++  gtk_popover_popup (GTK_POPOVER (popover));
++  wait_for_natural_height (popover);
++  height = gtk_widget_get_height (popover);
++
++  gtk_label_set_label (GTK_LABEL (label), "One\nTwo\nThree\nFour\nFive\nSix\nSeven\nEight");
++  wait_for_natural_height (popover);
++  g_assert_cmpint (gtk_widget_get_height (popover), >, height);
++
++  gtk_widget_unparent (popover);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -99,6 +160,12 @@ main (int argc, char *argv[])
+ 
+   g_test_add_func ("/popover/menu/set-model", test_set_model);
+   g_test_add_func ("/popover/menu/change-old-model", test_change_old_model);
++  g_test_add_data_func ("/popover/grow/box", GSIZE_TO_POINTER (GTK_TYPE_BOX), test_grow);
++  g_test_add_data_func ("/popover/grow/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_grow);
++  g_test_add_data_func ("/popover/grow/text-view", GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_grow);
++  g_test_add_data_func ("/popover/grow/entry", GSIZE_TO_POINTER (GTK_TYPE_ENTRY), test_grow);
++  g_test_add_data_func ("/popover/grow/label", GSIZE_TO_POINTER (GTK_TYPE_LABEL), test_grow);
++  g_test_add_data_func ("/popover/grow/list-view", GSIZE_TO_POINTER (GTK_TYPE_LIST_VIEW), test_grow);
+ 
+   return g_test_run ();
+ }

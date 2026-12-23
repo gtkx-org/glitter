@@ -1,0 +1,213 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 10:13:24 +0100
+Subject: [PATCH] multi-layout-view: Allow removing a child
+
+The child of an id could be replaced but not removed, and a child that the
+application unparented came back with the next layout. Accept NULL, and drop
+children that are unparented or destroyed.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2914
+Packet: adw-multi-layout-view-remove-child
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-multi-layout-view.c b/src/adw-multi-layout-view.c
+index 13ad044c2864e2900a36863d110596930f59a1fc..621b947a4ed1595e961e53e0d99ad6d7860da56b 100644
+--- a/src/adw-multi-layout-view.c
++++ b/src/adw-multi-layout-view.c
+@@ -179,6 +179,47 @@ unparent_child (const char         *id,
+   gtk_widget_unparent (child);
+ }
+ 
++static gboolean
++is_child (const char *id,
++          GtkWidget  *value,
++          GtkWidget  *child)
++{
++  return value == child;
++}
++
++static void disconnect_child (const char         *id,
++                              GtkWidget          *child,
++                              AdwMultiLayoutView *self);
++
++static void
++drop_child (AdwMultiLayoutView *self,
++            GtkWidget          *child)
++{
++  g_hash_table_remove (self->child_visible_bindings, child);
++  disconnect_child (NULL, child, self);
++  g_hash_table_foreach_remove (self->children, (GHRFunc) is_child, child);
++}
++
++static void
++child_notify_parent_cb (GtkWidget          *child,
++                        GParamSpec         *pspec,
++                        AdwMultiLayoutView *self)
++{
++  gboolean in_slot = g_hash_table_contains (self->child_visible_bindings, child);
++
++  if (in_slot != (gtk_widget_get_parent (child) != NULL))
++    drop_child (self, child);
++}
++
++static void
++disconnect_child (const char         *id,
++                  GtkWidget          *child,
++                  AdwMultiLayoutView *self)
++{
++  g_signal_handlers_disconnect_by_func (child, child_notify_parent_cb, self);
++  g_signal_handlers_disconnect_by_func (child, drop_child, self);
++}
++
+ static void
+ binding_unbind_and_unref (gpointer data)
+ {
+@@ -289,6 +330,9 @@ adw_multi_layout_view_dispose (GObject *object)
+ {
+   AdwMultiLayoutView *self = ADW_MULTI_LAYOUT_VIEW (object);
+ 
++  if (self->children)
++    g_hash_table_foreach (self->children, (GHFunc) disconnect_child, self);
++
+   g_clear_object (&self->current_layout);
+   g_clear_pointer (&self->children, g_hash_table_unref);
+   g_clear_pointer (&self->child_visible_bindings, g_hash_table_unref);
+@@ -645,12 +689,15 @@ adw_multi_layout_view_get_child (AdwMultiLayoutView *self,
+  * adw_multi_layout_view_set_child:
+  * @self: a multi-layout view
+  * @id: the id of the child
+- * @child: the child to set
++ * @child: (nullable): the child to set
+  *
+  * Sets @child as the child for @id in @self.
+  *
+  * When changing layouts, it will be inserted into the slot with @id.
+  *
++ * If @child is `NULL`, the child for @id is removed. A child that is unparented
++ * or destroyed is removed as well.
++ *
+  * Since: 1.6
+  */
+ void
+@@ -662,17 +709,29 @@ adw_multi_layout_view_set_child (AdwMultiLayoutView *self,
+ 
+   g_return_if_fail (ADW_IS_MULTI_LAYOUT_VIEW (self));
+   g_return_if_fail (id != NULL);
+-  g_return_if_fail (GTK_IS_WIDGET (child));
++  g_return_if_fail (child == NULL || GTK_IS_WIDGET (child));
+ 
+   prev_child = adw_multi_layout_view_get_child (self, id);
+ 
+   if (prev_child == child)
+     return;
+ 
+-  if (prev_child && self->current_layout)
+-    unparent_child (id, prev_child, self);
++  if (prev_child) {
++    if (self->current_layout)
++      unparent_child (id, prev_child, self);
++
++    disconnect_child (id, prev_child, self);
++    g_hash_table_remove (self->children, id);
++  }
++
++  if (!child)
++    return;
+ 
+   g_hash_table_insert (self->children, g_strdup (id), g_object_ref_sink (child));
++  g_signal_connect_object (child, "notify::parent",
++                           G_CALLBACK (child_notify_parent_cb), self, 0);
++  g_signal_connect_object (child, "destroy",
++                           G_CALLBACK (drop_child), self, G_CONNECT_SWAPPED);
+ 
+   if (self->current_layout)
+     parent_child (self, id);
+diff --git a/tests/test-multi-layout-view.c b/tests/test-multi-layout-view.c
+index 2bf43b1a056b0cbc7e26735e32dfb35bf6dc3695..184037df509cd6e83cf2c4706289a3a869d67965 100644
+--- a/tests/test-multi-layout-view.c
++++ b/tests/test-multi-layout-view.c
+@@ -213,6 +213,74 @@ test_adw_multi_layout_view_children (void)
+   g_assert_finalize_object (slot22);
+ }
+ 
++static void
++test_adw_multi_layout_view_remove_child (void)
++{
++  GtkWidget *window = adw_window_new ();
++  AdwMultiLayoutView *view = ADW_MULTI_LAYOUT_VIEW (adw_multi_layout_view_new ());
++  GtkWidget *slot = adw_layout_slot_new ("slot");
++  GtkWidget *child = g_object_ref_sink (adw_bin_new ());
++  GtkWidget *bin = adw_bin_new ();
++  AdwLayout *with_slot = adw_layout_new (slot);
++  AdwLayout *without_slot = adw_layout_new (adw_bin_new ());
++
++  adw_multi_layout_view_add_layout (view, with_slot);
++  adw_multi_layout_view_add_layout (view, without_slot);
++  adw_window_set_content (ADW_WINDOW (window), GTK_WIDGET (view));
++
++  adw_multi_layout_view_set_child (view, "slot", NULL);
++  g_assert_null (adw_multi_layout_view_get_child (view, "slot"));
++
++  /* By the application, while it is shown */
++  adw_multi_layout_view_set_child (view, "slot", child);
++  g_assert_true (gtk_widget_get_parent (child) == slot);
++  adw_multi_layout_view_set_child (view, "slot", NULL);
++  g_assert_null (adw_multi_layout_view_get_child (view, "slot"));
++  g_assert_null (gtk_widget_get_parent (child));
++
++  /* And while it isn't */
++  adw_multi_layout_view_set_child (view, "slot", child);
++  adw_multi_layout_view_set_layout (view, without_slot);
++  g_assert_true (adw_multi_layout_view_get_child (view, "slot") == child);
++  adw_multi_layout_view_set_child (view, "slot", NULL);
++  adw_multi_layout_view_set_layout (view, with_slot);
++  g_assert_null (gtk_widget_get_parent (child));
++
++  /* Unparented */
++  adw_multi_layout_view_set_child (view, "slot", child);
++  gtk_widget_unparent (child);
++  g_assert_null (adw_multi_layout_view_get_child (view, "slot"));
++  adw_multi_layout_view_set_layout (view, without_slot);
++  adw_multi_layout_view_set_layout (view, with_slot);
++  g_assert_null (gtk_widget_get_parent (child));
++
++  /* Moved to another parent while it isn't shown */
++  adw_multi_layout_view_set_child (view, "slot", child);
++  adw_multi_layout_view_set_layout (view, without_slot);
++  adw_bin_set_child (ADW_BIN (bin), child);
++  g_assert_null (adw_multi_layout_view_get_child (view, "slot"));
++  adw_multi_layout_view_set_layout (view, with_slot);
++  g_assert_true (gtk_widget_get_parent (child) == bin);
++  adw_bin_set_child (ADW_BIN (bin), NULL);
++
++  /* Destroyed while it isn't shown */
++  adw_multi_layout_view_set_child (view, "slot", child);
++  adw_multi_layout_view_set_layout (view, without_slot);
++  g_object_run_dispose (G_OBJECT (child));
++  g_assert_null (adw_multi_layout_view_get_child (view, "slot"));
++  g_assert_finalize_object (child);
++
++  /* A child that is shown and one that isn't, when the view goes away */
++  adw_multi_layout_view_set_layout (view, with_slot);
++  adw_multi_layout_view_set_child (view, "slot", adw_bin_new ());
++  adw_multi_layout_view_set_child (view, "other", adw_bin_new ());
++  g_object_ref_sink (bin);
++  g_assert_finalize_object (bin);
++  g_object_add_weak_pointer (G_OBJECT (view), (gpointer *) &view);
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_assert_null (view);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -224,6 +292,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/MultiLayoutView/layout", test_adw_multi_layout_view_layout);
+   g_test_add_func ("/Adwaita/MultiLayoutView/layout-name", test_adw_multi_layout_view_layout_name);
+   g_test_add_func ("/Adwaita/MultiLayoutView/children", test_adw_multi_layout_view_children);
++  g_test_add_func ("/Adwaita/MultiLayoutView/remove-child", test_adw_multi_layout_view_remove_child);
+ 
+   return g_test_run ();
+ }
