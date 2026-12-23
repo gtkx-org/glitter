@@ -1,0 +1,207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 10:13:24 +0100
+Subject: [PATCH] sidebar: Disconnect rows when they are removed
+
+The window holds the row of a removed item while it has the focus. The row
+stayed connected, so it took a suffix that was set after the item was added
+again, and setting the menu of its section crashed. Disconnect every row when
+it leaves the list instead of looking for it when the next one is created.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2443
+Packet: adw-sidebar-removed-row
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-sidebar.c b/src/adw-sidebar.c
+index 1c56044fae346b794f6d9d1ac4baca69055eccf9..8ca173415071bf6001a22952389159d38f1f728c 100644
+--- a/src/adw-sidebar.c
++++ b/src/adw-sidebar.c
+@@ -1339,19 +1339,29 @@ section_menu_model_notify_cb (AdwSidebarSection *section,
+ }
+ 
+ static void
+-release_suffix (AdwSidebarItem *item)
++disconnect_row (GtkWidget *row)
+ {
+-  GtkWidget *suffix = adw_sidebar_item_get_suffix (item);
+-  GtkWidget *row = suffix ? gtk_widget_get_ancestor (suffix, GTK_TYPE_LIST_BOX_ROW) : NULL;
++  AdwSidebarItem *item = g_object_get_data (G_OBJECT (row), "-adw-sidebar-item");
++  AdwSidebarSection *section = g_object_get_data (G_OBJECT (row), "-adw-sidebar-section");
++  GtkWidget *suffix = g_object_get_data (G_OBJECT (row), "-adw-sidebar-item-suffix");
+ 
+-  /* The window holds a removed row until it moves the focus away from it */
+-  if (row && g_object_get_data (G_OBJECT (row), "-adw-sidebar-item") == item) {
+-    g_signal_handlers_disconnect_by_data (item, row);
++  g_signal_handlers_disconnect_by_data (item, row);
++  g_signal_handlers_disconnect_by_data (section, row);
++
++  if (suffix) {
+     gtk_box_remove (GTK_BOX (gtk_widget_get_parent (suffix)), suffix);
+     g_object_set_data (G_OBJECT (row), "-adw-sidebar-item-suffix", NULL);
+   }
+ }
+ 
++static void
++row_notify_parent_cb (GtkWidget *row)
++{
++  /* The window holds a removed row until it moves the focus away from it */
++  if (!gtk_widget_get_parent (row))
++    disconnect_row (row);
++}
++
+ static GtkWidget *
+ create_row (AdwSidebarItem *item,
+             AdwSidebar     *self)
+@@ -1408,7 +1418,6 @@ create_row (AdwSidebarItem *item,
+ 
+   g_object_set_data (G_OBJECT (row), "-adw-sidebar-box", box);
+ 
+-  release_suffix (item);
+   g_signal_connect_object (item, "notify::suffix",
+                            G_CALLBACK (notify_suffix_cb), row, 0);
+   notify_suffix_cb (item, NULL, GTK_LIST_BOX_ROW (row));
+@@ -1417,9 +1426,13 @@ create_row (AdwSidebarItem *item,
+   setup_context_menu (self, item, row);
+ 
+   section = adw_sidebar_item_get_section (item);
++  g_object_set_data_full (G_OBJECT (row), "-adw-sidebar-section",
++                          g_object_ref (section), g_object_unref);
+   g_signal_connect_object (section, "notify::menu-model",
+                            G_CALLBACK (section_menu_model_notify_cb), row, 0);
+ 
++  g_signal_connect (row, "notify::parent", G_CALLBACK (row_notify_parent_cb), NULL);
++
+   return row;
+ }
+ 
+@@ -1634,7 +1647,6 @@ create_boxed_row (AdwSidebarItem *item,
+   notify_icon_cb (item, NULL, icon);
+   adw_action_row_add_prefix (ADW_ACTION_ROW (row), icon);
+ 
+-  release_suffix (item);
+   g_signal_connect_object (item, "notify::suffix",
+                            G_CALLBACK (boxed_notify_suffix_cb), row, 0);
+   boxed_notify_suffix_cb (item, NULL, ADW_ACTION_ROW (row));
+@@ -1654,9 +1666,13 @@ create_boxed_row (AdwSidebarItem *item,
+   g_signal_connect_swapped (row, "activated", G_CALLBACK (boxed_row_activated_cb), self);
+ 
+   section = adw_sidebar_item_get_section (item);
++  g_object_set_data_full (G_OBJECT (row), "-adw-sidebar-section",
++                          g_object_ref (section), g_object_unref);
+   g_signal_connect_object (section, "notify::menu-model",
+                            G_CALLBACK (section_menu_model_notify_cb), row, 0);
+ 
++  g_signal_connect (row, "notify::parent", G_CALLBACK (row_notify_parent_cb), NULL);
++
+   return row;
+ }
+ 
+@@ -1947,17 +1963,8 @@ recreate_ui (AdwSidebar *self)
+       GtkWidget *row;
+       guint row_index = 0;
+ 
+-      while ((row = adw_preferences_group_get_row (group, row_index++)) != NULL) {
+-        AdwSidebarItem *item = g_object_get_data (G_OBJECT (row), "-adw-sidebar-item");
+-        GtkWidget *suffix = g_object_get_data (G_OBJECT (row), "-adw-sidebar-item-suffix");
+-
+-        g_signal_handlers_disconnect_by_func (item, boxed_notify_suffix_cb, row);
+-
+-        if (suffix) {
+-          adw_action_row_remove (ADW_ACTION_ROW (row), suffix);
+-          g_object_set_data (G_OBJECT (row), "-adw-sidebar-item-suffix", NULL);
+-        }
+-      }
++      while ((row = adw_preferences_group_get_row (group, row_index++)) != NULL)
++        disconnect_row (row);
+     }
+ 
+     g_clear_pointer (&self->page, gtk_widget_unparent);
+@@ -1967,19 +1974,8 @@ recreate_ui (AdwSidebar *self)
+     GtkListBoxRow *row;
+     int index = 0;
+ 
+-    while ((row = gtk_list_box_get_row_at_index (GTK_LIST_BOX (self->listbox), index++)) != NULL) {
+-      AdwSidebarItem *item = g_object_get_data (G_OBJECT (row), "-adw-sidebar-item");
+-      GtkWidget *suffix = g_object_get_data (G_OBJECT (row), "-adw-sidebar-item-suffix");
+-
+-      g_signal_handlers_disconnect_by_func (item, notify_suffix_cb, row);
+-
+-      if (suffix) {
+-        GtkBox *box = g_object_get_data (G_OBJECT (row), "-adw-sidebar-box");
+-
+-        gtk_box_remove (box, suffix);
+-        g_object_set_data (G_OBJECT (row), "-adw-sidebar-item-suffix", NULL);
+-      }
+-    }
++    while ((row = gtk_list_box_get_row_at_index (GTK_LIST_BOX (self->listbox), index++)) != NULL)
++      disconnect_row (GTK_WIDGET (row));
+ 
+     g_clear_pointer (&self->swindow, gtk_widget_unparent);
+     self->listbox = NULL;
+diff --git a/tests/test-sidebar.c b/tests/test-sidebar.c
+index 8420dd517d2057dd05dcf2cf0b5b4dbeb3f9f4db..ed9f3e62f6004d7ea2b95e2065a0f537b7aecf73 100644
+--- a/tests/test-sidebar.c
++++ b/tests/test-sidebar.c
+@@ -195,6 +195,52 @@ test_adw_sidebar_mode_suffix (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_adw_sidebar_removed_row (gconstpointer data)
++{
++  AdwSidebarMode mode = GPOINTER_TO_INT (data);
++  GtkWidget *window = gtk_window_new ();
++  AdwSidebar *sidebar = ADW_SIDEBAR (adw_sidebar_new ());
++  AdwSidebarSection *section = adw_sidebar_section_new ();
++  AdwSidebarItem *item = adw_sidebar_item_new ("Item");
++  GMenu *menu = g_menu_new ();
++  GtkWidget *suffix = gtk_label_new ("Suffix");
++  GtkWidget *old_row;
++
++  adw_sidebar_item_set_suffix (item, suffix);
++  adw_sidebar_section_append (section, g_object_ref (item));
++  adw_sidebar_append (sidebar, section);
++  adw_sidebar_set_mode (sidebar, mode);
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (sidebar));
++
++  /* As the window does while the row has the focus */
++  old_row = g_object_ref (gtk_widget_get_ancestor (suffix, GTK_TYPE_LIST_BOX_ROW));
++
++  adw_sidebar_section_remove (section, item);
++  g_assert_null (gtk_widget_get_parent (suffix));
++  adw_sidebar_section_set_menu_model (section, G_MENU_MODEL (menu));
++  adw_sidebar_section_set_menu_model (section, NULL);
++
++  adw_sidebar_section_append (section, g_object_ref (item));
++  g_assert_true (gtk_widget_is_ancestor (suffix, GTK_WIDGET (sidebar)));
++
++  suffix = gtk_label_new ("Another suffix");
++  adw_sidebar_item_set_suffix (item, suffix);
++  g_assert_true (gtk_widget_is_ancestor (suffix, GTK_WIDGET (sidebar)));
++
++  adw_sidebar_item_set_suffix (item, NULL);
++  adw_sidebar_section_remove (section, item);
++  adw_sidebar_section_append (section, g_object_ref (item));
++  suffix = gtk_label_new ("Suffix after the move");
++  adw_sidebar_item_set_suffix (item, suffix);
++  g_assert_true (gtk_widget_is_ancestor (suffix, GTK_WIDGET (sidebar)));
++
++  g_assert_finalize_object (old_row);
++  g_object_unref (menu);
++  g_object_unref (item);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_adw_sidebar_filter (void)
+ {
+@@ -389,6 +435,8 @@ main (int   argc,
+ 
+   g_test_add_func("/Adwaita/Sidebar/mode", test_adw_sidebar_mode);
+   g_test_add_func("/Adwaita/Sidebar/mode_suffix", test_adw_sidebar_mode_suffix);
++  g_test_add_data_func("/Adwaita/Sidebar/removed_row/sidebar", GINT_TO_POINTER (ADW_SIDEBAR_MODE_SIDEBAR), test_adw_sidebar_removed_row);
++  g_test_add_data_func("/Adwaita/Sidebar/removed_row/page", GINT_TO_POINTER (ADW_SIDEBAR_MODE_PAGE), test_adw_sidebar_removed_row);
+   g_test_add_func("/Adwaita/Sidebar/filter", test_adw_sidebar_filter);
+   g_test_add_func("/Adwaita/Sidebar/placeholder", test_adw_sidebar_placeholder);
+   g_test_add_func("/Adwaita/Sidebar/add_remove", test_adw_sidebar_add_remove);
