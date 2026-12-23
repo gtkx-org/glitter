@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Eugenio Depalo <eugeniodepalo@gmail.com>
+From: Alessandro Astone <alessandro.astone@canonical.com>
 Date: Tue, 22 Dec 2026 21:27:23 +0100
 Subject: [PATCH] text: Protect against invalid offset
 
