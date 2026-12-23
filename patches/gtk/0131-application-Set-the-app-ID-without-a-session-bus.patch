@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 01:08:21 +0100
+Subject: [PATCH] application: Set the app ID without a session bus
+
+Without a session bus, a window's Wayland app ID was the program name instead
+of the application ID, so a compositor didn't match it to its desktop file.
+The ID was only stored after the check for the bus. Store it before.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2874
+Packet: gtk-app-id-without-session-bus
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkapplication-dbus.c b/gtk/gtkapplication-dbus.c
+index aa9c8227e8ea04b44161cecae55fad03876524b9..a6bace39a5efe2b12f2b4ace241c06e3c24a5a32 100644
+--- a/gtk/gtkapplication-dbus.c
++++ b/gtk/gtkapplication-dbus.c
+@@ -309,6 +309,7 @@ gtk_application_impl_dbus_startup (GtkApplicationImpl *impl,
+   unset_desktop_autostart_id ();
+ #endif
+ 
++  dbus->application_id = g_application_get_application_id (G_APPLICATION (impl->application));
+   dbus->session = g_application_get_dbus_connection (G_APPLICATION (impl->application));
+ 
+   if (!dbus->session)
+@@ -321,7 +322,6 @@ gtk_application_impl_dbus_startup (GtkApplicationImpl *impl,
+     }
+   debug_override_restore_reason (&dbus->reason);
+ 
+-  dbus->application_id = g_application_get_application_id (G_APPLICATION (impl->application));
+   dbus->object_path = g_application_get_dbus_object_path (G_APPLICATION (impl->application));
+   dbus->unique_name = g_dbus_connection_get_unique_name (dbus->session);
+ 
+diff --git a/testsuite/gtk/application.c b/testsuite/gtk/application.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..eb7c2cbdd194f31e015ce530276c1a199e649154
+--- /dev/null
++++ b/testsuite/gtk/application.c
+@@ -0,0 +1,78 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <gtk/gtk.h>
++
++#ifdef GDK_WINDOWING_WAYLAND
++#include <gdk/wayland/gdkwayland.h>
++#endif
++
++#ifdef GDK_WINDOWING_WAYLAND
++static void
++activate_cb (GtkApplication *app)
++{
++  GtkWidget *window = gtk_application_window_new (app);
++
++  g_assert_null (g_application_get_dbus_connection (G_APPLICATION (app)));
++
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++#endif
++
++static void
++test_app_id_without_session_bus (void)
++{
++#ifdef GDK_WINDOWING_WAYLAND
++  char **envp;
++
++  if (g_test_subprocess ())
++    {
++      GtkApplication *app = gtk_application_new ("org.gtk.TestAppId", G_APPLICATION_DEFAULT_FLAGS);
++
++      g_signal_connect (app, "activate", G_CALLBACK (activate_cb), NULL);
++      g_application_run (G_APPLICATION (app), 0, NULL);
++      g_object_unref (app);
++      return;
++    }
++
++  if (!GDK_IS_WAYLAND_DISPLAY (gdk_display_get_default ()))
++    {
++      g_test_skip ("The app ID exists only on Wayland");
++      return;
++    }
++
++  envp = g_get_environ ();
++  envp = g_environ_setenv (envp, "DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent", TRUE);
++  envp = g_environ_setenv (envp, "WAYLAND_DEBUG", "client", TRUE);
++  g_test_trap_subprocess_with_envp (NULL, (const char * const *) envp, 0, G_TEST_SUBPROCESS_DEFAULT);
++  g_strfreev (envp);
++
++  g_test_trap_assert_passed ();
++  g_test_trap_assert_stderr ("*.set_app_id(\"org.gtk.TestAppId\")*");
++#else
++  g_test_skip ("The app ID exists only on Wayland");
++#endif
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_func ("/application/app-id/without-session-bus", test_app_id_without_session_bus);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index abc3ddbfaa1de423f688fedb7f2788a5feaad281..73576506d74fc1b7a17bf45d0e7f18f0a8a42240 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -25,6 +25,7 @@ tests = [
+     'suites': ['failing'] },
+   { 'name': 'action' },
+   { 'name': 'adjustment' },
++  { 'name': 'application' },
+   { 'name': 'bitset' },
+   { 'name': 'border' },
+   {

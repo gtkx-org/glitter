@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 01:08:21 +0100
+Subject: [PATCH] gst-media-file: Report why a file can't be opened
+
+A file that can't be opened logged a critical, and the error of the stream
+was only that the player failed to pause. Report the error of opening the
+file in its place.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2878
+Packet: gtk-media-file-missing
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/media/gtkgstmediafile.c b/gtk/media/gtkgstmediafile.c
+index 61dc8632d0d864978aab15caac54e9c7e4623bd1..ffdafffac7ee7af7272509b791aa5d7b0ea6ee8c 100644
+--- a/gtk/media/gtkgstmediafile.c
++++ b/gtk/media/gtkgstmediafile.c
+@@ -34,6 +34,7 @@ struct _GtkGstMediaFile
+   GstPlaySignalAdapter *play_adapter;
+   GdkPaintable *paintable;
+   GstElement *playbin;
++  GError *open_error;
+ };
+ 
+ struct _GtkGstMediaFileClass
+@@ -203,7 +204,7 @@ gtk_gst_media_file_error_cb (GstPlaySignalAdapter *adapter,
+     return;
+ 
+   gtk_media_stream_gerror (GTK_MEDIA_STREAM (self),
+-                           g_error_copy (error));
++                           self->open_error ? g_steal_pointer (&self->open_error) : g_error_copy (error));
+ }
+ 
+ static void
+@@ -242,10 +243,15 @@ gtk_gst_media_file_source_setup_cb (GstElement      *playbin,
+   if (stream)
+     g_object_ref (stream);
+   else if (file)
+-    stream = G_INPUT_STREAM (g_file_read (file, NULL, NULL));
++    stream = G_INPUT_STREAM (g_file_read (file, NULL, &self->open_error));
+   else
+     stream = NULL;
+ 
++  /* This runs in the player's thread. The player now fails to start, and
++   * gtk_gst_media_file_error_cb() reports this error in place of its own. */
++  if (self->open_error)
++    return;
++
+   g_return_if_fail (stream != NULL);
+ 
+   gtk_gst_bin_set_stream (GTK_GST_BIN (source), stream);
+@@ -272,6 +278,7 @@ gtk_gst_media_file_destroy_play (GtkGstMediaFile *self)
+   gst_play_stop (self->play);
+   g_object_unref (self->play);
+   g_object_unref (self->playbin);
++  g_clear_error (&self->open_error);
+   self->play = NULL;
+ }
+ 
+diff --git a/testsuite/gtk/mediafile.c b/testsuite/gtk/mediafile.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e16c0cb0224ad87562d6bd5382d29301ce1dc5c5
+--- /dev/null
++++ b/testsuite/gtk/mediafile.c
+@@ -0,0 +1,46 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <gtk/gtk.h>
++
++static void
++test_missing_file (void)
++{
++  GtkMediaStream *stream = gtk_media_file_new_for_filename ("/nonexistent/video.webm");
++
++  if (g_str_equal (G_OBJECT_TYPE_NAME (stream), "GtkNoMediaFile"))
++    {
++      g_test_skip ("No media module");
++      g_object_unref (stream);
++      return;
++    }
++
++  while (gtk_media_stream_get_error (stream) == NULL)
++    g_main_context_iteration (NULL, TRUE);
++
++  g_assert_error (gtk_media_stream_get_error (stream), G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
++
++  g_object_unref (stream);
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_func ("/mediafile/missing-file", test_missing_file);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 8569d2ec587596695c745577cf37d040590eb087..ca27252b87602d313fe9cd13e1e908ebc51e04b0 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -60,6 +60,7 @@ tests = [
+   { 'name': 'listlistmodel' },
+   { 'name': 'main' },
+   { 'name': 'maplistmodel' },
++  { 'name': 'mediafile' },
+   { 'name': 'misc' },
+   { 'name': 'multiselection' },
+   { 'name': 'noselection' },

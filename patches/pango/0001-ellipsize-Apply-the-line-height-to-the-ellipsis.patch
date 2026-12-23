@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 01:23:32 +0100
+Subject: [PATCH] ellipsize: Apply the line height to the ellipsis
+
+Since b47fc987, the ellipsis run only gets font-related attributes, and
+the line height is not among them. A line is as tall as its tallest run,
+so an ellipsized line keeps the height of the font when its line height
+is smaller, and its baseline moves.
+
+Copy the two line height attributes too. They only affect the extents of
+the run.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2877
+Packet: pango-ellipsis-line-height
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/pango/ellipsize.c b/pango/ellipsize.c
+index ba6f8ccf71d65d36743896dcdbddd48ba382da3a..21008cfbd0d2f7a36496f21a29dd4be6e0b65e62 100644
+--- a/pango/ellipsize.c
++++ b/pango/ellipsize.c
+@@ -348,6 +348,8 @@ shape_ellipsis (EllipsizeState *state)
+         case PANGO_ATTR_SCALE:
+         case PANGO_ATTR_LETTER_SPACING:
+         case PANGO_ATTR_ABSOLUTE_SIZE:
++        case PANGO_ATTR_LINE_HEIGHT:
++        case PANGO_ATTR_ABSOLUTE_LINE_HEIGHT:
+           attr->start_index = 0;
+           attr->end_index = G_MAXINT;
+           pango_attr_list_insert (&attrs, attr);
+diff --git a/tests/test-ellipsize.c b/tests/test-ellipsize.c
+index d4014620783c9f2a6d56c7fff7f255f40cfc5fb4..16fc3af1670f4c38b7a53911e7b8eec91f70c8de 100644
+--- a/tests/test-ellipsize.c
++++ b/tests/test-ellipsize.c
+@@ -61,6 +61,55 @@ test_ellipsize_height (void)
+   g_object_unref (fontmap);
+ }
+ 
++/* Test that ellipsization does not change the height of a layout
++ * with a line height that is smaller than the height of the font
++ */
++static void
++test_ellipsize_line_height (void)
++{
++  PangoFontMap *fontmap;
++  PangoContext *context;
++  PangoLayout *layout;
++  PangoAttrList *attrs;
++  int height, height1, height2;
++
++  fontmap = pango_cairo_font_map_new ();
++  context = pango_font_map_create_context (fontmap);
++
++  for (int i = 0; i < 2; i++)
++    {
++      layout = pango_layout_new (context);
++
++      pango_layout_set_text (layout, "some text that should be ellipsized", -1);
++      pango_layout_get_size (layout, NULL, &height);
++
++      attrs = pango_attr_list_new ();
++      if (i == 0)
++        pango_attr_list_insert (attrs, pango_attr_line_height_new (0.5));
++      else
++        pango_attr_list_insert (attrs, pango_attr_line_height_new_absolute (height / 2));
++      pango_layout_set_attributes (layout, attrs);
++      pango_attr_list_unref (attrs);
++
++      pango_layout_get_size (layout, NULL, &height1);
++      g_assert_cmpint (height1, <, height);
++
++      pango_layout_set_width (layout, 100 * PANGO_SCALE);
++      pango_layout_set_ellipsize (layout, PANGO_ELLIPSIZE_END);
++
++      g_assert_cmpint (pango_layout_get_line_count (layout), ==, 1);
++      g_assert_cmpint (pango_layout_is_ellipsized (layout), ==, 1);
++      pango_layout_get_size (layout, NULL, &height2);
++
++      g_assert_cmpint (height1, ==, height2);
++
++      g_object_unref (layout);
++    }
++
++  g_object_unref (context);
++  g_object_unref (fontmap);
++}
++
+ /* Test that ellipsization without attributes does not crash
+  */
+ static void
+@@ -128,6 +177,7 @@ main (int argc, char *argv[])
+   g_test_init (&argc, &argv, NULL);
+ 
+   g_test_add_func ("/layout/ellipsize/height", test_ellipsize_height);
++  g_test_add_func ("/layout/ellipsize/line-height", test_ellipsize_line_height);
+   g_test_add_func ("/layout/ellipsize/crash", test_ellipsize_crash);
+   g_test_add_func ("/layout/ellipsize/fully", test_ellipsize_fully);
+ 

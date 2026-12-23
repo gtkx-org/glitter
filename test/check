@@ -16,13 +16,20 @@ fi
 XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_RUNTIME_DIR LIBGL_ALWAYS_SOFTWARE=1
 if command -v Xvfb > /dev/null; then
-  Xvfb :7 > /dev/null 2>&1 &
+  # Without -noreset, it resets when the application ends and drops the next one's connection
+  Xvfb :7 -noreset > /dev/null 2>&1 &
   export DISPLAY=:7
+  socket=/tmp/.X11-unix/X7
 else
   weston --backend=headless --socket=wayland-7 > /dev/null 2>&1 &
   export WAYLAND_DISPLAY=wayland-7
+  socket=$XDG_RUNTIME_DIR/wayland-7
 fi
-sleep 2
+# 00010000 is the flag of a socket that accepts connections
+for _ in $(seq 300); do
+  ! grep -q " 00010000 .*$socket\$" /proc/net/unix || break
+  sleep 0.1
+done
 
 # Start it with every symbol bound at once, to find those that the system lacks, and then as users start it
 for bind_now in 1 ""; do
@@ -30,13 +37,14 @@ for bind_now in 1 ""; do
   maps=
   for _ in $(seq 60); do
     maps=$(grep -ls 'libadwaita-1\.so' /proc/[0-9]*/maps | head -1 || true)
-    [ -z "$maps" ] || break
+    [ -z "$maps" ] || ! grep -q '^the ellipsis' /tmp/application.log || break
     sleep 0.5
   done
   sleep 5
   cat /tmp/application.log
 
-  [ -n "$maps" ] && [ -e "$maps" ] || { echo "the application did not start"; exit 1; }
+  [ -n "$maps" ] && [ -e "$maps" ] && grep -q '^the ellipsis' /tmp/application.log ||
+    { echo "the application did not start"; exit 1; }
   libraries=$(grep -o '/[^ ]*\.so[.0-9]*$' "$maps" | sort -u)
   echo "$libraries"
 
@@ -48,6 +56,10 @@ for bind_now in 1 ""; do
   gstreamer=$(sed -n 's|.*/libgstreamer-1\.0\.so\.0\.\([0-9]*\)\..*|\1|p' <<< "$libraries")
   if grep -q libmedia-gstreamer <<< "$libraries" && [ "$gstreamer" -lt 2400 ]; then
     echo "uses a GStreamer that is too old"
+    exit 1
+  fi
+  if grep -q '/glitter/lib/pango/' <<< "$libraries" && grep -q '^the ellipsis lacks' /tmp/application.log; then
+    echo "carries a Pango that ignores the line height of an ellipsis"
     exit 1
   fi
   if grep CRITICAL /tmp/application.log; then exit 1; fi
