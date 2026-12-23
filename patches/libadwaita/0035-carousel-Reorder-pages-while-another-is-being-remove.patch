@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 05:55:16 +0100
+Subject: [PATCH] carousel: Reorder pages while another is being removed
+
+A page that is being removed counted for the old place of a reordered page,
+but not for its new one. The reorder could do nothing, or drop the page from
+the carousel, which could then crash.
+
+Don't count pages that are being removed.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2897
+Packet: adw-carousel-reorder-while-removing
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-carousel.c b/src/adw-carousel.c
+index 8902c159ed114d3098710fbd6146300627bea393..9cc63dc5fee91f665e4a39fad15107ce1862cbaa 100644
+--- a/src/adw-carousel.c
++++ b/src/adw-carousel.c
+@@ -1468,7 +1468,7 @@ adw_carousel_reorder (AdwCarousel *self,
+ 
+   info = find_child_info (self, child);
+   link = g_list_find (self->children, info);
+-  old_position = g_list_position (self->children, link);
++  old_position = find_child_index (self, child, FALSE);
+ 
+   if (position == old_position)
+     return;
+diff --git a/tests/test-carousel.c b/tests/test-carousel.c
+index 554915ccb3a6c734766fb931e53662d2f1145cc3..10719b2a007ceca8022e66f6063d76c81853a3c2 100644
+--- a/tests/test-carousel.c
++++ b/tests/test-carousel.c
+@@ -74,6 +74,20 @@ test_adw_carousel_add_remove (void)
+   g_assert_finalize_object (carousel);
+ }
+ 
++static GtkWidget *
++present_carousel (AdwCarousel *carousel)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++
++  gtk_box_append (GTK_BOX (box), GTK_WIDGET (carousel));
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  return window;
++}
++
+ static void
+ assert_carousel_positions (AdwCarousel *carousel,
+                            GtkWidget   *child1,
+@@ -221,6 +235,38 @@ test_adw_carousel_reorder_before_allocate (void)
+   g_assert_finalize_object (carousel);
+ }
+ 
++static void
++test_adw_carousel_reorder_while_removing (void)
++{
++  AdwCarousel *carousel = ADW_CAROUSEL (adw_carousel_new ());
++  GtkWidget *child1, *child2, *child3, *window;
++
++  child1 = gtk_label_new ("");
++  child2 = gtk_label_new ("");
++  child3 = gtk_label_new ("");
++
++  adw_carousel_append (carousel, child1);
++  adw_carousel_append (carousel, child2);
++  adw_carousel_append (carousel, child3);
++  window = present_carousel (carousel);
++
++  /* The page is only gone when its animation is done */
++  adw_carousel_set_reveal_duration (carousel, 100);
++  adw_carousel_remove (carousel, child1);
++
++  adw_carousel_reorder (carousel, child2, 0);
++  g_assert_cmpuint (adw_carousel_get_n_pages (carousel), ==, 2);
++  g_assert_true (adw_carousel_get_nth_page (carousel, 0) == child2);
++  g_assert_true (adw_carousel_get_nth_page (carousel, 1) == child3);
++
++  adw_carousel_reorder (carousel, child2, 1);
++  g_assert_cmpuint (adw_carousel_get_n_pages (carousel), ==, 2);
++  g_assert_true (adw_carousel_get_nth_page (carousel, 0) == child3);
++  g_assert_true (adw_carousel_get_nth_page (carousel, 1) == child2);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_adw_carousel_interactive (void)
+ {
+@@ -372,6 +418,7 @@ main (int   argc,
+   g_test_add_func("/Adwaita/Carousel/insert_before_allocate", test_adw_carousel_insert_before_allocate);
+   g_test_add_func("/Adwaita/Carousel/reorder", test_adw_carousel_reorder);
+   g_test_add_func("/Adwaita/Carousel/reorder_before_allocate", test_adw_carousel_reorder_before_allocate);
++  g_test_add_func("/Adwaita/Carousel/reorder_while_removing", test_adw_carousel_reorder_while_removing);
+   g_test_add_func("/Adwaita/Carousel/interactive", test_adw_carousel_interactive);
+   g_test_add_func("/Adwaita/Carousel/spacing", test_adw_carousel_spacing);
+   g_test_add_func("/Adwaita/Carousel/allow_mouse_drag", test_adw_carousel_allow_mouse_drag);

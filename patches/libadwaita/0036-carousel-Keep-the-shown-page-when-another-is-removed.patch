@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 05:55:22 +0100
+Subject: [PATCH] carousel: Keep the shown page when another is removed
+
+A page that was removed while it was still being added took its full size
+instead of none, so the position ended one page too far. Scrolling after a
+removal went to where the page was at the last layout, which could be past
+the last page. With a reveal duration, the position could also end between
+two pages, after the shown page or the one to scroll to was removed.
+
+Shrink the page from the size it has reached, and update the snap points
+before scrolling. Keep the first page at the start while it shrinks, scroll
+to the next page when the target is removed, and limit the position again
+when the range gets shorter.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2898
+Packet: adw-carousel-remove-keeps-page
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-carousel.c b/src/adw-carousel.c
+index 9cc63dc5fee91f665e4a39fad15107ce1862cbaa..1e3cb420b46f63da46973fcfcab7e18caeec05b2 100644
+--- a/src/adw-carousel.c
++++ b/src/adw-carousel.c
+@@ -193,6 +193,13 @@ has_shown_page (AdwCarousel *self)
+   return FALSE;
+ }
+ 
++/* The first page is at the start, also while its size changes */
++static double
++get_effective_snap_point (ChildInfo *child)
++{
++  return MAX (0, child->snap_point);
++}
++
+ static ChildInfo *
+ get_closest_child_at (AdwCarousel *self,
+                       double       position,
+@@ -217,8 +224,8 @@ get_closest_child_at (AdwCarousel *self,
+       continue;
+ 
+     if (!closest_child ||
+-        ABS (closest_child->snap_point - position) >
+-        ABS (child->snap_point - position))
++        ABS (get_effective_snap_point (closest_child) - position) >
++        ABS (get_effective_snap_point (child) - position))
+       closest_child = child;
+   }
+ 
+@@ -269,6 +276,7 @@ update_snap_points (AdwCarousel *self)
+     ChildInfo *child_info = children->data;
+ 
+     child_info->snap_point = snap_point + child_info->size - 1;
++    child_info->laid_out = TRUE;
+ 
+     snap_point += child_info->size;
+ 
+@@ -357,7 +365,16 @@ resize_animation_done_cb (ChildInfo *child)
+     child->adding = FALSE;
+ 
+   if (child->removing) {
+-    self->children = g_list_remove (self->children, child);
++    GList *link = g_list_find (self->children, child);
++
++    /* Scroll to the page that takes the place of this one */
++    if (child == self->animation_target_child) {
++      GList *next_target = link->prev ? link->prev : link->next;
++
++      self->animation_target_child = next_target ? next_target->data : NULL;
++    }
++
++    self->children = g_list_delete_link (self->children, link);
+ 
+     g_free (child);
+   }
+@@ -376,14 +393,11 @@ animate_child_resize (AdwCarousel *self,
+ 
+   update_shift_position_flag (self, child);
+ 
++  /* A page that is removed while it is still being added shrinks from the size
++     it has reached */
+   if (child->resize_animation) {
+-    gboolean been_removing = child->removing;
+-    adw_animation_skip (child->resize_animation);
+-    /* It's because the skip finishes the animation, which triggers
+-       the 'done' signal, which calls resize_animation_done_cb(),
+-       which frees the 'child' immediately. */
+-    if (been_removing)
+-      return;
++    adw_animation_pause (child->resize_animation);
++    g_clear_object (&child->resize_animation);
+   }
+ 
+   target = adw_callback_animation_target_new ((AdwAnimationTargetFunc)
+@@ -435,6 +449,10 @@ scroll_to (AdwCarousel *self,
+   if (self->animation_target_child == NULL)
+     return;
+ 
++  /* Pages can have been added or removed since the last layout */
++  update_snap_points (self);
++  apply_position_shift (self);
++
+   self->animation_source_position = self->position;
+ 
+   adw_spring_animation_set_value_from (ADW_SPRING_ANIMATION (self->animation),
+@@ -775,12 +793,14 @@ adw_carousel_size_allocate (GtkWidget *widget,
+   AdwCarousel *self = ADW_CAROUSEL (widget);
+   int size, child_width, child_height;
+   GList *children;
+-  double x, y, offset;
++  double x, y, offset, upper;
+   gboolean is_rtl;
+ 
+   update_snap_points (self);
++  get_range (self, NULL, &upper);
+ 
+-  if (!G_APPROX_VALUE (self->position_shift, 0, DBL_EPSILON))
++  if (!G_APPROX_VALUE (self->position_shift, 0, DBL_EPSILON) ||
++      self->position > upper)
+     apply_position_shift (self);
+ 
+   size = 0;
+@@ -843,8 +863,6 @@ adw_carousel_size_allocate (GtkWidget *widget,
+     ChildInfo *child_info = children->data;
+     GskTransform *transform = gsk_transform_new ();
+ 
+-    child_info->laid_out = TRUE;
+-
+     if (!child_info->removing) {
+       if (!gtk_widget_get_visible (child_info->widget))
+         continue;
+@@ -1491,7 +1509,7 @@ adw_carousel_reorder (AdwCarousel *self,
+   if (has_shown_page (self)) {
+     update_snap_points (self);
+     closest_child = get_closest_child_at (self, self->position + self->position_shift, TRUE, TRUE);
+-    old_point = closest_child->snap_point;
++    old_point = get_effective_snap_point (closest_child);
+   }
+ 
+   self->children = g_list_remove_link (self->children, link);
+@@ -1512,7 +1530,7 @@ adw_carousel_reorder (AdwCarousel *self,
+   /* Keep showing the same page */
+   if (closest_child) {
+     update_snap_points (self);
+-    self->position_shift += closest_child->snap_point - old_point;
++    self->position_shift += get_effective_snap_point (closest_child) - old_point;
+     apply_position_shift (self);
+   }
+ 
+diff --git a/tests/test-carousel.c b/tests/test-carousel.c
+index 10719b2a007ceca8022e66f6063d76c81853a3c2..ded1e2ac024251e0cca368fc31f89b5356195ae1 100644
+--- a/tests/test-carousel.c
++++ b/tests/test-carousel.c
+@@ -74,6 +74,25 @@ test_adw_carousel_add_remove (void)
+   g_assert_finalize_object (carousel);
+ }
+ 
++static gboolean
++set_done (gpointer done)
++{
++  *(gboolean *) done = TRUE;
++
++  return G_SOURCE_REMOVE;
++}
++
++static void
++wait_for_animations (void)
++{
++  gboolean done = FALSE;
++
++  g_timeout_add (1000, set_done, &done);
++
++  while (!done)
++    g_main_context_iteration (NULL, TRUE);
++}
++
+ static GtkWidget *
+ present_carousel (AdwCarousel *carousel)
+ {
+@@ -140,6 +159,55 @@ test_adw_carousel_insert_before_allocate (void)
+   g_assert_finalize_object (carousel);
+ }
+ 
++static void
++test_adw_carousel_remove_before_allocate (void)
++{
++  AdwCarousel *carousel = g_object_ref_sink (ADW_CAROUSEL (adw_carousel_new ()));
++  GtkWidget *child1, *child2, *child3;
++
++  child1 = gtk_label_new ("");
++  child2 = gtk_label_new ("");
++  child3 = gtk_label_new ("");
++
++  adw_carousel_append (carousel, child1);
++  adw_carousel_append (carousel, child2);
++  adw_carousel_append (carousel, child3);
++  allocate_carousel (carousel);
++
++  adw_carousel_remove (carousel, child2);
++  adw_carousel_scroll_to (carousel, child3, FALSE);
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 1, DBL_EPSILON));
++
++  allocate_carousel (carousel);
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 1, DBL_EPSILON));
++
++  g_assert_finalize_object (carousel);
++}
++
++static void
++test_adw_carousel_remove_while_adding (void)
++{
++  AdwCarousel *carousel = ADW_CAROUSEL (adw_carousel_new ());
++  GtkWidget *child1, *child2, *child3, *window;
++
++  child1 = gtk_label_new ("");
++  child2 = gtk_label_new ("");
++  child3 = gtk_label_new ("");
++
++  adw_carousel_append (carousel, child1);
++  adw_carousel_append (carousel, child2);
++  window = present_carousel (carousel);
++
++  adw_carousel_set_reveal_duration (carousel, 100);
++  adw_carousel_insert (carousel, child3, 0);
++  adw_carousel_remove (carousel, child3);
++  wait_for_animations ();
++
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 0, DBL_EPSILON));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_adw_carousel_reorder (void)
+ {
+@@ -416,6 +484,8 @@ main (int   argc,
+ 
+   g_test_add_func("/Adwaita/Carousel/add_remove", test_adw_carousel_add_remove);
+   g_test_add_func("/Adwaita/Carousel/insert_before_allocate", test_adw_carousel_insert_before_allocate);
++  g_test_add_func("/Adwaita/Carousel/remove_before_allocate", test_adw_carousel_remove_before_allocate);
++  g_test_add_func("/Adwaita/Carousel/remove_while_adding", test_adw_carousel_remove_while_adding);
+   g_test_add_func("/Adwaita/Carousel/reorder", test_adw_carousel_reorder);
+   g_test_add_func("/Adwaita/Carousel/reorder_before_allocate", test_adw_carousel_reorder_before_allocate);
+   g_test_add_func("/Adwaita/Carousel/reorder_while_removing", test_adw_carousel_reorder_while_removing);
