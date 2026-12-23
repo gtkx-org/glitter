@@ -1,0 +1,276 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 01:08:21 +0100
+Subject: [PATCH] dropdown: Open the list with the focus on the selected row
+
+The list took the focus on its first row, so the arrow keys started from the
+top instead of from the selected row. Set the list's focus position before
+the popover takes the focus, and let the list keep it when Tab enters it.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2875
+Packet: gtk-drop-down-focus-on-first-row
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/5911
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdropdown.c b/gtk/gtkdropdown.c
+index 0a9b2fbfda7622a86445a8c94fba7b2474947364..217efe7198e86fca5efd421580167777a7c93a54 100644
+--- a/gtk/gtkdropdown.c
++++ b/gtk/gtkdropdown.c
+@@ -175,6 +175,19 @@ G_DEFINE_TYPE (GtkDropDown, gtk_drop_down, GTK_TYPE_WIDGET)
+ static GParamSpec *properties[N_PROPS] = { NULL, };
+ static guint signals[LAST_SIGNAL] = { 0 };
+ 
++/* Makes the popup take the focus on the selected row, also after it was closed on another
++ * one. With search enabled, its entry still comes first. */
++static void
++focus_selected_row (GtkDropDown *self)
++{
++  guint selected = gtk_drop_down_get_selected (self);
++
++  if (self->popup_selection &&
++      selected < g_list_model_get_n_items (G_LIST_MODEL (self->popup_selection)))
++    gtk_list_view_scroll_to (GTK_LIST_VIEW (self->popup_list), selected,
++                             GTK_LIST_SCROLL_FOCUS | GTK_LIST_SCROLL_SELECT, NULL);
++}
++
+ static void
+ button_toggled (GtkWidget *widget,
+                 gpointer   data)
+@@ -182,7 +195,10 @@ button_toggled (GtkWidget *widget,
+   GtkDropDown *self = data;
+ 
+   if (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (widget)))
+-    gtk_popover_popup (GTK_POPOVER (self->popup));
++    {
++      focus_selected_row (self);
++      gtk_popover_popup (GTK_POPOVER (self->popup));
++    }
+   else
+     gtk_popover_popdown (GTK_POPOVER (self->popup));
+ 
+diff --git a/gtk/ui/gtkdropdown.ui b/gtk/ui/gtkdropdown.ui
+index 0b37d3d2b6349e82dc151a47459bf8271a50206b..975e9f328d564cfcb48b7aaabe7043d5e91048df 100644
+--- a/gtk/ui/gtkdropdown.ui
++++ b/gtk/ui/gtkdropdown.ui
+@@ -89,6 +89,7 @@
+                   <object class="GtkListView" id="popup_list">
+                     <signal name="activate" handler="row_activated"/>
+                     <property name="single-click-activate">1</property>
++                    <property name="tab-behavior">item</property>
+                   </object>
+                 </property>
+               </object>
+diff --git a/testsuite/gtk/dropdown.c b/testsuite/gtk/dropdown.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2779b939f3d926b8637a6523602c71e4320137e2
+--- /dev/null
++++ b/testsuite/gtk/dropdown.c
+@@ -0,0 +1,195 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <gtk/gtk.h>
++
++static GtkWidget *
++find_descendant (GtkWidget *widget,
++                 GType      type)
++{
++  if (G_TYPE_CHECK_INSTANCE_TYPE (widget, type))
++    return widget;
++
++  for (GtkWidget *child = gtk_widget_get_first_child (widget);
++       child;
++       child = gtk_widget_get_next_sibling (child))
++    {
++      GtkWidget *found = find_descendant (child, type);
++
++      if (found)
++        return found;
++    }
++
++  return NULL;
++}
++
++static const char *
++get_focus_row (GtkWidget *window)
++{
++  GtkWidget *focus = gtk_root_get_focus (GTK_ROOT (window));
++
++  g_assert_nonnull (focus);
++  g_assert_cmpstr (gtk_widget_get_css_name (focus), ==, "row");
++
++  return gtk_label_get_label (GTK_LABEL (find_descendant (focus, GTK_TYPE_LABEL)));
++}
++
++static gboolean
++is_visible_in (GtkWidget *widget,
++               GtkWidget *container)
++{
++  graphene_rect_t bounds;
++
++  return gtk_widget_get_height (widget) > 0 &&
++         gtk_widget_compute_bounds (widget, container, &bounds) &&
++         bounds.origin.y >= 0 &&
++         bounds.origin.y + bounds.size.height <= gtk_widget_get_height (container);
++}
++
++static GtkWidget *
++create_drop_down (guint n_items,
++                  guint selected)
++{
++  GtkStringList *list = gtk_string_list_new (NULL);
++  GtkWidget *drop_down;
++
++  for (guint i = 0; i < n_items; i++)
++    gtk_string_list_take (list, g_strdup_printf ("%u", i));
++
++  drop_down = gtk_drop_down_new (G_LIST_MODEL (list),
++                                 gtk_property_expression_new (GTK_TYPE_STRING_OBJECT, NULL, "string"));
++  gtk_drop_down_set_selected (GTK_DROP_DOWN (drop_down), selected);
++
++  return drop_down;
++}
++
++static void
++open_popup (GtkWidget *drop_down)
++{
++  GtkWidget *popover = find_descendant (drop_down, GTK_TYPE_POPOVER);
++
++  gtk_widget_activate (find_descendant (drop_down, GTK_TYPE_TOGGLE_BUTTON));
++  while (!gtk_widget_get_mapped (popover))
++    g_main_context_iteration (NULL, TRUE);
++}
++
++static GtkWidget *
++open_drop_down (GtkWidget *drop_down)
++{
++  GtkWidget *window = gtk_window_new ();
++
++  gtk_window_set_child (GTK_WINDOW (window), drop_down);
++  gtk_window_present (GTK_WINDOW (window));
++  while (!gtk_widget_get_mapped (window))
++    g_main_context_iteration (NULL, TRUE);
++
++  open_popup (drop_down);
++
++  return window;
++}
++
++static void
++test_focus_selected (void)
++{
++  GtkWidget *drop_down = create_drop_down (4, 1);
++  GtkWidget *window = open_drop_down (drop_down);
++  GtkWidget *popover = find_descendant (drop_down, GTK_TYPE_POPOVER);
++
++  g_assert_cmpstr (get_focus_row (window), ==, "1");
++
++  gtk_widget_child_focus (popover, GTK_DIR_DOWN);
++  g_assert_cmpstr (get_focus_row (window), ==, "2");
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_focus_selected_again (void)
++{
++  GtkWidget *drop_down = create_drop_down (4, 1);
++  GtkWidget *window = open_drop_down (drop_down);
++  GtkWidget *popover = find_descendant (drop_down, GTK_TYPE_POPOVER);
++  GtkListView *list = GTK_LIST_VIEW (find_descendant (popover, GTK_TYPE_LIST_VIEW));
++
++  /* Closing the popup on another row doesn't select it */
++  gtk_list_view_scroll_to (list, 3, GTK_LIST_SCROLL_FOCUS | GTK_LIST_SCROLL_SELECT, NULL);
++  gtk_popover_popdown (GTK_POPOVER (popover));
++  while (gtk_widget_get_mapped (popover))
++    g_main_context_iteration (NULL, TRUE);
++
++  open_popup (drop_down);
++  g_assert_cmpstr (get_focus_row (window), ==, "1");
++  g_assert_true (gtk_selection_model_is_selected (gtk_list_view_get_model (list), 1));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_focus_selected_scrolls (void)
++{
++  GtkWidget *drop_down = create_drop_down (100, 60);
++  GtkWidget *window = open_drop_down (drop_down);
++  GtkWidget *scrolled_window = find_descendant (drop_down, GTK_TYPE_SCROLLED_WINDOW);
++
++  g_assert_cmpstr (get_focus_row (window), ==, "60");
++  while (!is_visible_in (gtk_root_get_focus (GTK_ROOT (window)), scrolled_window))
++    g_main_context_iteration (NULL, TRUE);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_focus_selected_search (void)
++{
++  GtkWidget *drop_down = create_drop_down (4, 1);
++  GtkWidget *window, *popover, *focus;
++
++  gtk_drop_down_set_enable_search (GTK_DROP_DOWN (drop_down), TRUE);
++  window = open_drop_down (drop_down);
++  popover = find_descendant (drop_down, GTK_TYPE_POPOVER);
++
++  focus = gtk_root_get_focus (GTK_ROOT (window));
++  g_assert_nonnull (gtk_widget_get_ancestor (focus, GTK_TYPE_SEARCH_ENTRY));
++
++  gtk_widget_child_focus (popover, GTK_DIR_TAB_FORWARD);
++  g_assert_cmpstr (get_focus_row (window), ==, "1");
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_focus_without_selection (void)
++{
++  GtkWidget *drop_down = create_drop_down (4, GTK_INVALID_LIST_POSITION);
++  GtkWidget *window = open_drop_down (drop_down);
++
++  g_assert_cmpstr (get_focus_row (window), ==, "0");
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_func ("/dropdown/focus/selected", test_focus_selected);
++  g_test_add_func ("/dropdown/focus/selected-again", test_focus_selected_again);
++  g_test_add_func ("/dropdown/focus/selected-scrolls", test_focus_selected_scrolls);
++  g_test_add_func ("/dropdown/focus/selected-search", test_focus_selected_search);
++  g_test_add_func ("/dropdown/focus/no-selection", test_focus_without_selection);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 73576506d74fc1b7a17bf45d0e7f18f0a8a42240..8569d2ec587596695c745577cf37d040590eb087 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -38,6 +38,7 @@ tests = [
+   { 'name': 'check-icon-names' },
+   { 'name': 'cssprovider' },
+   { 'name': 'defaultvalue' },
++  { 'name': 'dropdown' },
+   { 'name': 'entry' },
+   { 'name': 'expression' },
+   { 'name': 'filefilter' },

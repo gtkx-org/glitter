@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 01:08:22 +0100
+Subject: [PATCH] combo-row: Open the list with the focus on the selected row
+
+The list took the focus on its first row, so the arrow keys started from the
+top instead of from the selected row. Set the list's focus position before
+the popover takes the focus.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2875
+Packet: gtk-drop-down-focus-on-first-row
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-combo-row.c b/src/adw-combo-row.c
+index f91793c8d63e05978800c0c3d510f6ba72448631..ec4072a865d3f12b492316a17ffe8ff5211f619f 100644
+--- a/src/adw-combo-row.c
++++ b/src/adw-combo-row.c
+@@ -280,8 +280,15 @@ adw_combo_row_activate (AdwActionRow *row)
+   AdwComboRow *self = ADW_COMBO_ROW (row);
+   AdwComboRowPrivate *priv = adw_combo_row_get_instance_private (self);
+ 
+-  if (gtk_widget_get_visible (priv->arrow_box))
++  if (gtk_widget_get_visible (priv->arrow_box)) {
++    guint selected = adw_combo_row_get_selected (self);
++
++    /* Take the focus on the selected row, or first on the search entry if it's enabled */
++    if (selected < g_list_model_get_n_items (G_LIST_MODEL (priv->popup_selection)))
++      gtk_list_view_scroll_to (priv->list, selected, GTK_LIST_SCROLL_FOCUS | GTK_LIST_SCROLL_SELECT, NULL);
++
+     gtk_popover_popup (priv->popover);
++  }
+ }
+ 
+ static void
+diff --git a/tests/test-combo-row.c b/tests/test-combo-row.c
+index af20d4e684e99a8ac64511d009620ef29cd2f6fe..c694eee4ed94c50d013f6b86f757df6bdd265b47 100644
+--- a/tests/test-combo-row.c
++++ b/tests/test-combo-row.c
+@@ -114,6 +114,63 @@ test_adw_combo_row_use_subtitle (void)
+ }
+ 
+ 
++static GtkWidget *
++find_descendant (GtkWidget *widget,
++                 GType      type)
++{
++  GtkWidget *child;
++
++  if (G_TYPE_CHECK_INSTANCE_TYPE (widget, type))
++    return widget;
++
++  for (child = gtk_widget_get_first_child (widget);
++       child;
++       child = gtk_widget_get_next_sibling (child)) {
++    GtkWidget *found = find_descendant (child, type);
++
++    if (found)
++      return found;
++  }
++
++  return NULL;
++}
++
++static void
++test_adw_combo_row_focus_selected (gconstpointer data)
++{
++  gboolean enable_search = GPOINTER_TO_INT (data);
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *list_box = gtk_list_box_new ();
++  GtkWidget *row = adw_combo_row_new ();
++  GtkWidget *popover = find_descendant (row, GTK_TYPE_POPOVER);
++  GtkWidget *focus;
++  const char *items[] = { "one", "two", "three", NULL };
++  GtkStringList *model = gtk_string_list_new (items);
++
++  adw_combo_row_set_model (ADW_COMBO_ROW (row), G_LIST_MODEL (model));
++  adw_combo_row_set_selected (ADW_COMBO_ROW (row), 1);
++  adw_combo_row_set_enable_search (ADW_COMBO_ROW (row), enable_search);
++  g_object_unref (model);
++
++  gtk_list_box_append (GTK_LIST_BOX (list_box), row);
++  gtk_window_set_child (GTK_WINDOW (window), list_box);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  adw_action_row_activate (ADW_ACTION_ROW (row));
++
++  if (enable_search) {
++    focus = gtk_root_get_focus (GTK_ROOT (window));
++    g_assert_nonnull (gtk_widget_get_ancestor (focus, GTK_TYPE_SEARCH_ENTRY));
++    gtk_widget_child_focus (popover, GTK_DIR_TAB_FORWARD);
++  }
++
++  focus = gtk_root_get_focus (GTK_ROOT (window));
++  g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (find_descendant (focus, GTK_TYPE_LABEL))), ==, "two");
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -124,6 +181,8 @@ main (int   argc,
+   g_test_add_func("/Adwaita/ComboRow/set_for_enum", test_adw_combo_row_set_for_enum);
+   g_test_add_func("/Adwaita/ComboRow/selected", test_adw_combo_row_selected);
+   g_test_add_func("/Adwaita/ComboRow/use_subtitle", test_adw_combo_row_use_subtitle);
++  g_test_add_data_func ("/Adwaita/ComboRow/focus_selected", GINT_TO_POINTER (FALSE), test_adw_combo_row_focus_selected);
++  g_test_add_data_func ("/Adwaita/ComboRow/focus_selected_search", GINT_TO_POINTER (TRUE), test_adw_combo_row_focus_selected);
+ 
+   return g_test_run();
+ }
