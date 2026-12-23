@@ -16,7 +16,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/src/adw-carousel.c b/src/adw-carousel.c
-index 2b8ef36796d3f054d35b6a1cf92dbe0a9d633c71..55ce3b90b779207518e07a1f3b793f7ef3a7412b 100644
+index 45d6962348053c210d0ed4df890371fd9e87916c..9b3f8a806df1ed8bbd0e95a3929182a0eb29e9f0 100644
 --- a/src/adw-carousel.c
 +++ b/src/adw-carousel.c
 @@ -558,7 +558,7 @@ navigate_to_direction (AdwCarousel            *self,
@@ -29,10 +29,10 @@ index 2b8ef36796d3f054d35b6a1cf92dbe0a9d633c71..55ce3b90b779207518e07a1f3b793f7e
    switch (direction) {
    case ADW_NAVIGATION_DIRECTION_BACK:
 diff --git a/tests/test-carousel.c b/tests/test-carousel.c
-index 5e577365f311e31f58b48fb84946d936ca8642de..e8f4ba777df36460df5fbb91c03dae5e3aaa91d2 100644
+index 30370509207291066f395c87d2e3e6e67bf18774..83598f3956c97c563c6948c170ac4aaeb7a20efd 100644
 --- a/tests/test-carousel.c
 +++ b/tests/test-carousel.c
-@@ -417,6 +417,64 @@ test_adw_carousel_hidden_page (void)
+@@ -434,6 +434,64 @@ test_adw_carousel_hidden_page (void)
    g_assert_finalize_object (carousel);
  }
  
@@ -86,7 +86,7 @@ index 5e577365f311e31f58b48fb84946d936ca8642de..e8f4ba777df36460df5fbb91c03dae5e
 +  adw_carousel_set_reveal_duration (carousel, 100);
 +  adw_carousel_remove (carousel, child1);
 +  press_key (GTK_WIDGET (carousel), GDK_KEY_Right);
-+  wait_for_animations ();
++  wait_ms (1000);
 +
 +  g_assert_true (adw_carousel_get_nth_page (carousel, 1) == child3);
 +  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 1, DBL_EPSILON));
@@ -97,7 +97,7 @@ index 5e577365f311e31f58b48fb84946d936ca8642de..e8f4ba777df36460df5fbb91c03dae5e
  static void
  test_adw_carousel_interactive (void)
  {
-@@ -574,6 +632,7 @@ main (int   argc,
+@@ -592,6 +650,7 @@ main (int   argc,
    g_test_add_func("/Adwaita/Carousel/reorder_before_allocate", test_adw_carousel_reorder_before_allocate);
    g_test_add_func("/Adwaita/Carousel/reorder_while_removing", test_adw_carousel_reorder_while_removing);
    g_test_add_func("/Adwaita/Carousel/hidden_page", test_adw_carousel_hidden_page);

@@ -18,7 +18,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/src/adw-carousel.c b/src/adw-carousel.c
-index 2ffa5018d5369efe47e8b196a5c926b3f4b23e72..2b8ef36796d3f054d35b6a1cf92dbe0a9d633c71 100644
+index 2ca62a8e526aaa02a555a61e231463c4214aa3a4..45d6962348053c210d0ed4df890371fd9e87916c 100644
 --- a/src/adw-carousel.c
 +++ b/src/adw-carousel.c
 @@ -868,24 +868,22 @@ adw_carousel_size_allocate (GtkWidget *widget,
@@ -51,10 +51,10 @@ index 2ffa5018d5369efe47e8b196a5c926b3f4b23e72..2b8ef36796d3f054d35b6a1cf92dbe0a
  
        gtk_widget_allocate (child_info->widget, child_width, child_height, baseline, transform);
 diff --git a/tests/test-carousel.c b/tests/test-carousel.c
-index a44219eb90903a06c9d04e631176ad49085af80c..5e577365f311e31f58b48fb84946d936ca8642de 100644
+index 63c3f924ebad5be6041c6da332b37a1cfc3a00e9..30370509207291066f395c87d2e3e6e67bf18774 100644
 --- a/tests/test-carousel.c
 +++ b/tests/test-carousel.c
-@@ -390,6 +390,33 @@ test_adw_carousel_reorder_while_removing (void)
+@@ -407,6 +407,33 @@ test_adw_carousel_reorder_while_removing (void)
    gtk_window_destroy (GTK_WINDOW (window));
  }
  
@@ -88,7 +88,7 @@ index a44219eb90903a06c9d04e631176ad49085af80c..5e577365f311e31f58b48fb84946d936
  static void
  test_adw_carousel_interactive (void)
  {
-@@ -546,6 +573,7 @@ main (int   argc,
+@@ -564,6 +591,7 @@ main (int   argc,
    g_test_add_func("/Adwaita/Carousel/reorder", test_adw_carousel_reorder);
    g_test_add_func("/Adwaita/Carousel/reorder_before_allocate", test_adw_carousel_reorder_before_allocate);
    g_test_add_func("/Adwaita/Carousel/reorder_while_removing", test_adw_carousel_reorder_while_removing);

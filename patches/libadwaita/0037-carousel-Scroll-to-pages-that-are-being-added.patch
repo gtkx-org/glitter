@@ -20,7 +20,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/src/adw-carousel.c b/src/adw-carousel.c
-index 1e3cb420b46f63da46973fcfcab7e18caeec05b2..2ffa5018d5369efe47e8b196a5c926b3f4b23e72 100644
+index 1e3cb420b46f63da46973fcfcab7e18caeec05b2..2ca62a8e526aaa02a555a61e231463c4214aa3a4 100644
 --- a/src/adw-carousel.c
 +++ b/src/adw-carousel.c
 @@ -78,7 +78,6 @@ struct _AdwCarousel
@@ -108,7 +108,7 @@ index 1e3cb420b46f63da46973fcfcab7e18caeec05b2..2ffa5018d5369efe47e8b196a5c926b3
 -  child->shift_position = (closest_index >= animating_index);
 +  /* The first page doesn't move while it is being added */
 +  child->shift_position = closest_index >= animating_index &&
-+                          (closest_index > 0 || child->removing);
++                          (closest_child->snap_point >= 0 || child->removing);
  }
  
  static void
@@ -264,13 +264,30 @@ index 1e3cb420b46f63da46973fcfcab7e18caeec05b2..2ffa5018d5369efe47e8b196a5c926b3
  
  /**
 diff --git a/tests/test-carousel.c b/tests/test-carousel.c
-index ded1e2ac024251e0cca368fc31f89b5356195ae1..a44219eb90903a06c9d04e631176ad49085af80c 100644
+index a2b7b5ce0f72203ac70f1e25bc1235f040830312..63c3f924ebad5be6041c6da332b37a1cfc3a00e9 100644
 --- a/tests/test-carousel.c
 +++ b/tests/test-carousel.c
-@@ -208,6 +208,61 @@ test_adw_carousel_remove_while_adding (void)
+@@ -208,6 +208,78 @@ test_adw_carousel_remove_while_adding (void)
    gtk_window_destroy (GTK_WINDOW (window));
  }
  
++static void
++test_adw_carousel_insert_while_adding (void)
++{
++  AdwCarousel *carousel = ADW_CAROUSEL (adw_carousel_new ());
++  GtkWidget *window = present_carousel (carousel);
++
++  adw_carousel_set_reveal_duration (carousel, 400);
++  adw_carousel_append (carousel, gtk_label_new (""));
++  wait_ms (300);
++  adw_carousel_prepend (carousel, gtk_label_new (""));
++  wait_ms (1000);
++
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 0, DBL_EPSILON));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
 +static void
 +test_adw_carousel_scroll_while_adding (void)
 +{
@@ -288,7 +305,7 @@ index ded1e2ac024251e0cca368fc31f89b5356195ae1..a44219eb90903a06c9d04e631176ad49
 +  adw_carousel_scroll_to (carousel, child2, FALSE);
 +  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 1, DBL_EPSILON));
 +
-+  wait_for_animations ();
++  wait_ms (1000);
 +  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 1, DBL_EPSILON));
 +
 +  gtk_window_destroy (GTK_WINDOW (window));
@@ -312,14 +329,14 @@ index ded1e2ac024251e0cca368fc31f89b5356195ae1..a44219eb90903a06c9d04e631176ad49
 +  adw_carousel_scroll_to (carousel, child2, FALSE);
 +  adw_carousel_scroll_to (carousel, child2, TRUE);
 +  adw_carousel_append (carousel, child3);
-+  wait_for_animations ();
++  wait_ms (1000);
 +  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 1, DBL_EPSILON));
 +
 +  /* The scroll ends at once, because its page is now where it started */
 +  adw_carousel_scroll_to (carousel, child3, TRUE);
 +  adw_carousel_reorder (carousel, child1, 2);
 +  adw_carousel_insert (carousel, child4, 1);
-+  wait_for_animations ();
++  wait_ms (1000);
 +  g_assert_true (adw_carousel_get_nth_page (carousel, 2) == child3);
 +  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 2, DBL_EPSILON));
 +
@@ -329,10 +346,11 @@ index ded1e2ac024251e0cca368fc31f89b5356195ae1..a44219eb90903a06c9d04e631176ad49
  static void
  test_adw_carousel_reorder (void)
  {
-@@ -486,6 +541,8 @@ main (int   argc,
+@@ -486,6 +558,9 @@ main (int   argc,
    g_test_add_func("/Adwaita/Carousel/insert_before_allocate", test_adw_carousel_insert_before_allocate);
    g_test_add_func("/Adwaita/Carousel/remove_before_allocate", test_adw_carousel_remove_before_allocate);
    g_test_add_func("/Adwaita/Carousel/remove_while_adding", test_adw_carousel_remove_while_adding);
++  g_test_add_func("/Adwaita/Carousel/insert_while_adding", test_adw_carousel_insert_while_adding);
 +  g_test_add_func("/Adwaita/Carousel/scroll_while_adding", test_adw_carousel_scroll_while_adding);
 +  g_test_add_func("/Adwaita/Carousel/add_while_scrolling", test_adw_carousel_add_while_scrolling);
    g_test_add_func("/Adwaita/Carousel/reorder", test_adw_carousel_reorder);

@@ -151,7 +151,7 @@ index 9cc63dc5fee91f665e4a39fad15107ce1862cbaa..1e3cb420b46f63da46973fcfcab7e18c
    }
  
 diff --git a/tests/test-carousel.c b/tests/test-carousel.c
-index 10719b2a007ceca8022e66f6063d76c81853a3c2..ded1e2ac024251e0cca368fc31f89b5356195ae1 100644
+index 10719b2a007ceca8022e66f6063d76c81853a3c2..a2b7b5ce0f72203ac70f1e25bc1235f040830312 100644
 --- a/tests/test-carousel.c
 +++ b/tests/test-carousel.c
 @@ -74,6 +74,25 @@ test_adw_carousel_add_remove (void)
@@ -167,11 +167,11 @@ index 10719b2a007ceca8022e66f6063d76c81853a3c2..ded1e2ac024251e0cca368fc31f89b53
 +}
 +
 +static void
-+wait_for_animations (void)
++wait_ms (guint ms)
 +{
 +  gboolean done = FALSE;
 +
-+  g_timeout_add (1000, set_done, &done);
++  g_timeout_add (ms, set_done, &done);
 +
 +  while (!done)
 +    g_main_context_iteration (NULL, TRUE);
@@ -226,7 +226,7 @@ index 10719b2a007ceca8022e66f6063d76c81853a3c2..ded1e2ac024251e0cca368fc31f89b53
 +  adw_carousel_set_reveal_duration (carousel, 100);
 +  adw_carousel_insert (carousel, child3, 0);
 +  adw_carousel_remove (carousel, child3);
-+  wait_for_animations ();
++  wait_ms (1000);
 +
 +  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 0, DBL_EPSILON));
 +
