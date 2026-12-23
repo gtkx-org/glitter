@@ -1,0 +1,555 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Wed, 23 Dec 2026 08:47:07 +0100
+Subject: [PATCH] listbase: Start the focus on the selected item
+
+A list that had not had the focus yet took it on its first item, so the arrow
+keys started from the top and replaced the selection. Start on the selected
+item of a GtkSingleSelection, until the user or the application has moved the
+focus. With GTK_LIST_TAB_ALL, Tab still enters at the first item.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2911
+Packet: gtk-list-focus-on-first-row
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 90b4833f13ae71a7acc0384df0d30cd36799a519..7340221cfee261ce61ca2410e7442e6971a66183 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -532,11 +532,22 @@ gtk_list_base_get_n_items (GtkListBase *self)
+   return g_list_model_get_n_items (G_LIST_MODEL (priv->model));
+ }
+ 
++/* Until the focus has been on an item, it enters the list on the selected one, if there is one. */
+ static guint
+ gtk_list_base_get_focus_position (GtkListBase *self)
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+ 
++  if (!gtk_list_item_tracker_is_set (priv->item_manager, priv->focus) &&
++      gtk_widget_get_focus_child (GTK_WIDGET (self)) == NULL &&
++      GTK_IS_SINGLE_SELECTION (priv->model))
++    {
++      guint selected = gtk_single_selection_get_selected (GTK_SINGLE_SELECTION (priv->model));
++
++      if (selected != GTK_INVALID_LIST_POSITION)
++        return selected;
++    }
++
+   return gtk_list_item_tracker_get_position (priv->item_manager, priv->focus);
+ }
+ 
+@@ -650,10 +661,9 @@ static gboolean
+ gtk_list_base_grab_focus (GtkWidget *widget)
+ {
+   GtkListBase *self = GTK_LIST_BASE (widget);
+-  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+   guint pos;
+ 
+-  pos = gtk_list_item_tracker_get_position (priv->item_manager, priv->focus);
++  pos = gtk_list_base_get_focus_position (self);
+   if (gtk_list_base_grab_focus_on_item (self, pos, FALSE, FALSE, FALSE))
+     return TRUE;
+ 
+@@ -966,7 +976,8 @@ gtk_list_base_set_focus_child (GtkWidget *widget,
+ 
+   pos = gtk_list_item_base_get_position (GTK_LIST_ITEM_BASE (child));
+ 
+-  if (pos != gtk_list_item_tracker_get_position (priv->item_manager, priv->focus))
++  if (!gtk_list_item_tracker_is_set (priv->item_manager, priv->focus) ||
++      pos != gtk_list_item_tracker_get_position (priv->item_manager, priv->focus))
+     {
+       gtk_list_base_scroll_to_item (self, pos, NULL);
+       gtk_list_item_tracker_set_position (priv->item_manager,
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index 3233db7d544e49a65b0e93df22ec062d50206e56..cccf8c65f3be4aad682e0b37b8833a26e50c2ad5 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -56,6 +56,7 @@ struct _GtkListItemTracker
+   GtkListItemBase *widget;
+   guint n_before;
+   guint n_after;
++  gboolean is_set;
+ };
+ 
+ struct _GtkListItemChange
+@@ -749,6 +750,7 @@ gtk_list_item_tracker_unset_position (GtkListItemManager *self,
+ {
+   tracker->widget = NULL;
+   tracker->position = GTK_INVALID_LIST_POSITION;
++  tracker->is_set = FALSE;
+ }
+ 
+ static gboolean
+@@ -1573,7 +1575,10 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+         {
+           /* if the list is no longer empty, set the tracker to a valid position. */
+           if (n_items > 0 && n_items == added && removed == 0)
+-            tracker->position = 0;
++            {
++              tracker->position = 0;
++              tracker->is_set = FALSE;
++            }
+         }
+       else if (tracker->position >= position + removed)
+         {
+@@ -1999,6 +2004,7 @@ gtk_list_item_tracker_set_position (GtkListItemManager *self,
+   tracker->position = position;
+   tracker->n_before = n_before;
+   tracker->n_after = n_after;
++  tracker->is_set = TRUE;
+ 
+   gtk_list_item_change_init (&change);
+   gtk_list_item_manager_ensure_items (self, &change, G_MAXUINT, 0);
+@@ -2017,3 +2023,20 @@ gtk_list_item_tracker_get_position (GtkListItemManager *self,
+ {
+   return tracker->position;
+ }
++
++/*
++ * gtk_list_item_tracker_is_set:
++ * @self: a `GtkListItemManager`
++ * @tracker: a `GtkListItemTracker`
++ *
++ * Checks if the position comes from gtk_list_item_tracker_set_position(),
++ * and not from the list being filled.
++ *
++ * Returns: %TRUE if the position was set
++ */
++gboolean
++gtk_list_item_tracker_is_set (GtkListItemManager *self,
++                              GtkListItemTracker *tracker)
++{
++  return tracker->is_set;
++}
+diff --git a/gtk/gtklistitemmanagerprivate.h b/gtk/gtklistitemmanagerprivate.h
+index 5c9102de7d5215b5f81a76233447d730e89467b3..b5d46887ae5faa9a1d9e7e53618678edf5d13595 100644
+--- a/gtk/gtklistitemmanagerprivate.h
++++ b/gtk/gtklistitemmanagerprivate.h
+@@ -145,6 +145,8 @@ void                    gtk_list_item_tracker_set_position      (GtkListItemMana
+                                                                  guint                   n_after);
+ guint                   gtk_list_item_tracker_get_position      (GtkListItemManager     *self,
+                                                                  GtkListItemTracker     *tracker);
++gboolean                gtk_list_item_tracker_is_set            (GtkListItemManager     *self,
++                                                                 GtkListItemTracker     *tracker);
+ 
+ 
+ G_END_DECLS
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..99a0907bd7583d6e4cdaaf57ce560565f2b5efb0
+--- /dev/null
++++ b/testsuite/gtk/listview.c
+@@ -0,0 +1,399 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <gtk/gtk.h>
++
++typedef struct
++{
++  GtkWidget *window;
++  GtkWidget *button;
++  GtkWidget *scrolled_window;
++  GtkWidget *view;
++} Fixture;
++
++static void
++setup_item (GtkSignalListItemFactory *factory,
++            GtkListItem              *item)
++{
++  gtk_list_item_set_child (item, gtk_label_new (NULL));
++}
++
++static void
++bind_item (GtkSignalListItemFactory *factory,
++           GtkListItem              *item)
++{
++  gtk_label_set_label (GTK_LABEL (gtk_list_item_get_child (item)),
++                       gtk_string_object_get_string (gtk_list_item_get_item (item)));
++}
++
++static GtkListItemFactory *
++create_factory (void)
++{
++  GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++
++  g_signal_connect (factory, "setup", G_CALLBACK (setup_item), NULL);
++  g_signal_connect (factory, "bind", G_CALLBACK (bind_item), NULL);
++
++  return factory;
++}
++
++static void
++fill_list (GtkStringList *list,
++           guint          n_items)
++{
++  for (guint i = 0; i < n_items; i++)
++    gtk_string_list_take (list, g_strdup_printf ("%u", i));
++}
++
++static GtkSelectionModel *
++create_selection (guint n_items,
++                  guint selected)
++{
++  GtkStringList *list = gtk_string_list_new (NULL);
++  GtkSingleSelection *selection = gtk_single_selection_new (NULL);
++
++  fill_list (list, n_items);
++  gtk_single_selection_set_autoselect (selection, FALSE);
++  gtk_single_selection_set_can_unselect (selection, TRUE);
++  gtk_single_selection_set_model (selection, G_LIST_MODEL (list));
++  gtk_single_selection_set_selected (selection, selected);
++  g_object_unref (list);
++
++  return GTK_SELECTION_MODEL (selection);
++}
++
++static GtkWidget *
++create_view (GType              type,
++             GtkSelectionModel *model)
++{
++  GtkWidget *view;
++
++  if (type == GTK_TYPE_LIST_VIEW)
++    {
++      view = gtk_list_view_new (model, create_factory ());
++    }
++  else if (type == GTK_TYPE_GRID_VIEW)
++    {
++      view = gtk_grid_view_new (model, create_factory ());
++      gtk_grid_view_set_max_columns (GTK_GRID_VIEW (view), 1);
++    }
++  else
++    {
++      view = gtk_column_view_new (model);
++      gtk_column_view_append_column (GTK_COLUMN_VIEW (view),
++                                     gtk_column_view_column_new (NULL, create_factory ()));
++    }
++
++  return view;
++}
++
++static void
++open_view (Fixture            *fixture,
++           gconstpointer       type,
++           GtkSelectionModel  *model,
++           GtkListTabBehavior  tab_behavior)
++{
++  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++
++  fixture->button = gtk_button_new ();
++  fixture->view = create_view (GPOINTER_TO_SIZE (type), model);
++  g_object_set (fixture->view, "tab-behavior", tab_behavior, NULL);
++  fixture->scrolled_window = gtk_scrolled_window_new ();
++  gtk_widget_set_size_request (fixture->scrolled_window, 200, 200);
++  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (fixture->scrolled_window), fixture->view);
++
++  gtk_box_append (GTK_BOX (box), fixture->button);
++  gtk_box_append (GTK_BOX (box), fixture->scrolled_window);
++
++  fixture->window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (fixture->window), box);
++  gtk_window_present (GTK_WINDOW (fixture->window));
++  gtk_test_widget_wait_for_draw (fixture->window);
++
++  g_assert_true (gtk_widget_grab_focus (fixture->button));
++}
++
++static void
++scroll_to (GtkWidget          *view,
++           guint               pos,
++           GtkListScrollFlags  flags)
++{
++  if (GTK_IS_LIST_VIEW (view))
++    gtk_list_view_scroll_to (GTK_LIST_VIEW (view), pos, flags, NULL);
++  else if (GTK_IS_GRID_VIEW (view))
++    gtk_grid_view_scroll_to (GTK_GRID_VIEW (view), pos, flags, NULL);
++  else
++    gtk_column_view_scroll_to (GTK_COLUMN_VIEW (view), pos, NULL, flags, NULL);
++}
++
++static GtkWidget *
++find_label (GtkWidget *widget)
++{
++  while (widget && !GTK_IS_LABEL (widget))
++    widget = gtk_widget_get_first_child (widget);
++
++  return widget;
++}
++
++static void
++assert_focus_item (Fixture    *fixture,
++                   const char *item)
++{
++  GtkWidget *focus = gtk_root_get_focus (GTK_ROOT (fixture->window));
++
++  g_assert_nonnull (focus);
++  g_assert_true (gtk_widget_is_ancestor (focus, fixture->view));
++  g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (find_label (focus))), ==, item);
++}
++
++static void
++move_focus (Fixture          *fixture,
++            GtkDirectionType  direction)
++{
++  g_assert_true (gtk_widget_child_focus (fixture->window, direction));
++}
++
++static gboolean
++is_focus_visible (Fixture *fixture)
++{
++  GtkWidget *focus = gtk_root_get_focus (GTK_ROOT (fixture->window));
++  graphene_rect_t bounds;
++
++  return gtk_widget_get_height (focus) > 0 &&
++         gtk_widget_compute_bounds (focus, fixture->scrolled_window, &bounds) &&
++         bounds.origin.y >= 0 &&
++         bounds.origin.y + bounds.size.height <= gtk_widget_get_height (fixture->scrolled_window);
++}
++
++static void
++test_selected_tab (gconstpointer type)
++{
++  Fixture fixture;
++
++  open_view (&fixture, type, create_selection (10, 5), GTK_LIST_TAB_ITEM);
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "5");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_selected_arrow (gconstpointer type)
++{
++  Fixture fixture;
++
++  open_view (&fixture, type, create_selection (10, 5), GTK_LIST_TAB_ALL);
++
++  move_focus (&fixture, GTK_DIR_DOWN);
++  assert_focus_item (&fixture, "5");
++  move_focus (&fixture, GTK_DIR_DOWN);
++  assert_focus_item (&fixture, "6");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_selected_grab (gconstpointer type)
++{
++  Fixture fixture;
++
++  open_view (&fixture, type, create_selection (10, 5), GTK_LIST_TAB_ALL);
++
++  g_assert_true (gtk_widget_grab_focus (fixture.view));
++  assert_focus_item (&fixture, "5");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_selected_scrolls (gconstpointer type)
++{
++  Fixture fixture;
++
++  open_view (&fixture, type, create_selection (1000, 600), GTK_LIST_TAB_ITEM);
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "600");
++  while (!is_focus_visible (&fixture))
++    g_main_context_iteration (NULL, TRUE);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_selected_filled_later (gconstpointer type)
++{
++  Fixture fixture;
++  GtkSelectionModel *model = create_selection (0, GTK_INVALID_LIST_POSITION);
++  GtkSingleSelection *selection = GTK_SINGLE_SELECTION (model);
++  GtkStringList *list = GTK_STRING_LIST (gtk_single_selection_get_model (selection));
++
++  open_view (&fixture, type, model, GTK_LIST_TAB_ITEM);
++  fill_list (list, 10);
++  gtk_single_selection_set_selected (selection, 5);
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "5");
++
++  g_assert_true (gtk_widget_grab_focus (fixture.button));
++  gtk_string_list_splice (list, 0, 10, NULL);
++  fill_list (list, 10);
++  gtk_single_selection_set_selected (selection, 7);
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "7");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_last_focused (gconstpointer type)
++{
++  Fixture fixture;
++  GtkSelectionModel *model = create_selection (10, GTK_INVALID_LIST_POSITION);
++  GtkWidget *focus;
++
++  open_view (&fixture, type, model, GTK_LIST_TAB_ITEM);
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "0");
++  g_assert_true (gtk_widget_grab_focus (fixture.button));
++  gtk_single_selection_set_selected (GTK_SINGLE_SELECTION (model), 5);
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "0");
++  focus = gtk_root_get_focus (GTK_ROOT (fixture.window));
++  g_assert_true (gtk_widget_grab_focus (gtk_widget_get_next_sibling (focus)));
++  g_assert_true (gtk_widget_grab_focus (fixture.button));
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "1");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_scroll_to (gconstpointer type)
++{
++  Fixture fixture;
++
++  open_view (&fixture, type, create_selection (10, 5), GTK_LIST_TAB_ITEM);
++  scroll_to (fixture.view, 3, GTK_LIST_SCROLL_FOCUS);
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "3");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_multi_selection (gconstpointer type)
++{
++  Fixture fixture;
++  GtkStringList *list = gtk_string_list_new (NULL);
++  GtkSelectionModel *model;
++
++  fill_list (list, 10);
++  model = GTK_SELECTION_MODEL (gtk_multi_selection_new (G_LIST_MODEL (list)));
++  gtk_selection_model_select_item (model, 5, TRUE);
++  open_view (&fixture, type, model, GTK_LIST_TAB_ITEM);
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "0");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++setup_header (GtkSignalListItemFactory *factory,
++              GtkListHeader            *header)
++{
++  gtk_list_header_set_child (header, gtk_button_new ());
++}
++
++static void
++test_header (gconstpointer tab_behavior)
++{
++  Fixture fixture;
++  GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++  GtkStringList *list = gtk_string_list_new (NULL);
++  GtkSortListModel *sections;
++  GtkWidget *header;
++
++  fill_list (list, 10);
++  sections = gtk_sort_list_model_new (G_LIST_MODEL (list), NULL);
++  gtk_sort_list_model_set_section_sorter (sections, GTK_SORTER (gtk_custom_sorter_new (NULL, NULL, NULL)));
++  g_signal_connect (factory, "setup", G_CALLBACK (setup_header), NULL);
++
++  open_view (&fixture, GSIZE_TO_POINTER (GTK_TYPE_LIST_VIEW),
++             GTK_SELECTION_MODEL (gtk_single_selection_new (G_LIST_MODEL (sections))),
++             GPOINTER_TO_INT (tab_behavior));
++  gtk_list_view_set_header_factory (GTK_LIST_VIEW (fixture.view), factory);
++  g_object_unref (factory);
++
++  /* The focus moves from the header to the selected item, not past it */
++  header = gtk_widget_get_first_child (fixture.view);
++  g_assert_true (gtk_widget_grab_focus (gtk_widget_get_first_child (header)));
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "0");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++add_tests (const char *name,
++           GType       type)
++{
++  const struct {
++    const char *name;
++    GTestDataFunc func;
++  } tests[] = {
++    { "selected/tab", test_selected_tab },
++    { "selected/grab", test_selected_grab },
++    { "selected/scrolls", test_selected_scrolls },
++    { "selected/filled-later", test_selected_filled_later },
++    { "last-focused", test_last_focused },
++    { "scroll-to", test_scroll_to },
++    { "multi-selection", test_multi_selection },
++  };
++
++  for (guint i = 0; i < G_N_ELEMENTS (tests); i++)
++    {
++      char *path = g_strdup_printf ("/%s/focus/%s", name, tests[i].name);
++
++      g_test_add_data_func (path, GSIZE_TO_POINTER (type), tests[i].func);
++      g_free (path);
++    }
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv);
++
++  add_tests ("listview", GTK_TYPE_LIST_VIEW);
++  add_tests ("gridview", GTK_TYPE_GRID_VIEW);
++  add_tests ("columnview", GTK_TYPE_COLUMN_VIEW);
++
++  /* The arrow keys don't enter a column view from above */
++  g_test_add_data_func ("/listview/focus/selected/arrow", GSIZE_TO_POINTER (GTK_TYPE_LIST_VIEW), test_selected_arrow);
++  g_test_add_data_func ("/gridview/focus/selected/arrow", GSIZE_TO_POINTER (GTK_TYPE_GRID_VIEW), test_selected_arrow);
++
++  g_test_add_data_func ("/listview/focus/header/tab-all", GINT_TO_POINTER (GTK_LIST_TAB_ALL), test_header);
++  g_test_add_data_func ("/listview/focus/header/tab-item", GINT_TO_POINTER (GTK_LIST_TAB_ITEM), test_header);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index ca27252b87602d313fe9cd13e1e908ebc51e04b0..c48addb760f871b2eed6f39252926eedd7e2fb43 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -58,6 +58,7 @@ tests = [
+   { 'name': 'label' },
+   { 'name': 'listbox' },
+   { 'name': 'listlistmodel' },
++  { 'name': 'listview' },
+   { 'name': 'main' },
+   { 'name': 'maplistmodel' },
+   { 'name': 'mediafile' },
