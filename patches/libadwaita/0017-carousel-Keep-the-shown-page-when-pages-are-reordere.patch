@@ -7,19 +7,48 @@ The new position was worked out from page positions that only a layout
 updates, so the carousel could show another page, or end up past its last
 page. Update the page positions first.
 
+Before the first layout there is no shown page to keep. Reordering leaves
+the position alone then, so the carousel opens on the first page of the
+new order.
+
+Test included.
+
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2642
 Packet: adw-carousel-reorder-keeps-page
 Forwarded: no
 Applied-Upstream: no
 
 diff --git a/src/adw-carousel.c b/src/adw-carousel.c
-index 47615c47429b54d5b675a063ac5d86781cb09ebe..96537f2b541f6df02c5885d59502181ac95d74f6 100644
+index 47615c47429b54d5b675a063ac5d86781cb09ebe..fbfa71e35cfe8df27f284b257ccddb33001b367c 100644
 --- a/src/adw-carousel.c
 +++ b/src/adw-carousel.c
-@@ -238,6 +238,25 @@ get_page_at_position (AdwCarousel *self,
+@@ -50,6 +50,7 @@ typedef struct {
+   double snap_point;
+   gboolean adding;
+   gboolean removing;
++  gboolean laid_out;
+ 
+   gboolean shift_position;
+   AdwAnimation *resize_animation;
+@@ -238,6 +239,40 @@ get_page_at_position (AdwCarousel *self,
    return child->widget;
  }
  
++static gboolean
++has_shown_page (AdwCarousel *self)
++{
++  GList *l;
++
++  for (l = self->children; l; l = l->next) {
++    ChildInfo *child = l->data;
++
++    if (child->laid_out)
++      return TRUE;
++  }
++
++  return FALSE;
++}
++
 +static void
 +update_snap_points (AdwCarousel *self)
 +{
@@ -42,7 +71,7 @@ index 47615c47429b54d5b675a063ac5d86781cb09ebe..96537f2b541f6df02c5885d59502181a
  static void
  update_shift_position_flag (AdwCarousel *self,
                              ChildInfo   *child)
-@@ -727,7 +746,6 @@ adw_carousel_size_allocate (GtkWidget *widget,
+@@ -727,7 +762,6 @@ adw_carousel_size_allocate (GtkWidget *widget,
    GList *children;
    double x, y, offset;
    gboolean is_rtl;
@@ -50,7 +79,7 @@ index 47615c47429b54d5b675a063ac5d86781cb09ebe..96537f2b541f6df02c5885d59502181a
  
    if (!G_APPROX_VALUE (self->position_shift, 0, DBL_EPSILON)) {
      set_position (self, self->position + self->position_shift);
-@@ -774,19 +792,7 @@ adw_carousel_size_allocate (GtkWidget *widget,
+@@ -774,19 +808,7 @@ adw_carousel_size_allocate (GtkWidget *widget,
      child_height = size;
    }
  
@@ -71,16 +100,25 @@ index 47615c47429b54d5b675a063ac5d86781cb09ebe..96537f2b541f6df02c5885d59502181a
  
    x = 0;
    y = 0;
-@@ -1421,17 +1427,15 @@ adw_carousel_reorder (AdwCarousel *self,
+@@ -809,6 +831,8 @@ adw_carousel_size_allocate (GtkWidget *widget,
+     ChildInfo *child_info = children->data;
+     GskTransform *transform = gsk_transform_new ();
+ 
++    child_info->laid_out = TRUE;
++
+     if (!child_info->removing) {
+       if (!gtk_widget_get_visible (child_info->widget))
+         continue;
+@@ -1421,17 +1445,15 @@ adw_carousel_reorder (AdwCarousel *self,
                        GtkWidget   *child,
                        int          position)
  {
 -  ChildInfo *info, *next_info = NULL;
-+  ChildInfo *info, *closest_child;
++  ChildInfo *info, *closest_child = NULL;
    GList *link, *next_link;
    int old_position, n_pages;
 -  double closest_point, old_point, new_point;
-+  double old_point, shift;
++  double old_point = 0;
  
    g_return_if_fail (ADW_IS_CAROUSEL (self));
    g_return_if_fail (GTK_IS_WIDGET (child));
@@ -91,7 +129,7 @@ index 47615c47429b54d5b675a063ac5d86781cb09ebe..96537f2b541f6df02c5885d59502181a
    info = find_child_info (self, child);
    link = g_list_find (self->children, info);
    old_position = g_list_position (self->children, link);
-@@ -1439,7 +1443,6 @@ adw_carousel_reorder (AdwCarousel *self,
+@@ -1439,7 +1461,6 @@ adw_carousel_reorder (AdwCarousel *self,
    if (position == old_position)
      return;
  
@@ -99,7 +137,7 @@ index 47615c47429b54d5b675a063ac5d86781cb09ebe..96537f2b541f6df02c5885d59502181a
    n_pages = adw_carousel_get_n_pages (self);
  
    if (position < 0 || position > n_pages)
-@@ -1455,26 +1458,15 @@ adw_carousel_reorder (AdwCarousel *self,
+@@ -1455,26 +1476,17 @@ adw_carousel_reorder (AdwCarousel *self,
    else
      next_link = get_nth_link (self, position);
  
@@ -118,10 +156,11 @@ index 47615c47429b54d5b675a063ac5d86781cb09ebe..96537f2b541f6df02c5885d59502181a
 -    ChildInfo *last_info = last_link->data;
 -
 -    new_point = last_info->snap_point;
--  }
-+  update_snap_points (self);
-+  closest_child = get_closest_child_at (self, self->position + self->position_shift, TRUE, TRUE);
-+  old_point = closest_child->snap_point;
++  if (has_shown_page (self)) {
++    update_snap_points (self);
++    closest_child = get_closest_child_at (self, self->position + self->position_shift, TRUE, TRUE);
++    old_point = closest_child->snap_point;
+   }
  
    self->children = g_list_remove_link (self->children, link);
  
@@ -131,7 +170,7 @@ index 47615c47429b54d5b675a063ac5d86781cb09ebe..96537f2b541f6df02c5885d59502181a
      self->children = g_list_insert_before_link (self->children, next_link, link);
  
      gtk_widget_insert_before (child, GTK_WIDGET (self), next_info->widget);
-@@ -1485,14 +1477,12 @@ adw_carousel_reorder (AdwCarousel *self,
+@@ -1485,14 +1497,16 @@ adw_carousel_reorder (AdwCarousel *self,
      gtk_widget_insert_before (child, GTK_WIDGET (self), NULL);
    }
  
@@ -144,11 +183,63 @@ index 47615c47429b54d5b675a063ac5d86781cb09ebe..96537f2b541f6df02c5885d59502181a
 -           (G_APPROX_VALUE (closest_point, old_point, DBL_EPSILON) || closest_point > old_point))
 -    self->position_shift -= info->size;
 +  /* Keep showing the same page */
-+  update_snap_points (self);
-+  shift = self->position_shift + closest_child->snap_point - old_point;
-+  self->position_shift = 0;
-+  set_position (self, self->position + shift);
-+  adw_swipe_tracker_shift_position (self->tracker, shift);
++  if (closest_child) {
++    double shift;
++
++    update_snap_points (self);
++    shift = self->position_shift + closest_child->snap_point - old_point;
++    self->position_shift = 0;
++    set_position (self, self->position + shift);
++    adw_swipe_tracker_shift_position (self->tracker, shift);
++  }
  
    self->is_being_allocated = TRUE;
    gtk_widget_queue_allocate (GTK_WIDGET (self));
+diff --git a/tests/test-carousel.c b/tests/test-carousel.c
+index 9981faed2f9a7a134a296f88135a2d7ef4d07673..e5c660939c0a9daf539725f2955604ab7a6d6650 100644
+--- a/tests/test-carousel.c
++++ b/tests/test-carousel.c
+@@ -156,6 +156,35 @@ test_adw_carousel_reorder (void)
+   g_assert_finalize_object (carousel);
+ }
+ 
++static void
++test_adw_carousel_reorder_before_allocate (void)
++{
++  AdwCarousel *carousel = g_object_ref_sink (ADW_CAROUSEL (adw_carousel_new ()));
++  GtkWidget *child1, *child2, *child3, *child4;
++
++  child1 = gtk_label_new ("");
++  child2 = gtk_label_new ("");
++  child3 = gtk_label_new ("");
++  child4 = gtk_label_new ("");
++
++  adw_carousel_append (carousel, child1);
++  adw_carousel_append (carousel, child2);
++  adw_carousel_append (carousel, child3);
++  adw_carousel_append (carousel, child4);
++
++  /* No page has been shown yet, so the first one is */
++  adw_carousel_reorder (carousel, child4, 0);
++  adw_carousel_reorder (carousel, child3, 0);
++  assert_carousel_positions (carousel, child3, child4, child1, child2, 0);
++
++  /* The shown page stays, also when it moves more than once */
++  adw_carousel_reorder (carousel, child3, 3);
++  adw_carousel_reorder (carousel, child4, 3);
++  assert_carousel_positions (carousel, child1, child2, child3, child4, 2);
++
++  g_assert_finalize_object (carousel);
++}
++
+ static void
+ test_adw_carousel_interactive (void)
+ {
+@@ -305,6 +334,7 @@ main (int   argc,
+ 
+   g_test_add_func("/Adwaita/Carousel/add_remove", test_adw_carousel_add_remove);
+   g_test_add_func("/Adwaita/Carousel/reorder", test_adw_carousel_reorder);
++  g_test_add_func("/Adwaita/Carousel/reorder_before_allocate", test_adw_carousel_reorder_before_allocate);
+   g_test_add_func("/Adwaita/Carousel/interactive", test_adw_carousel_interactive);
+   g_test_add_func("/Adwaita/Carousel/spacing", test_adw_carousel_spacing);
+   g_test_add_func("/Adwaita/Carousel/allow_mouse_drag", test_adw_carousel_allow_mouse_drag);
