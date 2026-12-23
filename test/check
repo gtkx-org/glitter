@@ -16,13 +16,20 @@ fi
 XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_RUNTIME_DIR LIBGL_ALWAYS_SOFTWARE=1
 if command -v Xvfb > /dev/null; then
-  Xvfb :7 > /dev/null 2>&1 &
+  # Without -noreset, it resets when the application ends and drops the next one's connection
+  Xvfb :7 -noreset > /dev/null 2>&1 &
   export DISPLAY=:7
+  socket=/tmp/.X11-unix/X7
 else
   weston --backend=headless --socket=wayland-7 > /dev/null 2>&1 &
   export WAYLAND_DISPLAY=wayland-7
+  socket=$XDG_RUNTIME_DIR/wayland-7
 fi
-sleep 2
+# 00010000 is the flag of a socket that accepts connections
+for _ in $(seq 300); do
+  ! grep -q " 00010000 .*$socket\$" /proc/net/unix || break
+  sleep 0.1
+done
 
 # Start it with every symbol bound at once, to find those that the system lacks, and then as users start it
 for bind_now in 1 ""; do
