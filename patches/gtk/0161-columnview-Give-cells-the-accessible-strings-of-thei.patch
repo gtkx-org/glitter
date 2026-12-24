@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 23:57:24 +0100
+Subject: [PATCH] columnview: Give cells the accessible strings of their item
+
+A list view gives the accessible label and description of a GtkListItem to
+the widget of its row. A column view didn't give them to the widget of the
+cell, so assistive technologies never got them.
+
+Set both on the cell when it gets its item, when they change, and reset
+them when the cell loses the item, as for a row.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3112
+Packet: gtk-column-view-cell-accessible
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnviewcellwidget.c b/gtk/gtkcolumnviewcellwidget.c
+index cfa224a3648c65bf0bba4e35b5a31a9253270560..4556f9aebc9a4968f734590f668c58ddffe4ba71 100644
+--- a/gtk/gtkcolumnviewcellwidget.c
++++ b/gtk/gtkcolumnviewcellwidget.c
+@@ -155,6 +155,11 @@ gtk_column_view_cell_widget_setup_object (GtkListFactoryWidget *fw,
+ 
+   gtk_widget_set_focusable (GTK_WIDGET (self), cell->focusable);
+ 
++  gtk_accessible_update_property (GTK_ACCESSIBLE (self),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, cell->parent_instance.accessible_label,
++                                  GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, cell->parent_instance.accessible_description,
++                                  -1);
++
+   gtk_column_view_cell_do_notify (cell,
+                                   gtk_list_item_base_get_item (GTK_LIST_ITEM_BASE (self)) != NULL,
+                                   gtk_list_item_base_get_position (GTK_LIST_ITEM_BASE (self)) != GTK_INVALID_LIST_POSITION,
+@@ -176,6 +181,9 @@ gtk_column_view_cell_widget_teardown_object (GtkListFactoryWidget *fw,
+ 
+   gtk_widget_set_focusable (GTK_WIDGET (self), FALSE);
+ 
++  gtk_accessible_reset_property (GTK_ACCESSIBLE (self), GTK_ACCESSIBLE_PROPERTY_LABEL);
++  gtk_accessible_reset_property (GTK_ACCESSIBLE (self), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION);
++
+   gtk_column_view_cell_do_notify (cell,
+                                   gtk_list_item_base_get_item (GTK_LIST_ITEM_BASE (self)) != NULL,
+                                   gtk_list_item_base_get_position (GTK_LIST_ITEM_BASE (self)) != GTK_INVALID_LIST_POSITION,
+diff --git a/gtk/gtklistitem.c b/gtk/gtklistitem.c
+index 898e290b914653195fdef82019ebafe6495dbe82..38f93c51c07e8726a0816f0d5553a26a743290d5 100644
+--- a/gtk/gtklistitem.c
++++ b/gtk/gtklistitem.c
+@@ -21,7 +21,7 @@
+ 
+ #include "gtklistitemprivate.h"
+ 
+-#include "gtkcolumnviewcell.h"
++#include "gtkcolumnviewcellprivate.h"
+ #include "gtkaccessible.h"
+ 
+ /**
+@@ -609,6 +609,15 @@ gtk_list_item_set_focusable (GtkListItem *self,
+   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_FOCUSABLE]);
+ }
+ 
++static GtkWidget *
++gtk_list_item_get_widget (GtkListItem *self)
++{
++  if (GTK_IS_COLUMN_VIEW_CELL (self))
++    return (GtkWidget *) GTK_COLUMN_VIEW_CELL (self)->cell;
++  else
++    return (GtkWidget *) self->owner;
++}
++
+ /**
+  * gtk_list_item_set_accessible_description:
+  * @self: a listitem
+@@ -624,13 +633,16 @@ void
+ gtk_list_item_set_accessible_description (GtkListItem *self,
+                                           const char  *description)
+ {
++  GtkWidget *widget;
++
+   g_return_if_fail (GTK_IS_LIST_ITEM (self));
+ 
+   if (!g_set_str (&self->accessible_description, description))
+     return;
+ 
+-  if (self->owner)
+-    gtk_accessible_update_property (GTK_ACCESSIBLE (self->owner),
++  widget = gtk_list_item_get_widget (self);
++  if (widget)
++    gtk_accessible_update_property (GTK_ACCESSIBLE (widget),
+                                     GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, self->accessible_description,
+                                     -1);
+ 
+@@ -670,13 +682,16 @@ void
+ gtk_list_item_set_accessible_label (GtkListItem *self,
+                                     const char  *label)
+ {
++  GtkWidget *widget;
++
+   g_return_if_fail (GTK_IS_LIST_ITEM (self));
+ 
+   if (!g_set_str (&self->accessible_label, label))
+     return;
+ 
+-  if (self->owner)
+-    gtk_accessible_update_property (GTK_ACCESSIBLE (self->owner),
++  widget = gtk_list_item_get_widget (self);
++  if (widget)
++    gtk_accessible_update_property (GTK_ACCESSIBLE (widget),
+                                     GTK_ACCESSIBLE_PROPERTY_LABEL, self->accessible_label,
+                                     -1);
+ 
+diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
+index 425d26ba1560a73f745a742363262e9e05dcc54a..7db458639987f70c4bc3303c4e39c6669899c335 100644
+--- a/testsuite/a11y/names.c
++++ b/testsuite/a11y/names.c
+@@ -304,6 +304,97 @@ test_name_dropdown_selected (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static char *
++get_description (GtkWidget *widget)
++{
++  GtkATContext *context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
++  char *description = gtk_at_context_get_description (context);
++
++  g_object_unref (context);
++
++  return description;
++}
++
++static void
++setup_cell (GtkSignalListItemFactory *factory,
++            GtkListItem              *item)
++{
++  gtk_list_item_set_child (item, gtk_label_new (""));
++  gtk_list_item_set_accessible_label (item, "setup");
++}
++
++static void
++bind_cell (GtkSignalListItemFactory  *factory,
++           GtkListItem               *item,
++           GtkListItem              **bound)
++{
++  GtkStringObject *string = gtk_list_item_get_item (item);
++
++  gtk_label_set_label (GTK_LABEL (gtk_list_item_get_child (item)), gtk_string_object_get_string (string));
++  *bound = item;
++}
++
++static void
++test_name_columnview_cell (void)
++{
++  GtkWidget *window, *columnview, *cell;
++  GtkColumnViewColumn *column;
++  GtkListItemFactory *factory;
++  GtkListItem *item = NULL;
++  char *text;
++
++  factory = gtk_signal_list_item_factory_new ();
++  g_signal_connect (factory, "setup", G_CALLBACK (setup_cell), NULL);
++  g_signal_connect (factory, "bind", G_CALLBACK (bind_cell), &item);
++  column = gtk_column_view_column_new ("column", factory);
++
++  columnview = gtk_column_view_new (GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (gtk_string_list_new ((const char *[]) { "text", NULL })))));
++  gtk_column_view_append_column (GTK_COLUMN_VIEW (columnview), column);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), columnview);
++  gtk_window_present (GTK_WINDOW (window));
++
++  g_assert_nonnull (item);
++  cell = g_object_ref (gtk_widget_get_parent (gtk_list_item_get_child (item)));
++  g_assert_cmpint (gtk_accessible_get_accessible_role (GTK_ACCESSIBLE (cell)), ==, GTK_ACCESSIBLE_ROLE_GRID_CELL);
++
++  text = get_name (cell);
++  g_assert_cmpstr (text, ==, "setup");
++  g_free (text);
++
++  gtk_list_item_set_accessible_label (item, "label");
++  gtk_list_item_set_accessible_description (item, "description");
++
++  text = get_name (cell);
++  g_assert_cmpstr (text, ==, "label");
++  g_free (text);
++  text = get_description (cell);
++  g_assert_cmpstr (text, ==, "description");
++  g_free (text);
++
++  /* Without a label, the name comes from the content */
++  gtk_list_item_set_accessible_label (item, NULL);
++
++  text = get_name (cell);
++  g_assert_cmpstr (text, ==, "text");
++  g_free (text);
++
++  gtk_list_item_set_accessible_label (item, "label");
++  gtk_column_view_column_set_factory (column, NULL);
++
++  text = get_name (cell);
++  g_assert_cmpstr (text, ==, "");
++  g_free (text);
++  text = get_description (cell);
++  g_assert_cmpstr (text, ==, "");
++  g_free (text);
++
++  g_object_unref (cell);
++  g_object_unref (column);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -317,6 +408,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/name/range", test_name_range);
+   g_test_add_func ("/a11y/name/dropdown", test_name_dropdown);
+   g_test_add_func ("/a11y/name/dropdown-selected", test_name_dropdown_selected);
++  g_test_add_func ("/a11y/name/columnview-cell", test_name_columnview_cell);
+ 
+   return g_test_run ();
+ }
