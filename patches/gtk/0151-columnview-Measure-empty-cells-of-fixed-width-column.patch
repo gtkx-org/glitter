@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 17:07:46 +0100
+Subject: [PATCH] columnview: Measure empty cells of fixed-width columns
+
+The height of a cell in a column with a fixed width was measured with the
+minimum width of its child, also when the cell had none. This logged a
+critical.
+
+Only do that for a cell with a child. The main branch no longer measures
+the child there, as part of a change to the heights of such rows.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3075
+Packet: gtk-column-view-empty-fixed-cell
+Forwarded: not-needed
+Applied-Upstream: main, commit:68e0356f1c3bed290dbcc971181b71044c3ab860
+
+diff --git a/gtk/gtkcolumnviewcellwidget.c b/gtk/gtkcolumnviewcellwidget.c
+index 8c82cc64a4e7c6c2b90ee83fa7e7dd48fca4ba0d..cfa224a3648c65bf0bba4e35b5a31a9253270560 100644
+--- a/gtk/gtkcolumnviewcellwidget.c
++++ b/gtk/gtkcolumnviewcellwidget.c
+@@ -244,7 +244,7 @@ gtk_column_view_cell_widget_measure (GtkWidget      *widget,
+ 
+   if (orientation == GTK_ORIENTATION_VERTICAL)
+     {
+-      if (fixed_width > -1)
++      if (child && fixed_width > -1)
+         {
+           int min;
+ 
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index 54f96de056bf5bdcd666ce830e971fc06b6cbb67..6b3e0ad61013e8e09f227b144f34f2d24a00bab1 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -435,6 +435,35 @@ test_header (gconstpointer tab_behavior)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++static void
++test_empty_cell_fixed_width (void)
++{
++  const char *items[] = { "item", NULL };
++  GtkColumnViewColumn *column;
++  GtkWidget *window, *view, *list, *cell;
++
++  view = gtk_column_view_new (GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (gtk_string_list_new (items)))));
++  column = gtk_column_view_column_new ("Column", gtk_signal_list_item_factory_new ());
++  gtk_column_view_column_set_fixed_width (column, 200);
++  gtk_column_view_append_column (GTK_COLUMN_VIEW (view), column);
++  g_object_unref (column);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  gtk_window_present (GTK_WINDOW (window));
++
++  list = gtk_widget_get_next_sibling (gtk_widget_get_first_child (view));
++  while (gtk_widget_get_width (list) == 0)
++    g_main_context_iteration (NULL, TRUE);
++
++  cell = gtk_widget_get_first_child (gtk_widget_get_first_child (list));
++  g_assert_null (gtk_widget_get_first_child (cell));
++  g_assert_cmpint (gtk_widget_get_width (cell), >, 0);
++  g_assert_cmpint (gtk_widget_get_width (cell), <=, 200);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ add_tests (const char *name,
+            GType       type)
+@@ -481,5 +510,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/listview/focus/header/tab-all", GINT_TO_POINTER (GTK_LIST_TAB_ALL), test_header);
+   g_test_add_data_func ("/listview/focus/header/tab-item", GINT_TO_POINTER (GTK_LIST_TAB_ITEM), test_header);
+ 
++  g_test_add_func ("/columnview/empty-cell/fixed-width", test_empty_cell_fixed_width);
++
+   return g_test_run ();
+ }

@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 16:09:17 +0100
+Subject: [PATCH] a11y: Prefer the label of the application for dropdowns
+
+A dropdown is labelled by the item on its button. This relation is part
+of its template, and it won over a label that the application had set, so
+the name never told what the dropdown is for.
+
+Use the label when there is one, and the item otherwise. A relation that
+the application sets still wins over both.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3047
+Packet: gtk-dropdown-label-ignored
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkatcontext.c b/gtk/gtkatcontext.c
+index f520e0cd087ab73ba69acad558d559b880f67762..6a14f9947ef700b10dd164687cea6c4120a81245 100644
+--- a/gtk/gtkatcontext.c
++++ b/gtk/gtkatcontext.c
+@@ -1451,6 +1451,32 @@ append_with_space (GString    *str,
+   g_string_append (str, text);
+ }
+ 
++/* GtkDropDown is labelled by the item on its button by default. A label
++ * that is set by the application is preferred to this item, but not to
++ * a relation that is set by the application.
++ */
++static gboolean
++gtk_at_context_prefers_label (GtkATContext *self)
++{
++  GtkAccessibleValue *value;
++  GList *list;
++
++  if (!GTK_IS_DROP_DOWN (self->accessible) ||
++      !gtk_accessible_attribute_set_contains (self->properties, GTK_ACCESSIBLE_PROPERTY_LABEL))
++    return FALSE;
++
++  value = gtk_accessible_attribute_set_get_value (self->properties, GTK_ACCESSIBLE_PROPERTY_LABEL);
++  if (gtk_string_accessible_value_get (value)[0] == '\0')
++    return FALSE;
++
++  value = gtk_accessible_attribute_set_get_value (self->relations, GTK_ACCESSIBLE_RELATION_LABELLED_BY);
++  list = gtk_reference_list_accessible_value_get (value);
++
++  return list != NULL &&
++         GTK_IS_WIDGET (list->data) &&
++         gtk_widget_is_ancestor (GTK_WIDGET (list->data), GTK_WIDGET (self->accessible));
++}
++
+ /* See the WAI-ARIA § 4.3, "Accessible Name and Description Computation",
+  * and https://www.w3.org/TR/accname-1.2/
+  */
+@@ -1482,7 +1508,8 @@ gtk_at_context_get_text_accumulate (GtkATContext          *self,
+   if (gtk_accessible_role_supports_name_from_author (self->accessible_role))
+     {
+       /* Step 2.B */
+-      if (!is_ref && gtk_accessible_attribute_set_contains (self->relations, relation))
++      if (!is_ref && gtk_accessible_attribute_set_contains (self->relations, relation) &&
++          !(relation == GTK_ACCESSIBLE_RELATION_LABELLED_BY && gtk_at_context_prefers_label (self)))
+         {
+           value = gtk_accessible_attribute_set_get_value (self->relations, relation);
+ 
+diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
+index 823819164db96f9236a30461a26f8074e162dd89..425d26ba1560a73f745a742363262e9e05dcc54a 100644
+--- a/testsuite/a11y/names.c
++++ b/testsuite/a11y/names.c
+@@ -236,6 +236,74 @@ test_name_dropdown (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static char *
++get_name (GtkWidget *widget)
++{
++  GtkATContext *context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
++  char *name = gtk_at_context_get_name (context);
++
++  g_object_unref (context);
++
++  return name;
++}
++
++static void
++test_name_dropdown_selected (void)
++{
++  const char *items[] = { "item", NULL };
++  GtkWidget *window, *box, *label, *dropdown;
++  char *name;
++
++  label = gtk_label_new ("relation");
++  dropdown = gtk_drop_down_new_from_strings (items);
++  box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_box_append (GTK_BOX (box), label);
++  gtk_box_append (GTK_BOX (box), dropdown);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++
++  /* The selected item is the default */
++  name = get_name (dropdown);
++  g_assert_cmpstr (name, ==, "item");
++  g_free (name);
++
++  gtk_accessible_update_property (GTK_ACCESSIBLE (dropdown),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "label",
++                                  -1);
++
++  name = get_name (dropdown);
++  g_assert_cmpstr (name, ==, "label");
++  g_free (name);
++
++  /* The button has the focus, so it has the same name */
++  name = get_name (gtk_widget_get_first_child (dropdown));
++  g_assert_cmpstr (name, ==, "label");
++  g_free (name);
++
++  gtk_accessible_update_property (GTK_ACCESSIBLE (dropdown),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "",
++                                  -1);
++
++  name = get_name (dropdown);
++  g_assert_cmpstr (name, ==, "item");
++  g_free (name);
++
++  gtk_accessible_update_property (GTK_ACCESSIBLE (dropdown),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "label",
++                                  -1);
++  gtk_accessible_update_relation (GTK_ACCESSIBLE (dropdown),
++                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY, label, NULL,
++                                  -1);
++
++  name = get_name (dropdown);
++  g_assert_cmpstr (name, ==, "relation");
++  g_free (name);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -248,6 +316,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/name/prohibited", test_name_prohibited);
+   g_test_add_func ("/a11y/name/range", test_name_range);
+   g_test_add_func ("/a11y/name/dropdown", test_name_dropdown);
++  g_test_add_func ("/a11y/name/dropdown-selected", test_name_dropdown_selected);
+ 
+   return g_test_run ();
+ }

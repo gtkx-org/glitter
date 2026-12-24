@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 16:09:17 +0100
+Subject: [PATCH] widget: Report a moved first child as moved
+
+The model of gtk_widget_observe_children() told a moved child from a new
+one by its previous sibling, which the first child does not have. Moving
+the first child was reported as adding it, so the model had one item too
+many and held the child twice.
+
+Tell them apart by the previous parent.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3035
+Packet: gtk-moved-first-child-added
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index 307e7c97dd82f23eb5d9317e7a7876488b87fa86..dd9552f0a3317cd0a25cebf4e3c0c429e8a70a49 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -6341,7 +6341,7 @@ gtk_widget_reposition_after (GtkWidget *widget,
+ 
+   if (parent->priv->children_observer)
+     {
+-      if (prev_previous)
++      if (prev_parent)
+         gtk_list_list_model_item_moved (parent->priv->children_observer, widget, prev_previous);
+       else
+         gtk_list_list_model_item_added (parent->priv->children_observer, widget);
+diff --git a/testsuite/gtk/listlistmodel.c b/testsuite/gtk/listlistmodel.c
+index d1898e23f8fe2f833580617ec3d8a44c297840bb..ecb48ad77158b3c9785e902a7c67974370539a8b 100644
+--- a/testsuite/gtk/listlistmodel.c
++++ b/testsuite/gtk/listlistmodel.c
+@@ -111,6 +111,43 @@ test_change (void)
+   g_object_unref (box);
+ }
+ 
++static void
++test_move (void)
++{
++  GtkWidget *box, *a, *b, *c;
++  GListModel *model;
++
++  box = g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0));
++  a = gtk_label_new ("a");
++  b = gtk_label_new ("b");
++  c = gtk_label_new ("c");
++  gtk_box_append (GTK_BOX (box), a);
++  gtk_box_append (GTK_BOX (box), b);
++  gtk_box_append (GTK_BOX (box), c);
++
++  model = gtk_widget_observe_children (box);
++  g_object_set_qdata_full (G_OBJECT (model), changes_quark, g_string_new (""), free_changes);
++  g_signal_connect (model, "items-changed", G_CALLBACK (items_changed_cb), NULL);
++
++  /* b c a */
++  gtk_box_reorder_child_after (GTK_BOX (box), a, c);
++  assert_changes (model, "0-3+3");
++  g_assert_cmpuint (g_list_model_get_n_items (model), ==, 3);
++
++  /* c b a */
++  gtk_box_reorder_child_after (GTK_BOX (box), b, c);
++  assert_changes (model, "0-2+2");
++  g_assert_cmpuint (g_list_model_get_n_items (model), ==, 3);
++
++  /* a c b */
++  gtk_box_reorder_child_after (GTK_BOX (box), a, NULL);
++  assert_changes (model, "0-3+3");
++  g_assert_cmpuint (g_list_model_get_n_items (model), ==, 3);
++
++  g_object_unref (model);
++  g_object_unref (box);
++}
++
+ static void
+ test_exhaustive (void)
+ {
+@@ -202,6 +239,7 @@ main (int argc, char *argv[])
+   changes_quark = g_quark_from_static_string ("What did I see? Can I believe what I saw?");
+ 
+   g_test_add_func ("/listlistmodel/change", test_change);
++  g_test_add_func ("/listlistmodel/move", test_move);
+   g_test_add_func ("/listlistmodel/exhaustive", test_exhaustive);
+ 
+   return g_test_run ();
