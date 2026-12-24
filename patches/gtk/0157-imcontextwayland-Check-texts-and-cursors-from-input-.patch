@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 22:15:40 +0100
+Subject: [PATCH] imcontextwayland: Check texts and cursors from input methods
+
+Make the texts of an input method valid UTF-8 before using them, as is
+done for toplevel titles, and move the ends of the preedit cursor to
+the start of a character in the preedit.
+
+Packet: gtk-im-request-values
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkimcontextwayland.c b/gtk/gtkimcontextwayland.c
+index 34283903e96235603e773ef03e1dbeded317ba70..c5cad6b071b997f1b5d45338516ae4b406a12915 100644
+--- a/gtk/gtkimcontextwayland.c
++++ b/gtk/gtkimcontextwayland.c
+@@ -159,6 +159,12 @@ notify_im_change (GtkIMContextWayland                 *context,
+   commit_state (context);
+ }
+ 
++static char *
++copy_valid_text (const char *text)
++{
++  return text ? g_utf8_make_valid (text, -1) : NULL;
++}
++
+ static void
+ text_input_preedit (void                     *data,
+                     struct zwp_text_input_v3 *text_input,
+@@ -175,7 +181,7 @@ text_input_preedit (void                     *data,
+   context = GTK_IM_CONTEXT_WAYLAND (global->current);
+ 
+   g_free (context->pending_preedit.text);
+-  context->pending_preedit.text = g_strdup (text);
++  context->pending_preedit.text = copy_valid_text (text);
+   context->pending_preedit.cursor_begin = cursor_begin;
+   context->pending_preedit.cursor_end = cursor_end;
+ }
+@@ -229,7 +235,7 @@ text_input_commit (void                     *data,
+   context = GTK_IM_CONTEXT_WAYLAND (global->current);
+ 
+   g_free (context->pending_commit);
+-  context->pending_commit = g_strdup (text);
++  context->pending_commit = copy_valid_text (text);
+ }
+ 
+ static void
+@@ -558,6 +564,16 @@ gtk_im_context_wayland_set_client_widget (GtkIMContext *context,
+   g_set_object (&context_wayland->widget, widget);
+ }
+ 
++/* Returns the byte index of the character that contains the given index. An
++ * index outside of the text stands for its end.
++ */
++static guint
++find_char_start (const char *text,
++                 int         index)
++{
++  return g_utf8_offset_to_pointer (text, g_utf8_strlen (text, index)) - text;
++}
++
+ static void
+ gtk_im_context_wayland_get_preedit_string (GtkIMContext   *context,
+                                            char          **str,
+@@ -583,6 +599,8 @@ gtk_im_context_wayland_get_preedit_string (GtkIMContext   *context,
+     {
+       PangoAttribute *attr;
+       guint len = strlen (preedit_str);
++      guint cursor_begin = find_char_start (preedit_str, context_wayland->current_preedit.cursor_begin);
++      guint cursor_end = find_char_start (preedit_str, context_wayland->current_preedit.cursor_end);
+ 
+       if (!*attrs)
+         *attrs = pango_attr_list_new ();
+@@ -598,13 +616,12 @@ gtk_im_context_wayland_get_preedit_string (GtkIMContext   *context,
+       attr->end_index = len;
+       pango_attr_list_insert (*attrs, attr);
+ 
+-      if (context_wayland->current_preedit.cursor_begin
+-          != context_wayland->current_preedit.cursor_end)
++      if (cursor_begin < cursor_end)
+         {
+           /* FIXME: Oh noes, how to highlight while taking into account user preferences? */
+           PangoAttribute *cursor = pango_attr_weight_new (PANGO_WEIGHT_BOLD);
+-          cursor->start_index = context_wayland->current_preedit.cursor_begin;
+-          cursor->end_index = context_wayland->current_preedit.cursor_end;
++          cursor->start_index = cursor_begin;
++          cursor->end_index = cursor_end;
+           pango_attr_list_insert (*attrs, cursor);
+         }
+     }
+diff --git a/testsuite/gtk/imcontext.c b/testsuite/gtk/imcontext.c
+index 1594ab011e2821bfa3839d88ea611bfef147bd3f..e2d002512587617d7a48713b8a33b76e8de73a8c 100644
+--- a/testsuite/gtk/imcontext.c
++++ b/testsuite/gtk/imcontext.c
+@@ -536,6 +536,113 @@ test_wayland_surrounding_copy (void)
+   g_object_unref (context);
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
++
++static void
++check_valid_text (GtkIMContext *context,
++                  const char   *text,
++                  gboolean     *committed)
++{
++  g_assert_true (g_utf8_validate (text, -1, NULL));
++  *committed = TRUE;
++}
++
++static void
++test_wayland_valid_text (void)
++{
++  GtkWidget *window;
++  GtkIMContext *context;
++  gboolean committed = FALSE;
++  char *text;
++
++  window = gtk_window_new ();
++  context = create_focused_context (window);
++  if (context == NULL)
++    {
++      g_test_skip ("The compositor has no text input");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  g_signal_connect (context, "commit", G_CALLBACK (check_valid_text), &committed);
++
++  /* Both texts end in the middle of a character */
++  SEND (commit_string, "a\303");
++  SEND (preedit_string, "b\303", 2, 2);
++  SEND (done, 0);
++  g_assert_true (committed);
++
++  gtk_im_context_get_preedit_string (context, &text, NULL, NULL);
++  g_assert_true (g_utf8_validate (text, -1, NULL));
++  g_assert_true (g_str_has_prefix (text, "b"));
++  g_free (text);
++
++  g_object_unref (context);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++check_preedit_cursor (GtkIMContext *context,
++                      int           cursor_begin,
++                      int           cursor_end,
++                      int           expected_start,
++                      int           expected_end)
++{
++  PangoAttrList *attrs;
++  GSList *list, *l;
++  gboolean found = FALSE;
++  char *text;
++
++  SEND (preedit_string, "\303\244\303\266", cursor_begin, cursor_end);
++  SEND (done, 0);
++
++  gtk_im_context_get_preedit_string (context, &text, &attrs, NULL);
++  list = pango_attr_list_get_attributes (attrs);
++  for (l = list; l; l = l->next)
++    {
++      PangoAttribute *attr = l->data;
++
++      if (attr->klass->type != PANGO_ATTR_WEIGHT)
++        continue;
++
++      g_assert_cmpint (attr->start_index, ==, expected_start);
++      g_assert_cmpint (attr->end_index, ==, expected_end);
++      found = TRUE;
++    }
++  g_assert_cmpint (found, ==, expected_start != expected_end);
++
++  g_slist_free_full (list, (GDestroyNotify) pango_attribute_destroy);
++  pango_attr_list_unref (attrs);
++  g_free (text);
++}
++
++static void
++test_wayland_preedit_cursor (void)
++{
++  GtkWidget *window;
++  GtkIMContext *context;
++
++  window = gtk_window_new ();
++  context = create_focused_context (window);
++  if (context == NULL)
++    {
++      g_test_skip ("The compositor has no text input");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  check_preedit_cursor (context, 0, 2, 0, 2);
++  check_preedit_cursor (context, 2, 4, 2, 4);
++  check_preedit_cursor (context, 2, 2, 0, 0);
++  check_preedit_cursor (context, -1, -1, 0, 0);
++
++  /* In the middle of a character, and outside of the text */
++  check_preedit_cursor (context, 1, 3, 0, 2);
++  check_preedit_cursor (context, 2, 100, 2, 4);
++  check_preedit_cursor (context, 100, 200, 0, 0);
++
++  g_object_unref (context);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
+ #endif
+ 
+ int
+@@ -558,6 +665,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/im-context/wayland/delete-moves-focus", test_wayland_delete_moves_focus);
+   g_test_add_func ("/im-context/wayland/delete-lengths", test_wayland_delete_lengths);
+   g_test_add_func ("/im-context/wayland/surrounding-copy", test_wayland_surrounding_copy);
++  g_test_add_func ("/im-context/wayland/valid-text", test_wayland_valid_text);
++  g_test_add_func ("/im-context/wayland/preedit-cursor", test_wayland_preedit_cursor);
+ #endif
+ 
+   return g_test_run ();
