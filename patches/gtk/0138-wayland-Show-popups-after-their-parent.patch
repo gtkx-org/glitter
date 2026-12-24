@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 05:47:57 +0100
+Subject: [PATCH] wayland: Show popups after their parent
+
+The parent of a popup must be mapped before the popup. Sway never
+configures a popup that comes before the first frame of its parent, so an
+application that opened a menu right after presenting its window waited
+for the compositor forever.
+
+Wait for the first frame of the parent before showing the popup.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2991
+Packet: gtk-popup-before-first-frame
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/wayland/gdkpopup-wayland.c b/gdk/wayland/gdkpopup-wayland.c
+index e2fbcb138b55b7a33f8d70617a5121ed72a11c65..4744e4803df26eb8703a932b7d13993738bc1073 100644
+--- a/gdk/wayland/gdkpopup-wayland.c
++++ b/gdk/wayland/gdkpopup-wayland.c
+@@ -234,6 +234,8 @@ struct _GdkWaylandPopup
+   uint32_t reposition_token;
+   uint32_t received_reposition_token;
+ 
++  gulong parent_painted_id;
++
+   GdkSeat *grab_input_seat;
+ };
+ 
+@@ -286,6 +288,13 @@ gdk_wayland_popup_hide_surface (GdkWaylandSurface *wayland_surface)
+   GdkDisplay *display = gdk_surface_get_display (surface);
+   GdkWaylandDisplay *display_wayland = GDK_WAYLAND_DISPLAY (display);
+ 
++  if (popup->parent_painted_id)
++    {
++      g_clear_signal_handler (&popup->parent_painted_id, gdk_surface_get_frame_clock (surface));
++      g_clear_pointer (&popup->layout, gdk_popup_layout_unref);
++      return;
++    }
++
+   g_clear_pointer (&popup->display_server.xdg_popup, xdg_popup_destroy);
+   g_clear_pointer (&popup->display_server.zxdg_popup_v6, zxdg_popup_v6_destroy);
+   display_wayland->current_popups =
+@@ -1348,6 +1357,64 @@ reposition_popup (GdkWaylandPopup *wayland_popup,
+     }
+ }
+ 
++static void
++on_parent_after_paint (GdkFrameClock   *clock,
++                       GdkWaylandPopup *wayland_popup)
++{
++  GdkSurface *surface = GDK_SURFACE (wayland_popup);
++  GdkPopupLayout *layout;
++
++  if (!GDK_WAYLAND_SURFACE (surface->parent)->has_content)
++    return;
++
++  layout = gdk_popup_layout_ref (wayland_popup->layout);
++  gdk_wayland_surface_hide_surface (surface);
++
++  /* The popup was reported as presented, so notify if it isn't */
++  if (!gdk_wayland_surface_present_popup (wayland_popup,
++                                          wayland_popup->unconstrained_width,
++                                          wayland_popup->unconstrained_height,
++                                          layout))
++    g_object_notify (G_OBJECT (surface), "mapped");
++
++  gdk_popup_layout_unref (layout);
++}
++
++/* The parent of a popup must be mapped before the popup, and compositors
++ * may not configure the popup before that.
++ */
++static gboolean
++wait_for_parent (GdkWaylandPopup *wayland_popup,
++                 int              width,
++                 int              height,
++                 GdkPopupLayout  *layout)
++{
++  GdkSurface *surface = GDK_SURFACE (wayland_popup);
++
++  if (!wayland_popup->parent_painted_id)
++    {
++      if (!surface->parent ||
++          !GDK_WAYLAND_SURFACE (surface->parent)->mapped ||
++          GDK_WAYLAND_SURFACE (surface->parent)->has_content)
++        return FALSE;
++
++      wayland_popup->parent_painted_id =
++        g_signal_connect (gdk_surface_get_frame_clock (surface), "after-paint",
++                          G_CALLBACK (on_parent_after_paint), wayland_popup);
++      GDK_WAYLAND_SURFACE (surface)->mapped = TRUE;
++    }
++
++  g_clear_pointer (&wayland_popup->layout, gdk_popup_layout_unref);
++  wayland_popup->layout = gdk_popup_layout_copy (layout);
++  wayland_popup->unconstrained_width = width;
++  wayland_popup->unconstrained_height = height;
++
++  surface->popup.rect_anchor = gdk_popup_layout_get_rect_anchor (layout);
++  surface->popup.surface_anchor = gdk_popup_layout_get_surface_anchor (layout);
++
++  return TRUE;
++}
++
+ static gboolean
+ gdk_wayland_surface_present_popup (GdkWaylandPopup *wayland_popup,
+                                    int              width,
+@@ -1357,6 +1424,9 @@ gdk_wayland_surface_present_popup (GdkWaylandPopup *wayland_popup,
+   GdkSurface *surface = GDK_SURFACE (wayland_popup);
+   GdkWaylandSurface *wayland_surface = GDK_WAYLAND_SURFACE (wayland_popup);
+ 
++  if (wait_for_parent (wayland_popup, width, height, layout))
++    return TRUE;
++
+   if (!wayland_surface->mapped)
+     {
+       if (surface->autohide)
+diff --git a/gdk/wayland/gdksurface-wayland-private.h b/gdk/wayland/gdksurface-wayland-private.h
+index b93e6368f0c0ec9291e8f0fc514ec29a232c416e..610a8964061a0d86f9cfdc8a0ad3c1cadf655ae5 100644
+--- a/gdk/wayland/gdksurface-wayland-private.h
++++ b/gdk/wayland/gdksurface-wayland-private.h
+@@ -56,6 +56,7 @@ struct _GdkWaylandSurface
+   unsigned int has_uncommitted_ack_configure : 1;
+   unsigned int has_pending_subsurface_commits : 1;
+   unsigned int mapped : 1;
++  unsigned int has_content : 1;
+   unsigned int awaiting_frame_frozen : 1;
+ 
+   int pending_buffer_offset_x;
+diff --git a/gdk/wayland/gdksurface-wayland.c b/gdk/wayland/gdksurface-wayland.c
+index 9f8182c8acee10ab94d89795439e61ac9f02cf85..0c785fdd8ac0caa8d468488f1fb7f1ea2b46f16c 100644
+--- a/gdk/wayland/gdksurface-wayland.c
++++ b/gdk/wayland/gdksurface-wayland.c
+@@ -410,6 +410,7 @@ gdk_wayland_surface_request_frame (GdkSurface *surface)
+     }
+ 
+   self->pending_frame_counter = gdk_frame_clock_get_frame_counter (clock);
++  self->has_content = TRUE;
+ }
+ 
+ gboolean
+@@ -1139,6 +1140,7 @@ gdk_wayland_surface_hide_surface (GdkSurface *surface)
+   impl->has_pending_subsurface_commits = FALSE;
+ 
+   impl->last_sent_window_geometry = (GdkRectangle) { 0 };
++  impl->has_content = FALSE;
+   impl->mapped = FALSE;
+ }
+ 
