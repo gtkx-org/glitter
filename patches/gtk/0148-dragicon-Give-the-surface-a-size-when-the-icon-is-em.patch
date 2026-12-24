@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 07:57:37 +0100
+Subject: [PATCH] dragicon: Give the surface a size when the icon is empty
+
+An icon without a size of its own, such as an empty label, got a surface
+of no size, which can't be drawn. The process ended as soon as the icon
+drew something. When the surface is presented, it is at least one pixel
+wide and high, so do the same when its size is computed.
+
+Glitter draws icons that are empty as well, since it renders windows that
+draw nothing.
+
+Packet: gtk-drag-icon-without-size
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdragicon.c b/gtk/gtkdragicon.c
+index 3243116af1d7cd3c0e00e41db48683a3f4dbc4f4..b88f99adaacddb0aa5dd6b221c4273995c5312aa 100644
+--- a/gtk/gtkdragicon.c
++++ b/gtk/gtkdragicon.c
+@@ -192,7 +192,9 @@ surface_compute_size (GdkDragSurface     *surface,
+ {
+   GtkRequisition nat_size;
+   gtk_widget_get_preferred_size (widget, NULL, &nat_size);
+-  gdk_drag_surface_size_set_size (size, nat_size.width, nat_size.height);
++  gdk_drag_surface_size_set_size (size,
++                                  MAX (1, nat_size.width),
++                                  MAX (1, nat_size.height));
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index d3e4eef52d7ff390e8dbe46e955dec8590737e36..a1cd8a9f433a14126b16145ca50da3c44c53c88d 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -555,6 +555,52 @@ test_notebook_reshow_tabs (void)
+   g_assert_finalize_object (notebook);
+ }
+ 
++static void
++test_drag_icon_empty (void)
++{
++  GtkWidget *window, *icon;
++  GdkSeat *seat;
++  GdkContentProvider *content;
++  GdkDrag *drag;
++  GdkSurface *surface;
++
++  seat = gdk_display_get_default_seat (gdk_display_get_default ());
++  if (seat == NULL || gdk_seat_get_pointer (seat) == NULL)
++    {
++      g_test_skip ("Dragging needs a pointer");
++      return;
++    }
++
++  window = gtk_window_new ();
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  content = gdk_content_provider_new_typed (G_TYPE_STRING, "");
++  drag = gdk_drag_begin (gtk_native_get_surface (GTK_NATIVE (window)),
++                         gdk_seat_get_pointer (seat),
++                         content, GDK_ACTION_COPY, 0, 0);
++  g_object_unref (content);
++
++  if (drag == NULL)
++    {
++      g_test_skip ("The drag did not start");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  icon = gtk_drag_icon_get_for_drag (drag);
++  gtk_drag_icon_set_child (GTK_DRAG_ICON (icon), gtk_label_new (""));
++  gtk_test_widget_wait_for_draw (icon);
++
++  surface = gdk_drag_get_drag_surface (drag);
++  g_assert_cmpint (gdk_surface_get_width (surface), ==, 1);
++  g_assert_cmpint (gdk_surface_get_height (surface), >=, 1);
++
++  gdk_drag_drop_done (drag, FALSE);
++  g_object_unref (drag);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -574,6 +620,7 @@ main (int argc, char *argv[])
+ #endif
+   g_test_add_func ("/regression/shortcutswindow/replaced-child", test_shortcuts_window_replaced_child);
+   g_test_add_func ("/regression/notebook/reshow-tabs", test_notebook_reshow_tabs);
++  g_test_add_func ("/regression/dragicon/empty", test_drag_icon_empty);
+   g_test_add_func ("/regression/headerbar/set-after-dispose", test_header_bar_set_after_dispose);
+   g_test_add_func ("/regression/expander/set-after-dispose", test_expander_set_after_dispose);
+   g_test_add_func ("/regression/calendar/set-after-dispose", test_calendar_set_after_dispose);
