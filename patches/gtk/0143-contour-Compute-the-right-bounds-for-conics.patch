@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 05:48:17 +0100
+Subject: [PATCH] contour: Compute the right bounds for conics
+
+The weight of a conic is stored between its points, and it was taken for
+one of them. The bounds of an ellipse then reached almost to the origin,
+and the SVG renderer placed the gradients of the ellipse in them.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2961
+Packet: gsk-conic-bounds
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gskcontour.c b/gsk/gskcontour.c
+index e9bb0b8a8623855645d03f28e2c55b9b38bcef47..5fda8eb77456f9f5646f9ed376c44c48ee95ee9f 100644
+--- a/gsk/gskcontour.c
++++ b/gsk/gskcontour.c
+@@ -1364,6 +1364,21 @@ static const GskContourClass GSK_STANDARD_CONTOUR_CLASS =
+   gsk_standard_contour_equal,
+ };
+ 
++static gboolean
++add_bounds (GskPathOperation        op,
++            const graphene_point_t *pts,
++            gsize                   n_pts,
++            float                   weight,
++            gpointer                user_data)
++{
++  GskBoundingBox *bounds = user_data;
++
++  for (gsize i = 0; i < n_pts; i++)
++    gsk_bounding_box_expand (bounds, &pts[i]);
++
++  return TRUE;
++}
++
+ /* You must ensure the contour has enough size allocated,
+  * see gsk_standard_contour_compute_size()
+  */
+@@ -1400,8 +1415,8 @@ gsk_standard_contour_init (GskContour             *contour,
+                                       gsk_pathop_aligned_points (ops[i]) + offset);
+ 
+   gsk_bounding_box_init (&self->bounds,  &self->points[0].pt, &self->points[0].pt);
+-  for (gsize i = 1; i < self->n_points; i ++)
+-    gsk_bounding_box_expand (&self->bounds, &self->points[i].pt);
++  for (gsize i = 0; i < n_ops; i++)
++    gsk_pathop_foreach (self->ops[i], add_bounds, &self->bounds);
+ }
+ 
+ GskContour *
+diff --git a/testsuite/gsk/path-special-cases.c b/testsuite/gsk/path-special-cases.c
+index 0dca7111a89b79272f5b967e301e5c72f50ef6a3..6077b5a8796f9011f3a69ddc5fa9a4a884cb0344 100644
+--- a/testsuite/gsk/path-special-cases.c
++++ b/testsuite/gsk/path-special-cases.c
+@@ -1788,6 +1788,25 @@ test_large_coord_conics (void)
+   gsk_path_unref (path);
+ }
+ 
++/* The weight of a conic is stored between its points */
++static void
++test_conic_bounds (void)
++{
++  GskPathBuilder *builder;
++  GskPath *path;
++  graphene_rect_t bounds;
++
++  builder = gsk_path_builder_new ();
++  gsk_path_builder_move_to (builder, 100, 100);
++  gsk_path_builder_conic_to (builder, 200, 100, 200, 150, 0.5);
++  path = gsk_path_builder_free_to_path (builder);
++
++  g_assert_true (gsk_path_get_bounds (path, &bounds));
++  g_assert_true (graphene_rect_equal (&bounds, &GRAPHENE_RECT_INIT (100, 100, 100, 50)));
++
++  gsk_path_unref (path);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1820,6 +1839,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/path/circle/zero", test_circle_zero);
+   g_test_add_func ("/path/zero-length", test_zero_length);
+   g_test_add_func ("/path/large-coord-conics", test_large_coord_conics);
++  g_test_add_func ("/path/conic-bounds", test_conic_bounds);
+ 
+   return g_test_run ();
+ }
