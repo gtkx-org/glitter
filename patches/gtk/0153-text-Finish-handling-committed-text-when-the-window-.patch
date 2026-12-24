@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 20:31:27 +0100
+Subject: [PATCH] text: Finish handling committed text when the window closes
+
+The text that an input method commits can make the application close the
+window, for example from a handler of GtkEditable::changed. The same goes
+for the other signals of the input method context. Connect GtkText and
+GtkTextView to them with g_signal_connect_object(), so that they finish
+handling the signal first.
+
+Packet: gtk-im-commit-closes-window
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktext.c b/gtk/gtktext.c
+index d92259241a0bcfd96001e8ad118443bd54c373c1..e3699eb5bd0cb02fcac6f4d65e93483a342eff93 100644
+--- a/gtk/gtktext.c
++++ b/gtk/gtktext.c
+@@ -2088,16 +2088,16 @@ gtk_text_init (GtkText *self)
+    */
+   priv->im_context = gtk_im_multicontext_new ();
+ 
+-  g_signal_connect (priv->im_context, "preedit-start",
+-                    G_CALLBACK (gtk_text_preedit_start_cb), self);
+-  g_signal_connect (priv->im_context, "commit",
+-                    G_CALLBACK (gtk_text_commit_cb), self);
+-  g_signal_connect (priv->im_context, "preedit-changed",
+-                    G_CALLBACK (gtk_text_preedit_changed_cb), self);
+-  g_signal_connect (priv->im_context, "retrieve-surrounding",
+-                    G_CALLBACK (gtk_text_retrieve_surrounding_cb), self);
+-  g_signal_connect (priv->im_context, "delete-surrounding",
+-                    G_CALLBACK (gtk_text_delete_surrounding_cb), self);
++  g_signal_connect_object (priv->im_context, "preedit-start",
++                           G_CALLBACK (gtk_text_preedit_start_cb), self, 0);
++  g_signal_connect_object (priv->im_context, "commit",
++                           G_CALLBACK (gtk_text_commit_cb), self, 0);
++  g_signal_connect_object (priv->im_context, "preedit-changed",
++                           G_CALLBACK (gtk_text_preedit_changed_cb), self, 0);
++  g_signal_connect_object (priv->im_context, "retrieve-surrounding",
++                           G_CALLBACK (gtk_text_retrieve_surrounding_cb), self, 0);
++  g_signal_connect_object (priv->im_context, "delete-surrounding",
++                           G_CALLBACK (gtk_text_delete_surrounding_cb), self, 0);
+ 
+   priv->drag_gesture = gtk_gesture_drag_new ();
+   gtk_event_controller_set_static_name (GTK_EVENT_CONTROLLER (priv->drag_gesture), "gtk-text-drag-gesture");
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 106cf4a62ebab10ad0e8f43b6e69ec4659d1ffa8..fa1a5976d592e14dbd1f146a8e8944baa1892729 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -2151,16 +2151,16 @@ gtk_text_view_init (GtkTextView *text_view)
+    */
+   priv->im_context = gtk_im_multicontext_new ();
+ 
+-  g_signal_connect (priv->im_context, "commit",
+-                    G_CALLBACK (gtk_text_view_commit_handler), text_view);
+-  g_signal_connect (priv->im_context, "preedit-start",
+-                    G_CALLBACK (gtk_text_view_preedit_start_handler), text_view);
+-  g_signal_connect (priv->im_context, "preedit-changed",
+- 		    G_CALLBACK (gtk_text_view_preedit_changed_handler), text_view);
+-  g_signal_connect (priv->im_context, "retrieve-surrounding",
+- 		    G_CALLBACK (gtk_text_view_retrieve_surrounding_handler), text_view);
+-  g_signal_connect (priv->im_context, "delete-surrounding",
+- 		    G_CALLBACK (gtk_text_view_delete_surrounding_handler), text_view);
++  g_signal_connect_object (priv->im_context, "commit",
++                           G_CALLBACK (gtk_text_view_commit_handler), text_view, 0);
++  g_signal_connect_object (priv->im_context, "preedit-start",
++                           G_CALLBACK (gtk_text_view_preedit_start_handler), text_view, 0);
++  g_signal_connect_object (priv->im_context, "preedit-changed",
++                           G_CALLBACK (gtk_text_view_preedit_changed_handler), text_view, 0);
++  g_signal_connect_object (priv->im_context, "retrieve-surrounding",
++                           G_CALLBACK (gtk_text_view_retrieve_surrounding_handler), text_view, 0);
++  g_signal_connect_object (priv->im_context, "delete-surrounding",
++                           G_CALLBACK (gtk_text_view_delete_surrounding_handler), text_view, 0);
+ 
+   priv->cursor_visible = TRUE;
+ 
+diff --git a/testsuite/gtk/imcontext.c b/testsuite/gtk/imcontext.c
+index 97375e0d567596492fb66f56027db5c851f8c4f4..9f1f0b5becb887b7ac841611ad4e61a431756a74 100644
+--- a/testsuite/gtk/imcontext.c
++++ b/testsuite/gtk/imcontext.c
+@@ -230,6 +230,66 @@ test_focused_in_destroyed_window (void)
+   gtk_window_destroy (GTK_WINDOW (other_window));
+ }
+ 
++static void
++set_flag (gboolean *flag)
++{
++  *flag = TRUE;
++}
++
++static void
++check_flag (gboolean *flag)
++{
++  g_assert_true (*flag);
++}
++
++static void
++test_text_commit_closes_window (void)
++{
++  GtkWidget *window, *text;
++  GtkEventController *controller;
++  GtkIMContext *context;
++  gboolean cursor_changed = FALSE;
++
++  window = gtk_window_new ();
++  text = gtk_text_new ();
++  gtk_window_set_child (GTK_WINDOW (window), text);
++  controller = gtk_text_get_key_controller (GTK_TEXT (text));
++  context = gtk_event_controller_key_get_im_context (GTK_EVENT_CONTROLLER_KEY (controller));
++
++  g_signal_connect_swapped (text, "changed", G_CALLBACK (gtk_window_destroy), window);
++
++  /* The text hides the mouse cursor after it has inserted the text */
++  g_signal_connect_swapped (text, "notify::cursor", G_CALLBACK (set_flag), &cursor_changed);
++  g_object_set_data_full (G_OBJECT (text), "check", &cursor_changed, (GDestroyNotify) check_flag);
++
++  g_signal_emit_by_name (context, "commit", "a");
++  g_assert_true (cursor_changed);
++}
++
++static void
++test_textview_commit_closes_window (void)
++{
++  GtkWidget *window, *text_view;
++  GtkEventController *controller;
++  GtkIMContext *context;
++  GtkTextBuffer *buffer;
++  gboolean action_ended = FALSE;
++
++  window = gtk_window_new ();
++  text_view = gtk_text_view_new ();
++  gtk_window_set_child (GTK_WINDOW (window), text_view);
++  controller = gtk_text_view_get_key_controller (GTK_TEXT_VIEW (text_view));
++  context = gtk_event_controller_key_get_im_context (GTK_EVENT_CONTROLLER_KEY (controller));
++  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (text_view));
++
++  g_signal_connect_swapped (buffer, "changed", G_CALLBACK (gtk_window_destroy), window);
++  g_signal_connect_swapped (buffer, "end-user-action", G_CALLBACK (set_flag), &action_ended);
++  g_object_set_data_full (G_OBJECT (text_view), "check", &action_ended, (GDestroyNotify) check_flag);
++
++  g_signal_emit_by_name (context, "commit", "a");
++  g_assert_true (action_ended);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -241,6 +301,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/im-context/textview-surrounding", test_textview_surrounding);
+   g_test_add_func ("/im-context/focus-out-before-text-input", test_focus_out_before_text_input);
+   g_test_add_func ("/im-context/focused-in-destroyed-window", test_focused_in_destroyed_window);
++  g_test_add_func ("/im-context/text-commit-closes-window", test_text_commit_closes_window);
++  g_test_add_func ("/im-context/textview-commit-closes-window", test_textview_commit_closes_window);
+ 
+   return g_test_run ();
+ }
