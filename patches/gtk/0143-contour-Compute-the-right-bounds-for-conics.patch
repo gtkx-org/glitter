@@ -7,6 +7,9 @@ The weight of a conic is stored between its points, and it was taken for
 one of them. The bounds of an ellipse then reached almost to the origin,
 and the SVG renderer placed the gradients of the ellipse in them.
 
+The reference of pattern-billion-laughs.svg still has the old bounds. It is
+too large for a patch, so that test fails.
+
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2961
 Packet: gsk-conic-bounds
 Forwarded: no
@@ -86,4 +89,151 @@ index 0dca7111a89b79272f5b967e301e5c72f50ef6a3..6077b5a8796f9011f3a69ddc5fa9a4a8
 +  g_test_add_func ("/path/conic-bounds", test_conic_bounds);
  
    return g_test_run ();
+ }
+diff --git a/testsuite/svg/renderer/ellipse.node b/testsuite/svg/renderer/ellipse.node
+index 7ab05a7f5fb3f992773422efeb62c2ee1c8302d4..6d9fc17e2a40c076b977fae4ad55bf3f59e3e47e 100644
+--- a/testsuite/svg/renderer/ellipse.node
++++ b/testsuite/svg/renderer/ellipse.node
+@@ -1,6 +1,6 @@
+ fill {
+   child: color {
+-    bounds: 0.707107 0 89.2929 70;
++    bounds: 10 30 80 40;
+     color: rgb(255,0,0);
+   }
+   path: "\
+@@ -10,7 +10,7 @@ Z";
+ }
+ fill {
+   child: color {
+-    bounds: 0.707107 0 69.2929 90;
++    bounds: 30 10 40 80;
+     color: rgb(0,0,255);
+   }
+   path: "\
+diff --git a/testsuite/svg/renderer/ellipse2.node b/testsuite/svg/renderer/ellipse2.node
+index 904a5f521b9728dc634db348efd42d3a60a46461..023c1e22643791a21247bfeac3bcce95de536430 100644
+--- a/testsuite/svg/renderer/ellipse2.node
++++ b/testsuite/svg/renderer/ellipse2.node
+@@ -2,7 +2,7 @@ clip {
+   clip: 0 0 290 250;
+   child: fill {
+     child: color {
+-      bounds: 0.707107 0 341.293 218;
++      bounds: 150 26 192 192;
+       color: rgb(0,0,0);
+     }
+     path: "\
+diff --git a/testsuite/svg/renderer/pattern6.node b/testsuite/svg/renderer/pattern6.node
+index 51a41ec8cdb79eff9684dc99f5b619b1b81a05b9..d7035ee08a877b0e7cf9bbc8c35d868edd057cdb 100644
+--- a/testsuite/svg/renderer/pattern6.node
++++ b/testsuite/svg/renderer/pattern6.node
+@@ -1,6 +1,6 @@
+ fill {
+   child: repeat {
+-    bounds: 0.707107 0 179.293 160;
++    bounds: 20 40 160 120;
+     child-bounds: 0 0 25 25;
+     child: container {
+       rounded-clip {
+diff --git a/testsuite/svg/renderer/pattern8.node b/testsuite/svg/renderer/pattern8.node
+index ef0d990d102c2a2c904efeb89a93724564d24cc3..268f7b2ec6f9f290d74a37476f6123b72ba78425 100644
+--- a/testsuite/svg/renderer/pattern8.node
++++ b/testsuite/svg/renderer/pattern8.node
+@@ -1,58 +1,53 @@
+-clip {
+-  clip: 0 0 300 200;
+-  child: container {
+-    fill {
+-      child: repeat {
+-        bounds: 0.707107 0 274.293 175;
+-        child-bounds: 0 0 50 50;
+-        child: transform {
+-          transform: scale(5);
+-          child: container {
+-            fill {
+-              child: color {
+-                bounds: 0 0 7 7;
+-                color: rgb(221,160,221);
+-              }
+-              path: "\
++fill {
++  child: repeat {
++    bounds: 25 25 250 150;
++    child-bounds: 0 0 50 50;
++    child: transform {
++      transform: scale(5);
++      child: container {
++        fill {
++          child: color {
++            bounds: 0 0 7 7;
++            color: rgb(221,160,221);
++          }
++          path: "\
+ M 0 0\
+ L 7 0\
+ L 3.5 7\
+ Z";
+-              fill-rule: winding;
+-            }
+-            stroke {
+-              child: color {
+-                bounds: -4 -4 15 15;
+-                color: rgb(0,0,255);
+-              }
+-              path: "\
++          fill-rule: winding;
++        }
++        stroke {
++          child: color {
++            bounds: -4 -4 15 15;
++            color: rgb(0,0,255);
++          }
++          path: "\
+ M 0 0\
+ L 7 0\
+ L 3.5 7\
+ Z";
+-              line-width: 1;
+-              line-cap: butt;
+-              line-join: miter;
+-            }
+-          }
++          line-width: 1;
++          line-cap: butt;
++          line-join: miter;
+         }
+       }
+-      path: "\
+-M 275 100 O 275 175, 150 175, 0.707106769 O 25 175, 25 100, 0.707106769 O 25 25, 150 25, 0.707106769 O 275 25, 275 100, 0.707106769\
+-Z";
+-      fill-rule: winding;
+     }
+-    stroke {
+-      child: color {
+-        bounds: -7.29289 -8 290.293 191;
+-        color: rgb(0,0,0);
+-      }
+-      path: "\
++  }
++  path: "\
+ M 275 100 O 275 175, 150 175, 0.707106769 O 25 175, 25 100, 0.707106769 O 25 25, 150 25, 0.707106769 O 275 25, 275 100, 0.707106769\
+ Z";
+-      line-width: 2;
+-      line-cap: butt;
+-      line-join: miter;
+-    }
++  fill-rule: winding;
++}
++stroke {
++  child: color {
++    bounds: 17 17 266 166;
++    color: rgb(0,0,0);
+   }
++  path: "\
++M 275 100 O 275 175, 150 175, 0.707106769 O 25 175, 25 100, 0.707106769 O 25 25, 150 25, 0.707106769 O 275 25, 275 100, 0.707106769\
++Z";
++  line-width: 2;
++  line-cap: butt;
++  line-join: miter;
  }
