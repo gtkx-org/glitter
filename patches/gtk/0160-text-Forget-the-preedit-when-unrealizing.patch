@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 22:15:40 +0100
+Subject: [PATCH] text: Forget the preedit when unrealizing
+
+The input method context drops its preedit when a text widget is
+unrealized, for example to move it to another parent. Make GtkText and
+GtkTextView forget it too.
+
+Packet: gtk-im-preedit-state
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktext.c b/gtk/gtktext.c
+index 8d693534f7dc515b6e31ab498b8faeb75e62a3e1..2ad4f32738808a67dc0ec322a15e82eee671d8a2 100644
+--- a/gtk/gtktext.c
++++ b/gtk/gtktext.c
+@@ -2427,7 +2427,11 @@ gtk_text_unrealize (GtkWidget *widget)
+ 
+   gtk_text_reset_layout (self);
+ 
++  /* This drops the preedit without emitting a signal */
+   gtk_im_context_set_client_widget (priv->im_context, NULL);
++  priv->preedit_length = 0;
++  priv->preedit_cursor = 0;
++  update_placeholder_visibility (self);
+ 
+   clipboard = gtk_widget_get_primary_clipboard (widget);
+   if (gdk_clipboard_get_content (clipboard) == priv->selection_content)
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index b78b68a4298574df8e0cd9d8fc3ee945e7021747..7c90100a4bec7277c8db858a6b3532142d4aab10 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -5283,7 +5283,10 @@ gtk_text_view_unrealize (GtkWidget *widget)
+ 
+   g_clear_pointer (&priv->popup_menu, gtk_widget_unparent);
+ 
++  /* This drops the preedit without emitting a signal */
+   gtk_im_context_set_client_widget (priv->im_context, NULL);
++  if (priv->layout)
++    gtk_text_layout_set_preedit_string (priv->layout, NULL, NULL, 0);
+ 
+   GTK_WIDGET_CLASS (gtk_text_view_parent_class)->unrealize (widget);
+ }
+diff --git a/testsuite/gtk/imcontext.c b/testsuite/gtk/imcontext.c
+index ae2c5e06054c60cc4954fa26585bae9d3d6fa843..784e44b392ec5f2db047a3adfa847eab87e075f7 100644
+--- a/testsuite/gtk/imcontext.c
++++ b/testsuite/gtk/imcontext.c
+@@ -857,6 +857,68 @@ test_wayland_textview_preedit_moves_focus (void)
+   SEND (leave, NULL);
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
++
++static void
++test_wayland_text_unrealize (void)
++{
++  GtkWidget *window, *text;
++  GtkIMContext *context;
++
++  window = gtk_window_new ();
++  text = gtk_text_new ();
++  gtk_text_set_placeholder_text (GTK_TEXT (text), "Placeholder");
++  gtk_window_set_child (GTK_WINDOW (window), text);
++  context = focus_widget_context (text);
++  if (context == NULL)
++    {
++      g_test_skip ("The compositor has no text input");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  SEND (enter, NULL);
++  SEND (preedit_string, "a", 1, 1);
++  SEND (done, 0);
++  g_assert_false (shows_placeholder (text));
++
++  gtk_widget_unrealize (text);
++  g_assert_true (shows_placeholder (text));
++
++  SEND (leave, NULL);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_wayland_textview_unrealize (void)
++{
++  GtkWidget *window, *text_view;
++  GtkIMContext *context;
++  int x;
++
++  window = gtk_window_new ();
++  text_view = gtk_text_view_new ();
++  gtk_window_set_child (GTK_WINDOW (window), text_view);
++  context = focus_widget_context (text_view);
++  if (context == NULL)
++    {
++      g_test_skip ("The compositor has no text input");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  SEND (enter, NULL);
++  x = get_cursor_x (text_view);
++
++  SEND (preedit_string, "a", 1, 1);
++  SEND (done, 0);
++  g_assert_cmpint (get_cursor_x (text_view), >, x);
++
++  gtk_widget_unrealize (text_view);
++  g_assert_cmpint (get_cursor_x (text_view), ==, x);
++
++  SEND (leave, NULL);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
+ #endif
+ 
+ int
+@@ -886,6 +948,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/im-context/wayland/preedit-end-moves-focus", test_wayland_preedit_end_moves_focus);
+   g_test_add_func ("/im-context/wayland/text-preedit-moves-focus", test_wayland_text_preedit_moves_focus);
+   g_test_add_func ("/im-context/wayland/textview-preedit-moves-focus", test_wayland_textview_preedit_moves_focus);
++  g_test_add_func ("/im-context/wayland/text-unrealize", test_wayland_text_unrealize);
++  g_test_add_func ("/im-context/wayland/textview-unrealize", test_wayland_textview_unrealize);
+ #endif
+ 
+   return g_test_run ();
