@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 00:28:13 +0100
+Subject: [PATCH] imcontextsimple: Keep the context while it handles a key
+
+A key or a reset can make the context emit several signals, whose handlers
+may give up the context. Keep it until all of them are emitted.
+
+Packet: gtk-im-simple-keep-context
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkimcontextsimple.c b/gtk/gtkimcontextsimple.c
+index adcca19722207e91b8b696d22036cd939f92cdbd..e017a7bff8c4790064ffa28bb47deed5a5b77693 100644
+--- a/gtk/gtkimcontextsimple.c
++++ b/gtk/gtkimcontextsimple.c
+@@ -808,8 +808,8 @@ canonical_hex_keyval (GdkEvent *event)
+ }
+ 
+ static gboolean
+-gtk_im_context_simple_filter_keypress (GtkIMContext *context,
+-                                       GdkEvent     *event)
++filter_keypress (GtkIMContext *context,
++                 GdkEvent     *event)
+ {
+   GtkIMContextSimple *context_simple = GTK_IM_CONTEXT_SIMPLE (context);
+   GtkIMContextSimplePrivate *priv = context_simple->priv;
+@@ -1215,6 +1215,19 @@ gtk_im_context_simple_filter_keypress (GtkIMContext *context,
+   return no_sequence_matches (context_simple, n_compose, (GdkEvent *)event);
+ }
+ 
++static gboolean
++gtk_im_context_simple_filter_keypress (GtkIMContext *context,
++                                       GdkEvent     *event)
++{
++  gboolean handled;
++
++  g_object_ref (context);
++  handled = filter_keypress (context, event);
++  g_object_unref (context);
++
++  return handled;
++}
++
+ static void
+ gtk_im_context_simple_reset (GtkIMContext *context)
+ {
+@@ -1231,8 +1244,11 @@ gtk_im_context_simple_reset (GtkIMContext *context)
+       priv->in_compose_sequence = FALSE;
+       g_string_set_size (priv->tentative_match, 0);
+       priv->tentative_match_len = 0;
++
++      g_object_ref (context);
+       g_signal_emit_by_name (context_simple, "preedit-changed");
+       g_signal_emit_by_name (context_simple, "preedit-end");
++      g_object_unref (context);
+     }
+ }
+ 
+diff --git a/testsuite/gtk/imcontext.c b/testsuite/gtk/imcontext.c
+index 784e44b392ec5f2db047a3adfa847eab87e075f7..6f493c279676b805bb222433ea375d41fe5daad9 100644
+--- a/testsuite/gtk/imcontext.c
++++ b/testsuite/gtk/imcontext.c
+@@ -1,6 +1,7 @@
+ #include <gtk/gtk.h>
+ #include <locale.h>
+ 
++#include "gdk/gdkeventsprivate.h"
+ #include "../gtk/gtktextprivate.h"
+ #include "../gtk/gtktextviewprivate.h"
+ 
+@@ -249,6 +250,64 @@ check_flag (gboolean *flag)
+   g_assert_true (*flag);
+ }
+ 
++static gboolean
++press_key (GtkIMContext *context,
++           GtkWidget    *window,
++           guint         keyval)
++{
++  GdkTranslatedKey key = { .keyval = keyval };
++  GdkEvent *event;
++  gboolean handled;
++
++  event = gdk_key_event_new (GDK_KEY_PRESS,
++                             gtk_native_get_surface (GTK_NATIVE (window)), NULL,
++                             GDK_CURRENT_TIME, 0, 0, FALSE, &key, &key, NULL);
++  handled = gtk_im_context_filter_keypress (context, event);
++  gdk_event_unref (event);
++
++  return handled;
++}
++
++static void
++test_simple_key_drops_context (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkIMContext *context = gtk_im_context_simple_new ();
++  gboolean committed = FALSE;
++
++  gtk_widget_realize (window);
++  g_assert_true (press_key (context, window, GDK_KEY_dead_acute));
++
++  g_signal_connect (context, "preedit-changed", G_CALLBACK (g_object_unref), NULL);
++  g_signal_connect_swapped (context, "commit", G_CALLBACK (set_flag), &committed);
++  g_object_set_data_full (G_OBJECT (context), "check", &committed, (GDestroyNotify) check_flag);
++
++  g_assert_true (press_key (context, window, GDK_KEY_a));
++  g_assert_true (committed);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_simple_reset_drops_context (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkIMContext *context = gtk_im_context_simple_new ();
++  gboolean preedit_ended = FALSE;
++
++  gtk_widget_realize (window);
++  g_assert_true (press_key (context, window, GDK_KEY_dead_acute));
++
++  g_signal_connect (context, "preedit-changed", G_CALLBACK (g_object_unref), NULL);
++  g_signal_connect_swapped (context, "preedit-end", G_CALLBACK (set_flag), &preedit_ended);
++  g_object_set_data_full (G_OBJECT (context), "check", &preedit_ended, (GDestroyNotify) check_flag);
++
++  gtk_im_context_reset (context);
++  g_assert_true (preedit_ended);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_text_commit_closes_window (void)
+ {
+@@ -935,6 +994,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/im-context/text-commit-closes-window", test_text_commit_closes_window);
+   g_test_add_func ("/im-context/textview-commit-closes-window", test_textview_commit_closes_window);
+   g_test_add_func ("/im-context/text-delete-surrounding-limits", test_text_delete_surrounding_limits);
++  g_test_add_func ("/im-context/simple/key-drops-context", test_simple_key_drops_context);
++  g_test_add_func ("/im-context/simple/reset-drops-context", test_simple_reset_drops_context);
+ #ifdef GDK_WINDOWING_WAYLAND
+   g_test_add_func ("/im-context/wayland/commit-drops-context", test_wayland_commit_drops_context);
+   g_test_add_func ("/im-context/wayland/preedit-drops-context", test_wayland_preedit_drops_context);
