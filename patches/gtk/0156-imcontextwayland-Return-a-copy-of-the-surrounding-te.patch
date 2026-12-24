@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 22:15:39 +0100
+Subject: [PATCH] imcontextwayland: Return a copy of the surrounding text
+
+The caller of gtk_im_context_get_surrounding_with_selection() owns the
+returned text.
+
+Packet: gtk-im-get-surrounding-copy
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkimcontextwayland.c b/gtk/gtkimcontextwayland.c
+index c089b7a1538f7972ed484cf964bb104d5640e4ea..34283903e96235603e773ef03e1dbeded317ba70 100644
+--- a/gtk/gtkimcontextwayland.c
++++ b/gtk/gtkimcontextwayland.c
+@@ -902,7 +902,7 @@ gtk_im_context_wayland_get_surrounding (GtkIMContext  *context,
+   if (!context_wayland->surrounding.text)
+     return FALSE;
+ 
+-  *text = context_wayland->surrounding.text;
++  *text = g_strdup (context_wayland->surrounding.text);
+   *cursor_index = context_wayland->surrounding.cursor_idx;
+   *selection_bound = context_wayland->surrounding.anchor_idx;
+   return TRUE;
+diff --git a/testsuite/gtk/imcontext.c b/testsuite/gtk/imcontext.c
+index 0c5992300da37811ddf60ec44d6be5d27143c4fd..1594ab011e2821bfa3839d88ea611bfef147bd3f 100644
+--- a/testsuite/gtk/imcontext.c
++++ b/testsuite/gtk/imcontext.c
+@@ -502,6 +502,40 @@ test_wayland_delete_lengths (void)
+   g_object_unref (context);
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
++
++static void
++test_wayland_surrounding_copy (void)
++{
++  GtkWidget *window;
++  GtkIMContext *context;
++  char *text1, *text2;
++  int cursor, bound;
++
++  window = gtk_window_new ();
++  context = create_focused_context (window);
++  if (context == NULL)
++    {
++      g_test_skip ("The compositor has no text input");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  gtk_im_context_set_surrounding_with_selection (context, "ab", 2, 1, 2);
++
++  g_assert_true (gtk_im_context_get_surrounding_with_selection (context, &text1, &cursor, &bound));
++  g_assert_cmpstr (text1, ==, "ab");
++  g_assert_cmpint (cursor, ==, 1);
++  g_assert_cmpint (bound, ==, 2);
++
++  /* The caller owns the text */
++  g_assert_true (gtk_im_context_get_surrounding_with_selection (context, &text2, &cursor, &bound));
++  g_assert_true (text1 != text2);
++  g_free (text1);
++  g_free (text2);
++
++  g_object_unref (context);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
+ #endif
+ 
+ int
+@@ -523,6 +557,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/im-context/wayland/preedit-drops-context", test_wayland_preedit_drops_context);
+   g_test_add_func ("/im-context/wayland/delete-moves-focus", test_wayland_delete_moves_focus);
+   g_test_add_func ("/im-context/wayland/delete-lengths", test_wayland_delete_lengths);
++  g_test_add_func ("/im-context/wayland/surrounding-copy", test_wayland_surrounding_copy);
+ #endif
+ 
+   return g_test_run ();
