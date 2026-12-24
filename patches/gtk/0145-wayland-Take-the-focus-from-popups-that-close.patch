@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 05:51:00 +0100
+Subject: [PATCH] wayland: Take the focus from popups that close
+
+The focus-out event of a popup was dropped, because its surface is hidden
+by the time it is handled. A window without the keyboard focus became
+active when its popover opened, and stayed active after it closed.
+
+When a popup opens, the focus-out event went to the popup too. Send it to
+the surface that has the focus.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3022
+Packet: gtk-popover-close-focus-out
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/gdksurface.c b/gdk/gdksurface.c
+index 27c0d37866f5ce38f4bc95f944725fb98139791b..ec6534dd9c76af8425a8799c60aaabc197b61c90 100644
+--- a/gdk/gdksurface.c
++++ b/gdk/gdksurface.c
+@@ -2990,7 +2990,9 @@ gdk_surface_handle_event (GdkEvent *event)
+   gint64 begin_time = GDK_PROFILER_CURRENT_TIME;
+   gboolean handled = FALSE;
+ 
+-  if (!GDK_SURFACE_IS_MAPPED (surface))
++  if (!GDK_SURFACE_IS_MAPPED (surface) &&
++      !(gdk_event_get_event_type (event) == GDK_FOCUS_CHANGE &&
++        !gdk_focus_event_get_in (event)))
+     return FALSE;
+ 
+   if (check_autohide (event))
+diff --git a/gdk/wayland/gdkdevice-wayland.c b/gdk/wayland/gdkdevice-wayland.c
+index 71e3828dc6609170202b0fd2861098b9d2099a2c..b98fd29affaac1ae1ddbcfe887a98d1e0da283ef 100644
+--- a/gdk/wayland/gdkdevice-wayland.c
++++ b/gdk/wayland/gdkdevice-wayland.c
+@@ -806,18 +806,17 @@ gdk_wayland_device_maybe_emit_grab_crossing (GdkDevice  *device,
+                                              uint32_t    time)
+ {
+   GdkSurface *surface = gdk_wayland_device_get_focus (device);
+-  GdkSurface *focus = window;
+ 
+-  if (focus == surface)
++  if (window == surface)
+     return;
+ 
+   /* The pointer is not over the grab surface. The compositor sends
+    * an enter event once it is.
+    */
+-  if (gdk_device_get_source (device) != GDK_SOURCE_KEYBOARD)
+-    window = NULL;
+-
+-  device_emit_grab_crossing (device, focus, window, GDK_CROSSING_GRAB, time);
++  if (gdk_device_get_source (device) == GDK_SOURCE_KEYBOARD)
++    device_emit_grab_crossing (device, surface, window, GDK_CROSSING_GRAB, time);
++  else
++    device_emit_grab_crossing (device, window, NULL, GDK_CROSSING_GRAB, time);
+ }
+ 
+ GdkSurface *
