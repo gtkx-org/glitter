@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 22:15:39 +0100
+Subject: [PATCH] imcontextwayland: Limit deletions to the surrounding text
+
+The lengths of a deletion that an input method asks for can go beyond the
+text before and after the cursor, or end in the middle of a character.
+Count only the whole characters of the surrounding text that they cover,
+and nothing when there is no surrounding text. GtkText also limits the
+range to its current text, as GtkTextView does.
+
+Packet: gtk-im-request-values
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkimcontextwayland.c b/gtk/gtkimcontextwayland.c
+index 318284bceea2b832fb6c8261868f2db5009f9689..c089b7a1538f7972ed484cf964bb104d5640e4ea 100644
+--- a/gtk/gtkimcontextwayland.c
++++ b/gtk/gtkimcontextwayland.c
+@@ -249,24 +249,28 @@ text_input_delete_surrounding_text (void                     *data,
+ {
+   GtkIMContextWaylandGlobal *global = data;
+   GtkIMContextWayland *context;
+-  char *cursor_pointer;
+-  uint32_t char_before_length;
+-  uint32_t char_after_length;
++  const char *cursor_pointer;
++  const char *start;
+ 
+   if (!global->current)
+       return;
+-  
++
+   context = GTK_IM_CONTEXT_WAYLAND (global->current);
+ 
++  if (!context->surrounding.text)
++    return;
++
+   /* We already got byte lengths from text_input_v3, but GTK uses char lengths
+-   * for delete_surrounding, So convert it here.
++   * for delete_surrounding, So convert it here. Only count the characters
++   * of the surrounding text that are in the range as a whole.
+    */
+   cursor_pointer = context->surrounding.text + context->surrounding.cursor_idx;
+-  char_before_length = g_utf8_pointer_to_offset (cursor_pointer - before_length, cursor_pointer);
+-  char_after_length = g_utf8_pointer_to_offset (cursor_pointer, cursor_pointer + after_length);
++  start = cursor_pointer - MIN (before_length, context->surrounding.cursor_idx);
++  if (start > context->surrounding.text)
++    start = g_utf8_find_next_char (start - 1, NULL);
+ 
+-  context->pending_surrounding_delete.before_length = char_before_length;
+-  context->pending_surrounding_delete.after_length = char_after_length;
++  context->pending_surrounding_delete.before_length = g_utf8_pointer_to_offset (start, cursor_pointer);
++  context->pending_surrounding_delete.after_length = g_utf8_strlen (cursor_pointer, after_length);
+ }
+ 
+ static void
+diff --git a/gtk/gtktext.c b/gtk/gtktext.c
+index e3699eb5bd0cb02fcac6f4d65e93483a342eff93..61834b092e0608b16de79bb9aa7cbd2542f759bc 100644
+--- a/gtk/gtktext.c
++++ b/gtk/gtktext.c
+@@ -4586,9 +4586,10 @@ gtk_text_delete_surrounding_cb (GtkIMContext *context,
+ 
+   if (priv->editable)
+     {
++      /* The text may have changed since the input method has seen it */
+       gtk_editable_delete_text (GTK_EDITABLE (self),
+-                                priv->current_pos + offset,
+-                                priv->current_pos + offset + n_chars);
++                                MAX (priv->current_pos + offset, 0),
++                                MAX (priv->current_pos + offset + n_chars, 0));
+     }
+ 
+   return TRUE;
+diff --git a/testsuite/gtk/imcontext.c b/testsuite/gtk/imcontext.c
+index 8ea783b18f4ed652b87adbfc6b5c840c0b393235..0c5992300da37811ddf60ec44d6be5d27143c4fd 100644
+--- a/testsuite/gtk/imcontext.c
++++ b/testsuite/gtk/imcontext.c
+@@ -297,6 +297,30 @@ test_textview_commit_closes_window (void)
+   g_assert_true (action_ended);
+ }
+ 
++static void
++test_text_delete_surrounding_limits (void)
++{
++  GtkWidget *text;
++  GtkEventController *controller;
++  GtkIMContext *context;
++  gboolean ret;
++
++  text = g_object_ref_sink (gtk_text_new ());
++  controller = gtk_text_get_key_controller (GTK_TEXT (text));
++  context = gtk_event_controller_key_get_im_context (GTK_EVENT_CONTROLLER_KEY (controller));
++
++  gtk_editable_set_text (GTK_EDITABLE (text), "abcd");
++  gtk_editable_set_position (GTK_EDITABLE (text), 1);
++
++  g_signal_emit_by_name (context, "delete-surrounding", -3, 2, &ret);
++  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (text)), ==, "abcd");
++
++  g_signal_emit_by_name (context, "delete-surrounding", -3, 3, &ret);
++  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (text)), ==, "bcd");
++
++  g_object_unref (text);
++}
++
+ #ifdef GDK_WINDOWING_WAYLAND
+ static struct zwp_text_input_v3 *text_input;
+ static const struct zwp_text_input_v3_listener *text_input_listener;
+@@ -420,6 +444,64 @@ test_wayland_delete_moves_focus (void)
+   g_object_unref (context);
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
++
++static gboolean
++count_deleted_chars (GtkIMContext *context,
++                     int           offset,
++                     int           n_chars,
++                     int          *deleted)
++{
++  *deleted += n_chars;
++  return TRUE;
++}
++
++static void
++test_wayland_delete_lengths (void)
++{
++  GtkWidget *window;
++  GtkIMContext *context;
++  int deleted = 0;
++
++  window = gtk_window_new ();
++  context = create_focused_context (window);
++  if (context == NULL)
++    {
++      g_test_skip ("The compositor has no text input");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  g_signal_connect (context, "delete-surrounding", G_CALLBACK (count_deleted_chars), &deleted);
++
++  /* There is no surrounding text yet */
++  SEND (delete_surrounding_text, 1, 1);
++  SEND (done, 0);
++  g_assert_cmpint (deleted, ==, 0);
++
++  /* Nothing before the start and after the end */
++  gtk_im_context_set_surrounding_with_selection (context, "ab", 2, 0, 0);
++  SEND (delete_surrounding_text, 1, 0);
++  SEND (done, 0);
++  g_assert_cmpint (deleted, ==, 0);
++
++  gtk_im_context_set_surrounding_with_selection (context, "ab", 2, 2, 2);
++  SEND (delete_surrounding_text, 0, 1);
++  SEND (done, 0);
++  g_assert_cmpint (deleted, ==, 0);
++
++  /* Only whole characters */
++  gtk_im_context_set_surrounding_with_selection (context, "\303\244\303\266", 4, 4, 4);
++  SEND (delete_surrounding_text, 3, 0);
++  SEND (done, 0);
++  g_assert_cmpint (deleted, ==, 1);
++
++  SEND (delete_surrounding_text, 4, 0);
++  SEND (done, 0);
++  g_assert_cmpint (deleted, ==, 3);
++
++  g_object_unref (context);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
+ #endif
+ 
+ int
+@@ -435,10 +517,12 @@ main (int argc, char *argv[])
+   g_test_add_func ("/im-context/focused-in-destroyed-window", test_focused_in_destroyed_window);
+   g_test_add_func ("/im-context/text-commit-closes-window", test_text_commit_closes_window);
+   g_test_add_func ("/im-context/textview-commit-closes-window", test_textview_commit_closes_window);
++  g_test_add_func ("/im-context/text-delete-surrounding-limits", test_text_delete_surrounding_limits);
+ #ifdef GDK_WINDOWING_WAYLAND
+   g_test_add_func ("/im-context/wayland/commit-drops-context", test_wayland_commit_drops_context);
+   g_test_add_func ("/im-context/wayland/preedit-drops-context", test_wayland_preedit_drops_context);
+   g_test_add_func ("/im-context/wayland/delete-moves-focus", test_wayland_delete_moves_focus);
++  g_test_add_func ("/im-context/wayland/delete-lengths", test_wayland_delete_lengths);
+ #endif
+ 
+   return g_test_run ();

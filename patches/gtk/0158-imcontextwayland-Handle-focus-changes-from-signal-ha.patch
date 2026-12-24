@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 22:15:40 +0100
+Subject: [PATCH] imcontextwayland: Handle focus changes from signal handlers
+
+A handler of a signal that the context emits can move the focus. Drop the
+pending preedit when the context loses the focus, emit preedit-end once
+for each preedit-start, and leave the focus alone when another context
+already has it. Keep the context while it reports its state.
+
+Packet: gtk-im-preedit-state
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkimcontextwayland.c b/gtk/gtkimcontextwayland.c
+index c5cad6b071b997f1b5d45338516ae4b406a12915..89f9669a5888f15607d1fd6d479291dca8f83a9c 100644
+--- a/gtk/gtkimcontextwayland.c
++++ b/gtk/gtkimcontextwayland.c
+@@ -150,6 +150,8 @@ notify_im_change (GtkIMContextWayland                 *context,
+   if (global == NULL)
+     return;
+ 
++  g_object_ref (context);
++
+   context->surrounding_change = cause;
+ 
+   g_signal_emit_by_name (global->current, "retrieve-surrounding", &result);
+@@ -157,6 +159,8 @@ notify_im_change (GtkIMContextWayland                 *context,
+   notify_content_type (context);
+   notify_cursor_location (context);
+   commit_state (context);
++
++  g_object_unref (context);
+ }
+ 
+ static char *
+@@ -190,7 +194,7 @@ static void
+ text_input_preedit_apply (GtkIMContextWaylandGlobal *global)
+ {
+   GtkIMContextWayland *context;
+-  gboolean state_change;
++  gboolean preedit_ends;
+   struct preedit defaults = {0};
+ 
+   if (!global->current)
+@@ -203,19 +207,19 @@ text_input_preedit_apply (GtkIMContextWaylandGlobal *global)
+ 
+   g_object_ref (context);
+ 
+-  state_change = ((context->pending_preedit.text == NULL)
+-                 != (context->current_preedit.text == NULL));
+-
+-  if (state_change && !context->current_preedit.text)
++  if (!context->current_preedit.text)
+     g_signal_emit_by_name (context, "preedit-start");
+ 
++  /* The signal handlers may move the focus, which clears the preedit */
++  preedit_ends = context->pending_preedit.text == NULL;
++
+   g_free (context->current_preedit.text);
+   context->current_preedit = context->pending_preedit;
+   context->pending_preedit = defaults;
+ 
+   g_signal_emit_by_name (context, "preedit-changed");
+ 
+-  if (state_change && !context->current_preedit.text)
++  if (preedit_ends)
+     g_signal_emit_by_name (context, "preedit-end");
+ 
+   g_object_unref (context);
+@@ -688,11 +692,8 @@ disable (GtkIMContextWayland       *context_wayland,
+   global->done_serial++;
+ 
+   /* after disable, incoming state changes won't take effect anyway */
+-  if (context_wayland->current_preedit.text)
+-    {
+-      text_input_preedit (global, global->text_input, NULL, 0, 0);
+-      text_input_preedit_apply (global);
+-    }
++  text_input_preedit (global, global->text_input, NULL, 0, 0);
++  text_input_preedit_apply (global);
+ }
+ 
+ static void
+@@ -846,7 +847,9 @@ gtk_im_context_wayland_focus_out (GtkIMContext *context)
+   if (global->text_input && global->focused)
+     disable (self, global);
+ 
+-  g_clear_weak_pointer (&global->current);
++  /* The signal handlers may have given the focus to another context */
++  if (global->current == context)
++    g_clear_weak_pointer (&global->current);
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/imcontext.c b/testsuite/gtk/imcontext.c
+index e2d002512587617d7a48713b8a33b76e8de73a8c..d60d080f01b60b9289ebb19371d3ea9f99a95dd1 100644
+--- a/testsuite/gtk/imcontext.c
++++ b/testsuite/gtk/imcontext.c
+@@ -643,6 +643,90 @@ test_wayland_preedit_cursor (void)
+   g_object_unref (context);
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
++
++static void
++count_signal (int *count)
++{
++  *count += 1;
++}
++
++static void
++test_wayland_preedit_moves_focus (gconstpointer data)
++{
++  const char *signal = data;
++  GtkWidget *window;
++  GtkIMContext *context;
++  int n_starts = 0, n_ends = 0;
++  char *text;
++
++  window = gtk_window_new ();
++  context = create_focused_context (window);
++  if (context == NULL)
++    {
++      g_test_skip ("The compositor has no text input");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  SEND (enter, NULL);
++
++  g_signal_connect_swapped (context, "preedit-start", G_CALLBACK (count_signal), &n_starts);
++  g_signal_connect_swapped (context, "preedit-end", G_CALLBACK (count_signal), &n_ends);
++  g_signal_connect (context, signal, G_CALLBACK (gtk_im_context_focus_out), NULL);
++
++  SEND (preedit_string, "a", 1, 1);
++  SEND (done, 0);
++
++  g_assert_cmpint (n_starts, ==, 1);
++  g_assert_cmpint (n_ends, ==, 1);
++
++  /* The preedit does not outlive the focus */
++  gtk_im_context_get_preedit_string (context, &text, NULL, NULL);
++  g_assert_cmpstr (text, ==, "");
++  g_free (text);
++
++  SEND (leave, NULL);
++  g_object_unref (context);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_wayland_preedit_end_moves_focus (void)
++{
++  GtkWidget *window;
++  GtkIMContext *context, *other_context;
++  gboolean committed = FALSE;
++
++  window = gtk_window_new ();
++  context = create_focused_context (window);
++  if (context == NULL)
++    {
++      g_test_skip ("The compositor has no text input");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  other_context = _gtk_im_module_create ("wayland");
++  gtk_im_context_set_client_widget (other_context, window);
++
++  SEND (enter, NULL);
++  SEND (preedit_string, "a", 1, 1);
++  SEND (done, 0);
++
++  g_signal_connect_swapped (context, "preedit-end", G_CALLBACK (gtk_im_context_focus_in), other_context);
++  gtk_im_context_focus_out (context);
++
++  /* The other context keeps the focus */
++  g_signal_connect_swapped (other_context, "commit", G_CALLBACK (set_flag), &committed);
++  SEND (commit_string, "b");
++  SEND (done, 0);
++  g_assert_true (committed);
++
++  SEND (leave, NULL);
++  g_object_unref (context);
++  g_object_unref (other_context);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
+ #endif
+ 
+ int
+@@ -667,6 +751,9 @@ main (int argc, char *argv[])
+   g_test_add_func ("/im-context/wayland/surrounding-copy", test_wayland_surrounding_copy);
+   g_test_add_func ("/im-context/wayland/valid-text", test_wayland_valid_text);
+   g_test_add_func ("/im-context/wayland/preedit-cursor", test_wayland_preedit_cursor);
++  g_test_add_data_func ("/im-context/wayland/preedit-start-moves-focus", "preedit-start", test_wayland_preedit_moves_focus);
++  g_test_add_data_func ("/im-context/wayland/preedit-changed-moves-focus", "preedit-changed", test_wayland_preedit_moves_focus);
++  g_test_add_func ("/im-context/wayland/preedit-end-moves-focus", test_wayland_preedit_end_moves_focus);
+ #endif
+ 
+   return g_test_run ();
