@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 05:51:01 +0100
+Subject: [PATCH] main: Allow drops outside of the popover a drag started in
+
+The grab of an autohide popover took the motion and drop events of every
+drag, so drop targets elsewhere in its window were entered but refused
+the drop.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2959
+Packet: gtk-drag-out-of-popover
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmain.c b/gtk/gtkmain.c
+index 291ab29cddbd328342cc1c5f561f56beef3987da..c1113602f83c84abda100c55609e375c1ca4d677 100644
+--- a/gtk/gtkmain.c
++++ b/gtk/gtkmain.c
+@@ -1784,6 +1784,11 @@ gtk_main_do_event (GdkEvent *event)
+     case GDK_DROP_START:
+       {
+         GdkDrop *drop = gdk_dnd_event_get_drop (event);
++
++        /* A drag can leave the popover that it started in */
++        if (gtk_widget_get_root (grab_widget) == gtk_widget_get_root (target_widget))
++          grab_widget = target_widget;
++
+         gtk_drop_begin_event (drop, gdk_event_get_event_type (event));
+         handled_event = gtk_propagate_event (grab_widget, event);
+         gtk_drop_end_event (drop);

@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 05:48:17 +0100
+Subject: [PATCH] widget: Render windows that draw nothing
+
+A window that stopped drawing anything skipped its frames, so the
+compositor kept showing its old content.
+
+Render an empty node instead. The main branch lets the renderer accept
+NULL for this, which changes its API.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3021
+Packet: gtk-empty-window-keeps-content
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8047
+Forwarded: not-needed
+Applied-Upstream: main, commit:1056621ea1060289495c41d8c6ef8245c3680a33
+
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index 84e6e41346e460183276c3244714a9ce746d9dc5..307e7c97dd82f23eb5d9317e7a7876488b87fa86 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -12265,6 +12265,8 @@ gtk_widget_render (GtkWidget            *widget,
+   gtk_snapshot_translate (snapshot, &GRAPHENE_POINT_INIT (x, y));
+   gtk_widget_snapshot (widget, snapshot);
+   root = gtk_snapshot_free_to_node (snapshot);
++  if (root == NULL)
++    root = gsk_container_node_new (NULL, 0);
+ 
+   if (GDK_PROFILER_IS_RUNNING)
+     {
+@@ -12272,21 +12274,18 @@ gtk_widget_render (GtkWidget            *widget,
+       gdk_profiler_add_mark (before_snapshot, (before_render - before_snapshot), "Widget snapshot", "");
+     }
+ 
+-  if (root != NULL)
+-    {
+-      root = gtk_inspector_prepare_render (widget,
+-                                           renderer,
+-                                           surface,
+-                                           region,
+-                                           root,
+-                                           priv->render_node);
++  root = gtk_inspector_prepare_render (widget,
++                                       renderer,
++                                       surface,
++                                       region,
++                                       root,
++                                       priv->render_node);
+ 
+-      gsk_renderer_render (renderer, root, region);
++  gsk_renderer_render (renderer, root, region);
+ 
+-      gsk_render_node_unref (root);
++  gsk_render_node_unref (root);
+ 
+-      gdk_profiler_end_mark (before_render, "Widget render", "");
+-    }
++  gdk_profiler_end_mark (before_render, "Widget render", "");
+ }
+ 
+ static void

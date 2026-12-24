@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 05:47:57 +0100
+Subject: [PATCH] a11y: Let links refer to their label only while it exists
+
+A link can be held for longer than the label it belongs to. Make its
+reference to the label a weak one, so that it has no parent and no
+siblings after that.
+
+Packet: gtk-accessible-link-parent
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkaccessiblehypertext.c b/gtk/gtkaccessiblehypertext.c
+index 5e44f1fc27d6c6c2252640dd935e17b536533a29..0e60888dd94f70252ba5a10ea107f6c978d33831 100644
+--- a/gtk/gtkaccessiblehypertext.c
++++ b/gtk/gtkaccessiblehypertext.c
+@@ -188,6 +188,9 @@ gtk_accessible_hyperlink_get_next_accessible_sibling (GtkAccessible *accessible)
+ {
+   GtkAccessibleHyperlink *self = GTK_ACCESSIBLE_HYPERLINK (accessible);
+ 
++  if (self->parent == NULL)
++    return NULL;
++
+   if (self->index + 1 < gtk_accessible_hypertext_get_n_links (self->parent))
+     return g_object_ref (GTK_ACCESSIBLE (gtk_accessible_hypertext_get_link (self->parent, self->index + 1)));
+ 
+@@ -230,6 +233,7 @@ gtk_accessible_hyperlink_dispose (GObject *object)
+   GtkAccessibleHyperlink *self = GTK_ACCESSIBLE_HYPERLINK (object);
+ 
+   g_clear_object (&self->at_context);
++  g_clear_weak_pointer (&self->parent);
+ 
+   G_OBJECT_CLASS (gtk_accessible_hyperlink_parent_class)->dispose (object);
+ }
+@@ -306,7 +310,7 @@ gtk_accessible_hyperlink_new (GtkAccessibleHypertext *parent,
+ 
+   self = g_object_new (GTK_ACCESSIBLE_HYPERLINK_TYPE, NULL);
+ 
+-  self->parent = parent;
++  g_set_weak_pointer (&self->parent, parent);
+   self->index = index;
+ 
+   self->uri = g_strdup (uri);
+diff --git a/testsuite/a11y/label.c b/testsuite/a11y/label.c
+index df620359ae8ec34b64c003d4c07f6666418ae4b7..c7f835586564ca18545f63fe57b191a570bf0e29 100644
+--- a/testsuite/a11y/label.c
++++ b/testsuite/a11y/label.c
+@@ -169,6 +169,29 @@ more_label_text_interface (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++label_link_parent (void)
++{
++  GtkWidget *label;
++  GtkAccessible *link, *parent;
++
++  label = gtk_label_new (NULL);
++  g_object_ref_sink (label);
++  gtk_label_set_markup (GTK_LABEL (label), "<a href=\"a\">one</a> <a href=\"b\">two</a>");
++
++  link = gtk_accessible_get_first_accessible_child (GTK_ACCESSIBLE (label));
++  parent = gtk_accessible_get_accessible_parent (link);
++  g_assert_true (parent == GTK_ACCESSIBLE (label));
++  g_object_unref (parent);
++
++  g_assert_finalize_object (label);
++
++  g_assert_null (gtk_accessible_get_accessible_parent (link));
++  g_assert_null (gtk_accessible_get_next_accessible_sibling (link));
++
++  g_object_unref (link);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -179,6 +202,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/label/properties", label_properties);
+   g_test_add_func ("/a11y/label/text-interface", label_text_interface);
+   g_test_add_func ("/a11y/label/more-text-interface", more_label_text_interface);
++  g_test_add_func ("/a11y/label/link-parent", label_link_parent);
+ 
+   return g_test_run ();
+ }

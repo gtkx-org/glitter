@@ -1,0 +1,239 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 05:48:17 +0100
+Subject: [PATCH] contour: Compute the right bounds for conics
+
+The weight of a conic is stored between its points, and it was taken for
+one of them. The bounds of an ellipse then reached almost to the origin,
+and the SVG renderer placed the gradients of the ellipse in them.
+
+The reference of pattern-billion-laughs.svg still has the old bounds. It is
+too large for a patch, so that test fails.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2961
+Packet: gsk-conic-bounds
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gskcontour.c b/gsk/gskcontour.c
+index e9bb0b8a8623855645d03f28e2c55b9b38bcef47..5fda8eb77456f9f5646f9ed376c44c48ee95ee9f 100644
+--- a/gsk/gskcontour.c
++++ b/gsk/gskcontour.c
+@@ -1364,6 +1364,21 @@ static const GskContourClass GSK_STANDARD_CONTOUR_CLASS =
+   gsk_standard_contour_equal,
+ };
+ 
++static gboolean
++add_bounds (GskPathOperation        op,
++            const graphene_point_t *pts,
++            gsize                   n_pts,
++            float                   weight,
++            gpointer                user_data)
++{
++  GskBoundingBox *bounds = user_data;
++
++  for (gsize i = 0; i < n_pts; i++)
++    gsk_bounding_box_expand (bounds, &pts[i]);
++
++  return TRUE;
++}
++
+ /* You must ensure the contour has enough size allocated,
+  * see gsk_standard_contour_compute_size()
+  */
+@@ -1400,8 +1415,8 @@ gsk_standard_contour_init (GskContour             *contour,
+                                       gsk_pathop_aligned_points (ops[i]) + offset);
+ 
+   gsk_bounding_box_init (&self->bounds,  &self->points[0].pt, &self->points[0].pt);
+-  for (gsize i = 1; i < self->n_points; i ++)
+-    gsk_bounding_box_expand (&self->bounds, &self->points[i].pt);
++  for (gsize i = 0; i < n_ops; i++)
++    gsk_pathop_foreach (self->ops[i], add_bounds, &self->bounds);
+ }
+ 
+ GskContour *
+diff --git a/testsuite/gsk/path-special-cases.c b/testsuite/gsk/path-special-cases.c
+index 0dca7111a89b79272f5b967e301e5c72f50ef6a3..6077b5a8796f9011f3a69ddc5fa9a4a884cb0344 100644
+--- a/testsuite/gsk/path-special-cases.c
++++ b/testsuite/gsk/path-special-cases.c
+@@ -1788,6 +1788,25 @@ test_large_coord_conics (void)
+   gsk_path_unref (path);
+ }
+ 
++/* The weight of a conic is stored between its points */
++static void
++test_conic_bounds (void)
++{
++  GskPathBuilder *builder;
++  GskPath *path;
++  graphene_rect_t bounds;
++
++  builder = gsk_path_builder_new ();
++  gsk_path_builder_move_to (builder, 100, 100);
++  gsk_path_builder_conic_to (builder, 200, 100, 200, 150, 0.5);
++  path = gsk_path_builder_free_to_path (builder);
++
++  g_assert_true (gsk_path_get_bounds (path, &bounds));
++  g_assert_true (graphene_rect_equal (&bounds, &GRAPHENE_RECT_INIT (100, 100, 100, 50)));
++
++  gsk_path_unref (path);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1820,6 +1839,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/path/circle/zero", test_circle_zero);
+   g_test_add_func ("/path/zero-length", test_zero_length);
+   g_test_add_func ("/path/large-coord-conics", test_large_coord_conics);
++  g_test_add_func ("/path/conic-bounds", test_conic_bounds);
+ 
+   return g_test_run ();
+ }
+diff --git a/testsuite/svg/renderer/ellipse.node b/testsuite/svg/renderer/ellipse.node
+index 7ab05a7f5fb3f992773422efeb62c2ee1c8302d4..6d9fc17e2a40c076b977fae4ad55bf3f59e3e47e 100644
+--- a/testsuite/svg/renderer/ellipse.node
++++ b/testsuite/svg/renderer/ellipse.node
+@@ -1,6 +1,6 @@
+ fill {
+   child: color {
+-    bounds: 0.707107 0 89.2929 70;
++    bounds: 10 30 80 40;
+     color: rgb(255,0,0);
+   }
+   path: "\
+@@ -10,7 +10,7 @@ Z";
+ }
+ fill {
+   child: color {
+-    bounds: 0.707107 0 69.2929 90;
++    bounds: 30 10 40 80;
+     color: rgb(0,0,255);
+   }
+   path: "\
+diff --git a/testsuite/svg/renderer/ellipse2.node b/testsuite/svg/renderer/ellipse2.node
+index 904a5f521b9728dc634db348efd42d3a60a46461..023c1e22643791a21247bfeac3bcce95de536430 100644
+--- a/testsuite/svg/renderer/ellipse2.node
++++ b/testsuite/svg/renderer/ellipse2.node
+@@ -2,7 +2,7 @@ clip {
+   clip: 0 0 290 250;
+   child: fill {
+     child: color {
+-      bounds: 0.707107 0 341.293 218;
++      bounds: 150 26 192 192;
+       color: rgb(0,0,0);
+     }
+     path: "\
+diff --git a/testsuite/svg/renderer/pattern6.node b/testsuite/svg/renderer/pattern6.node
+index 51a41ec8cdb79eff9684dc99f5b619b1b81a05b9..d7035ee08a877b0e7cf9bbc8c35d868edd057cdb 100644
+--- a/testsuite/svg/renderer/pattern6.node
++++ b/testsuite/svg/renderer/pattern6.node
+@@ -1,6 +1,6 @@
+ fill {
+   child: repeat {
+-    bounds: 0.707107 0 179.293 160;
++    bounds: 20 40 160 120;
+     child-bounds: 0 0 25 25;
+     child: container {
+       rounded-clip {
+diff --git a/testsuite/svg/renderer/pattern8.node b/testsuite/svg/renderer/pattern8.node
+index ef0d990d102c2a2c904efeb89a93724564d24cc3..268f7b2ec6f9f290d74a37476f6123b72ba78425 100644
+--- a/testsuite/svg/renderer/pattern8.node
++++ b/testsuite/svg/renderer/pattern8.node
+@@ -1,58 +1,53 @@
+-clip {
+-  clip: 0 0 300 200;
+-  child: container {
+-    fill {
+-      child: repeat {
+-        bounds: 0.707107 0 274.293 175;
+-        child-bounds: 0 0 50 50;
+-        child: transform {
+-          transform: scale(5);
+-          child: container {
+-            fill {
+-              child: color {
+-                bounds: 0 0 7 7;
+-                color: rgb(221,160,221);
+-              }
+-              path: "\
++fill {
++  child: repeat {
++    bounds: 25 25 250 150;
++    child-bounds: 0 0 50 50;
++    child: transform {
++      transform: scale(5);
++      child: container {
++        fill {
++          child: color {
++            bounds: 0 0 7 7;
++            color: rgb(221,160,221);
++          }
++          path: "\
+ M 0 0\
+ L 7 0\
+ L 3.5 7\
+ Z";
+-              fill-rule: winding;
+-            }
+-            stroke {
+-              child: color {
+-                bounds: -4 -4 15 15;
+-                color: rgb(0,0,255);
+-              }
+-              path: "\
++          fill-rule: winding;
++        }
++        stroke {
++          child: color {
++            bounds: -4 -4 15 15;
++            color: rgb(0,0,255);
++          }
++          path: "\
+ M 0 0\
+ L 7 0\
+ L 3.5 7\
+ Z";
+-              line-width: 1;
+-              line-cap: butt;
+-              line-join: miter;
+-            }
+-          }
++          line-width: 1;
++          line-cap: butt;
++          line-join: miter;
+         }
+       }
+-      path: "\
+-M 275 100 O 275 175, 150 175, 0.707106769 O 25 175, 25 100, 0.707106769 O 25 25, 150 25, 0.707106769 O 275 25, 275 100, 0.707106769\
+-Z";
+-      fill-rule: winding;
+     }
+-    stroke {
+-      child: color {
+-        bounds: -7.29289 -8 290.293 191;
+-        color: rgb(0,0,0);
+-      }
+-      path: "\
++  }
++  path: "\
+ M 275 100 O 275 175, 150 175, 0.707106769 O 25 175, 25 100, 0.707106769 O 25 25, 150 25, 0.707106769 O 275 25, 275 100, 0.707106769\
+ Z";
+-      line-width: 2;
+-      line-cap: butt;
+-      line-join: miter;
+-    }
++  fill-rule: winding;
++}
++stroke {
++  child: color {
++    bounds: 17 17 266 166;
++    color: rgb(0,0,0);
+   }
++  path: "\
++M 275 100 O 275 175, 150 175, 0.707106769 O 25 175, 25 100, 0.707106769 O 25 25, 150 25, 0.707106769 O 275 25, 275 100, 0.707106769\
++Z";
++  line-width: 2;
++  line-cap: butt;
++  line-join: miter;
+ }

@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 05:51:00 +0100
+Subject: [PATCH] wayland: Keep a size that is set when the window becomes
+ active
+
+Sway and other compositors send the current size of the window along with
+its new state. It won over a size that the application had just asked for,
+for example in response to the window becoming active.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2999
+Packet: gtk-size-set-on-activation
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/wayland/gdktoplevel-wayland.c b/gdk/wayland/gdktoplevel-wayland.c
+index c7f6ec49ed320aeca9c06e69ea7a270c429c6542..e0f530afeebc84f1aaede8c8f226322d7b4bb8a4 100644
+--- a/gdk/wayland/gdktoplevel-wayland.c
++++ b/gdk/wayland/gdktoplevel-wayland.c
+@@ -612,6 +612,8 @@ gdk_wayland_toplevel_handle_configure (GdkWaylandSurface *wayland_surface)
+   gboolean fixed_size;
+   gboolean was_fixed_size;
+   gboolean saved_size;
++  gboolean repeats_size;
++  GdkRectangle geometry;
+ 
+   new_state = wayland_toplevel->pending.state;
+   wayland_toplevel->pending.state = 0;
+@@ -658,7 +660,18 @@ gdk_wayland_toplevel_handle_configure (GdkWaylandSurface *wayland_surface)
+       height = wayland_toplevel->saved_height;
+     }
+ 
+-  if (width > 0 && height > 0)
++  /* When only the state changes, compositors repeat the current size. Leave
++   * the size to the client then, which may be about to change it. A size
++   * beyond the bounds has to be kept, since the client would reduce it.
++   */
++  gdk_wayland_surface_get_window_geometry (surface, &geometry);
++  repeats_size = !fixed_size && !was_fixed_size &&
++                 width == geometry.width && height == geometry.height &&
++                 (!wayland_toplevel->has_bounds ||
++                  (width <= wayland_toplevel->bounds_width &&
++                   height <= wayland_toplevel->bounds_height));
++
++  if (width > 0 && height > 0 && !repeats_size)
+     {
+       if (!saved_size)
+         {
