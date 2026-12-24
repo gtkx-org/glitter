@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 05:47:58 +0100
+Subject: [PATCH] modelbutton: Fix the tooltip of iconic buttons with markup
+
+The text of the label has its markup removed already, so it was not valid
+markup for the tooltip when it had an ampersand. Set it as text.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2994
+Packet: gtk-menu-iconic-markup-tooltip
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmodelbutton.c b/gtk/gtkmodelbutton.c
+index f0ad5044793d04b2e9d13e8e0c9df00dc49446e7..7d45a5cd567c3b650feacc227a140bb7aa1410fe 100644
+--- a/gtk/gtkmodelbutton.c
++++ b/gtk/gtkmodelbutton.c
+@@ -672,10 +672,7 @@ update_tooltip (GtkModelButton *self)
+ {
+   if (self->iconic)
+     {
+-      if (gtk_label_get_use_markup (GTK_LABEL (self->label)))
+-        gtk_widget_set_tooltip_markup (GTK_WIDGET (self), gtk_label_get_text (GTK_LABEL (self->label)));
+-      else
+-        gtk_widget_set_tooltip_text (GTK_WIDGET (self), gtk_label_get_text (GTK_LABEL (self->label)));
++      gtk_widget_set_tooltip_text (GTK_WIDGET (self), gtk_label_get_text (GTK_LABEL (self->label)));
+     }
+   else
+     {
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index b7360d0cb99a90da60d6af97aeddd2ef858c831d..d516cf156783275f2a0981cd0dd8975f748ebbe9 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -92,6 +92,60 @@ test_change_old_model (void)
+   g_object_unref (submenu);
+ }
+ 
++static GtkWidget *
++find_tooltip (GtkWidget *widget)
++{
++  GtkWidget *child, *found;
++
++  if (gtk_widget_get_tooltip_markup (widget))
++    return widget;
++
++  for (child = gtk_widget_get_first_child (widget);
++       child != NULL;
++       child = gtk_widget_get_next_sibling (child))
++    {
++      found = find_tooltip (child);
++      if (found)
++        return found;
++    }
++
++  return NULL;
++}
++
++static void
++test_iconic_markup (void)
++{
++  GMenu *model;
++  GMenu *section;
++  GMenuItem *item;
++  GtkWidget *popover, *button;
++
++  item = g_menu_item_new ("<b>_Cut</b> &amp; Paste", NULL);
++  g_menu_item_set_attribute (item, "use-markup", "s", "true");
++  g_menu_item_set_attribute (item, "verb-icon", "s", "edit-cut-symbolic");
++  section = g_menu_new ();
++  g_menu_append_item (section, item);
++  g_object_unref (item);
++
++  item = g_menu_item_new_section (NULL, G_MENU_MODEL (section));
++  g_menu_item_set_attribute (item, "display-hint", "s", "circular-buttons");
++  model = g_menu_new ();
++  g_menu_append_item (model, item);
++  g_object_unref (item);
++
++  popover = gtk_popover_menu_new_from_model (G_MENU_MODEL (model));
++  g_object_ref_sink (popover);
++
++  button = find_tooltip (popover);
++  g_assert_nonnull (button);
++  g_assert_cmpstr (gtk_widget_get_tooltip_text (button), ==, "Cut & Paste");
++  g_assert_cmpstr (gtk_widget_get_tooltip_markup (button), ==, "Cut &amp; Paste");
++
++  g_object_unref (popover);
++  g_object_unref (model);
++  g_object_unref (section);
++}
++
+ static void
+ stop (gpointer data)
+ {
+@@ -160,6 +214,7 @@ main (int argc, char *argv[])
+ 
+   g_test_add_func ("/popover/menu/set-model", test_set_model);
+   g_test_add_func ("/popover/menu/change-old-model", test_change_old_model);
++  g_test_add_func ("/popover/menu/iconic-markup", test_iconic_markup);
+   g_test_add_data_func ("/popover/grow/box", GSIZE_TO_POINTER (GTK_TYPE_BOX), test_grow);
+   g_test_add_data_func ("/popover/grow/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_grow);
+   g_test_add_data_func ("/popover/grow/text-view", GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_grow);
