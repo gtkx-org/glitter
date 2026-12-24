@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 05:47:57 +0100
+Subject: [PATCH] notebook: Avoid criticals after hiding and showing the tabs
+
+Hiding the tabs drops the labels that the notebook created, but kept the
+ids of their signal handlers. Removing a page later tried to disconnect
+the old handler from the new label.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3000
+Packet: gtk-notebook-reshown-tabs
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtknotebook.c b/gtk/gtknotebook.c
+index 92b79620e1f6fa0f27244ccff7ffbc0bf349df7e..efc279a8254ea93fb80143d66e49f61e65fee183 100644
+--- a/gtk/gtknotebook.c
++++ b/gtk/gtknotebook.c
+@@ -6255,10 +6255,7 @@ gtk_notebook_set_show_tabs (GtkNotebook *notebook,
+           page = children->data;
+           children = children->next;
+           if (page->default_tab)
+-            {
+-              gtk_widget_unparent (page->tab_label);
+-              page->tab_label = NULL;
+-            }
++            gtk_notebook_remove_tab_label (notebook, page);
+           else
+             gtk_widget_set_visible (page->tab_label, FALSE);
+         }
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index e8f3c628969d0eb0bb3533b834698c10251105cc..d3e4eef52d7ff390e8dbe46e955dec8590737e36 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -538,6 +538,23 @@ test_button_rejoin_group (gconstpointer data)
+   g_object_unref (group);
+ }
+ 
++static void
++test_notebook_reshow_tabs (void)
++{
++  GtkWidget *notebook = g_object_ref_sink (gtk_notebook_new ());
++
++  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), gtk_label_new ("One"), NULL);
++  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), gtk_label_new ("Two"), NULL);
++
++  gtk_notebook_set_show_tabs (GTK_NOTEBOOK (notebook), FALSE);
++  gtk_notebook_set_show_tabs (GTK_NOTEBOOK (notebook), TRUE);
++
++  gtk_notebook_remove_page (GTK_NOTEBOOK (notebook), 0);
++  g_assert_cmpint (gtk_notebook_get_n_pages (GTK_NOTEBOOK (notebook)), ==, 1);
++
++  g_assert_finalize_object (notebook);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -556,6 +573,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/printunixdialog/settings-after-dispose", test_print_dialog_settings_after_dispose);
+ #endif
+   g_test_add_func ("/regression/shortcutswindow/replaced-child", test_shortcuts_window_replaced_child);
++  g_test_add_func ("/regression/notebook/reshow-tabs", test_notebook_reshow_tabs);
+   g_test_add_func ("/regression/headerbar/set-after-dispose", test_header_bar_set_after_dispose);
+   g_test_add_func ("/regression/expander/set-after-dispose", test_expander_set_after_dispose);
+   g_test_add_func ("/regression/calendar/set-after-dispose", test_calendar_set_after_dispose);
