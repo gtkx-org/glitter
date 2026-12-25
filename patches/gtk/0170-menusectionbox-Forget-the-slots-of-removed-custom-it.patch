@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 07:09:33 +0100
+Subject: [PATCH] menusectionbox: Forget the slots of removed custom items
+
+A custom item that was removed from a menu kept its slot, so its ID
+could not be used for another item, and children were still added to
+the old slot.
+
+Packet: gtk-menu-submenu-handlers
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmenusectionbox.c b/gtk/gtkmenusectionbox.c
+index 9cfd976fef6d08751d4a0461525cebff8cd90218..270a5e45487f88b060f2cd83d80e1a9d0270104f 100644
+--- a/gtk/gtkmenusectionbox.c
++++ b/gtk/gtkmenusectionbox.c
+@@ -206,12 +206,14 @@ gtk_popover_item_activate (GtkWidget *button,
+     }
+ }
+ 
+-/* A submenu page belongs to its entry, wherever that entry is inside
+- * the removed widget: in a section, or in the page of another submenu
++/* The page of a submenu and the slot of a custom item go away with their
++ * entry, wherever that entry is inside the removed widget: in a section,
++ * or in the page of another submenu
+  */
+ static void
+-collect_submenu_pages (GtkWidget *widget,
+-                       GPtrArray *pages)
++release_entries (GtkWidget  *widget,
++                 GHashTable *custom_slots,
++                 GPtrArray  *pages)
+ {
+   if (GTK_IS_MENU_SECTION_BOX (widget))
+     {
+@@ -221,17 +223,21 @@ collect_submenu_pages (GtkWidget *widget,
+       for (child = gtk_widget_get_first_child (GTK_WIDGET (box->item_box));
+            child != NULL;
+            child = gtk_widget_get_next_sibling (child))
+-        collect_submenu_pages (child, pages);
++        release_entries (child, custom_slots, pages);
+     }
+   else
+     {
+       GtkWidget *page = g_object_get_data (G_OBJECT (widget), "submenu-page");
++      const char *slot_id = g_object_get_data (G_OBJECT (widget), "slot-id");
+ 
+       if (page != NULL)
+         {
+           g_ptr_array_add (pages, page);
+-          collect_submenu_pages (page, pages);
++          release_entries (page, custom_slots, pages);
+         }
++
++      if (slot_id != NULL)
++        g_hash_table_remove (custom_slots, slot_id);
+     }
+ }
+ 
+@@ -256,7 +262,7 @@ gtk_menu_section_box_remove_func (int      position,
+     }
+ 
+   pages = g_ptr_array_new ();
+-  collect_submenu_pages (widget, pages);
++  release_entries (widget, box->custom_slots, pages);
+ 
+   menu = gtk_widget_get_ancestor (GTK_WIDGET (box), GTK_TYPE_POPOVER_MENU);
+   submenu = gtk_popover_menu_get_open_submenu (GTK_POPOVER_MENU (menu));
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 5c4a84b27949bcc5d7cf53f77cc2026cf0dec40a..69cb8ba10384626e26f8e83e9081f97c302a7396 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -434,6 +434,62 @@ test_nested_open_submenu (gconstpointer data)
+   g_object_unref (model);
+ }
+ 
++static void
++insert_custom_item (GMenu    *model,
++                    gboolean  in_section)
++{
++  GMenu *section, *submenu;
++  GMenuItem *item;
++
++  item = g_menu_item_new (NULL, NULL);
++  g_menu_item_set_attribute (item, "custom", "s", "slot");
++
++  if (in_section)
++    {
++      submenu = g_menu_new ();
++      g_menu_append_item (submenu, item);
++      section = g_menu_new ();
++      g_menu_append_submenu (section, "Open", G_MENU_MODEL (submenu));
++      g_menu_append_section (model, NULL, G_MENU_MODEL (section));
++      g_object_unref (submenu);
++      g_object_unref (section);
++    }
++  else
++    g_menu_append_item (model, item);
++
++  g_object_unref (item);
++}
++
++static void
++test_remove_custom_item (gconstpointer data)
++{
++  gboolean in_section = GPOINTER_TO_INT (data);
++  GMenu *model;
++  GtkWidget *popover, *child, *slot;
++
++  model = g_menu_new ();
++  insert_custom_item (model, in_section);
++  popover = gtk_popover_menu_new_from_model (G_MENU_MODEL (model));
++  g_object_ref_sink (popover);
++  child = g_object_ref_sink (gtk_label_new ("Child"));
++
++  g_assert_true (gtk_popover_menu_add_child (GTK_POPOVER_MENU (popover), child, "slot"));
++  slot = g_object_ref (gtk_widget_get_parent (child));
++  g_assert_true (gtk_popover_menu_remove_child (GTK_POPOVER_MENU (popover), child));
++
++  g_menu_remove (model, 0);
++  g_assert_false (gtk_popover_menu_add_child (GTK_POPOVER_MENU (popover), child, "slot"));
++
++  insert_custom_item (model, in_section);
++  g_assert_true (gtk_popover_menu_add_child (GTK_POPOVER_MENU (popover), child, "slot"));
++  g_assert_true (gtk_widget_is_ancestor (child, popover));
++
++  g_object_unref (slot);
++  g_object_unref (child);
++  g_object_unref (popover);
++  g_object_unref (model);
++}
++
+ static void
+ stop (gpointer data)
+ {
+@@ -512,6 +568,8 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/popover/menu/remove-open-submenu/replaced-section", &replace_section, test_remove_open_submenu);
+   g_test_add_data_func ("/popover/menu/nested-open-submenu/removed", GINT_TO_POINTER (FALSE), test_nested_open_submenu);
+   g_test_add_data_func ("/popover/menu/nested-open-submenu/new-model", GINT_TO_POINTER (TRUE), test_nested_open_submenu);
++  g_test_add_data_func ("/popover/menu/remove-custom-item/entry", GINT_TO_POINTER (FALSE), test_remove_custom_item);
++  g_test_add_data_func ("/popover/menu/remove-custom-item/section", GINT_TO_POINTER (TRUE), test_remove_custom_item);
+   g_test_add_data_func ("/popover/grow/box", GSIZE_TO_POINTER (GTK_TYPE_BOX), test_grow);
+   g_test_add_data_func ("/popover/grow/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_grow);
+   g_test_add_data_func ("/popover/grow/text-view", GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_grow);

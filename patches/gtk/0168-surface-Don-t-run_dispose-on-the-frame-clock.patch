@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Benjamin Otte <otte@redhat.com>
+Date: Tue, 7 Jul 2026 14:19:42 +0200
+Subject: [PATCH] surface: Don't run_dispose() on the frame clock
+
+People might have signal handlers connected to it (like GtkSvg).
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10108>
+
+The test is Glitter's: a GtkSvg that followed the clock logged a
+critical when it was disposed or got another frame clock.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3140
+Packet: gtk-svg-destroyed-frame-clock
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10108
+Applied-Upstream: main, commit:a17bf4ae6fb863f51525f04449dda85325c307e9
+
+diff --git a/gdk/gdksurface.c b/gdk/gdksurface.c
+index ec6534dd9c76af8425a8799c60aaabc197b61c90..422dbd4bdd79b02c2d8ae956dadab832a5ee35be 100644
+--- a/gdk/gdksurface.c
++++ b/gdk/gdksurface.c
+@@ -1017,11 +1017,7 @@ _gdk_surface_destroy_hierarchy (GdkSurface *surface,
+     }
+ 
+   if (surface->frame_clock)
+-    {
+-      if (surface->parent == NULL)
+-        g_object_run_dispose (G_OBJECT (surface->frame_clock));
+-      gdk_surface_set_frame_clock (surface, NULL);
+-    }
++    gdk_surface_set_frame_clock (surface, NULL);
+ 
+   _gdk_surface_clear_update_area (surface);
+ 
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 47380024406eac7757bf81bb43c202f8a39f60f4..af2ca91aee78849af11188c30b8ff4ec81884a79 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -84,6 +84,7 @@ tests = [
+   { 'name': 'sortlistmodel-exhaustive' },
+   { 'name': 'spinbutton' },
+   { 'name': 'stringlist' },
++  { 'name': 'svg' },
+   { 'name': 'templates' },
+   { 'name': 'textiter' },
+   { 'name': 'textview' },
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..51cddb68e4a16551b0fb85687465ef4f1a97780f
+--- /dev/null
++++ b/testsuite/gtk/svg.c
+@@ -0,0 +1,92 @@
++#include <gtk/gtk.h>
++
++static GtkSvg *
++create_animated_svg (void)
++{
++  const char *data =
++    "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
++      "<rect width='16' height='16'>"
++        "<animate attributeName='x' values='0;4;0' dur='1s' repeatCount='indefinite'/>"
++      "</rect>"
++    "</svg>";
++  GBytes *bytes;
++  GtkSvg *svg;
++
++  bytes = g_bytes_new_static (data, strlen (data));
++  svg = gtk_svg_new_from_bytes (bytes);
++  g_bytes_unref (bytes);
++
++  return svg;
++}
++
++static GtkWidget *
++create_window (void)
++{
++  GtkWidget *window;
++
++  window = gtk_window_new ();
++  gtk_widget_realize (window);
++
++  return window;
++}
++
++static void
++assert_follows_clock (GtkSvg        *svg,
++                      GdkFrameClock *clock)
++{
++  g_assert_cmpuint (g_signal_handler_find (clock, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, svg), !=, 0);
++}
++
++static void
++test_frame_clock_destroyed (void)
++{
++  GtkWidget *window;
++  GdkFrameClock *clock;
++  GtkSvg *svg;
++
++  svg = create_animated_svg ();
++
++  window = create_window ();
++  clock = gtk_widget_get_frame_clock (window);
++  gtk_svg_set_frame_clock (svg, clock);
++  gtk_svg_play (svg);
++  assert_follows_clock (svg, clock);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++
++  g_assert_finalize_object (svg);
++}
++
++static void
++test_frame_clock_replaced (void)
++{
++  GtkWidget *window;
++  GdkFrameClock *clock;
++  GtkSvg *svg;
++
++  svg = create_animated_svg ();
++
++  window = create_window ();
++  gtk_svg_set_frame_clock (svg, gtk_widget_get_frame_clock (window));
++  gtk_svg_play (svg);
++  gtk_window_destroy (GTK_WINDOW (window));
++
++  window = create_window ();
++  clock = gtk_widget_get_frame_clock (window);
++  gtk_svg_set_frame_clock (svg, clock);
++  assert_follows_clock (svg, clock);
++
++  g_assert_finalize_object (svg);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_func ("/svg/frame-clock/destroyed", test_frame_clock_destroyed);
++  g_test_add_func ("/svg/frame-clock/replaced", test_frame_clock_replaced);
++
++  return g_test_run ();
++}

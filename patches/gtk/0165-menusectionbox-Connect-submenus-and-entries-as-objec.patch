@@ -1,0 +1,256 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 07:05:21 +0100
+Subject: [PATCH] menusectionbox: Connect submenus and entries as objects
+
+The entry of a submenu and the title of its page refer to each
+other, and to the menu item. Let the handlers end when the other
+widget or the item goes away.
+
+Packet: gtk-menu-submenu-handlers
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmenusectionbox.c b/gtk/gtkmenusectionbox.c
+index 2f11d1b1f39abaf86da9e40d5f06aee8fb17a56c..2d6aaf54ddc67fe92e31b6f7d2a46a15555b109c 100644
+--- a/gtk/gtkmenusectionbox.c
++++ b/gtk/gtkmenusectionbox.c
+@@ -266,31 +266,27 @@ get_ancestors (GtkWidget  *widget,
+ }
+ 
+ static void
+-close_submenu (GtkWidget *button,
+-               gpointer   data)
++close_submenu (GtkWidget *title,
++               GtkWidget *entry)
+ {
+-  GtkMenuTrackerItem *item = data;
+-  GtkWidget *focus;
++  GtkMenuTrackerItem *item = g_object_get_data (G_OBJECT (entry), "GtkMenuTrackerItem");
+ 
+   if (gtk_menu_tracker_item_get_should_request_show (item))
+     gtk_menu_tracker_item_request_submenu_shown (item, FALSE);
+ 
+-  focus = GTK_WIDGET (g_object_get_data (G_OBJECT (button), "focus"));
+-  gtk_widget_grab_focus (focus);
++  gtk_widget_grab_focus (entry);
+ }
+ 
+ static void
+-open_submenu (GtkWidget *button,
+-              gpointer   data)
++open_submenu (GtkWidget *entry,
++              GtkWidget *title)
+ {
+-  GtkMenuTrackerItem *item = data;
+-  GtkWidget *focus;
++  GtkMenuTrackerItem *item = g_object_get_data (G_OBJECT (entry), "GtkMenuTrackerItem");
+ 
+   if (gtk_menu_tracker_item_get_should_request_show (item))
+     gtk_menu_tracker_item_request_submenu_shown (item, TRUE);
+ 
+-  focus = GTK_WIDGET (g_object_get_data (G_OBJECT (button), "focus"));
+-  gtk_widget_grab_focus (focus);
++  gtk_widget_grab_focus (title);
+ }
+ 
+ static void
+@@ -362,8 +358,8 @@ gtk_menu_section_box_insert_func (GtkMenuTrackerItem *item,
+           g_object_bind_property (item, "use-markup", widget, "use-markup", G_BINDING_SYNC_CREATE);
+           g_object_bind_property (item, "sensitive", widget, "sensitive", G_BINDING_SYNC_CREATE);
+ 
+-          g_signal_connect (submenu, "show", G_CALLBACK (submenu_shown), item);
+-          g_signal_connect (submenu, "hide", G_CALLBACK (submenu_hidden), item);
++          g_signal_connect_object (submenu, "show", G_CALLBACK (submenu_shown), item, G_CONNECT_DEFAULT);
++          g_signal_connect_object (submenu, "hide", G_CALLBACK (submenu_hidden), item, G_CONNECT_DEFAULT);
+         }
+       else
+         {
+@@ -628,13 +624,10 @@ gtk_menu_section_box_new_submenu (GtkMenuTrackerItem *item,
+   g_object_bind_property (item, "label", button, "text", G_BINDING_SYNC_CREATE);
+   g_object_bind_property (item, "icon", button, "icon", G_BINDING_SYNC_CREATE);
+ 
+-  g_object_set_data (G_OBJECT (button), "focus", focus);
+-  g_object_set_data (G_OBJECT (focus), "focus", button);
+-
+   gtk_box_insert_child_after (GTK_BOX (box), button, NULL);
+ 
+-  g_signal_connect (focus, "clicked", G_CALLBACK (open_submenu), item);
+-  g_signal_connect (button, "clicked", G_CALLBACK (close_submenu), item);
++  g_signal_connect_object (focus, "clicked", G_CALLBACK (open_submenu), button, G_CONNECT_DEFAULT);
++  g_signal_connect_object (button, "clicked", G_CALLBACK (close_submenu), focus, G_CONNECT_DEFAULT);
+ 
+   gtk_stack_add_named (GTK_STACK (gtk_widget_get_ancestor (GTK_WIDGET (toplevel), GTK_TYPE_STACK)),
+                        GTK_WIDGET (box), gtk_menu_tracker_item_get_label (item));
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index d516cf156783275f2a0981cd0dd8975f748ebbe9..efd803739b8bad6787001e45a4c922b11afbc287 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -146,6 +146,158 @@ test_iconic_markup (void)
+   g_object_unref (section);
+ }
+ 
++static GMenu *
++create_submenu (const char *name)
++{
++  GMenu *model = g_menu_new ();
++
++  g_menu_append (model, "Item", NULL);
++  if (name)
++    {
++      GMenu *submenu = create_submenu (NULL);
++
++      g_menu_append_submenu (model, name, G_MENU_MODEL (submenu));
++      g_object_unref (submenu);
++    }
++
++  return model;
++}
++
++static void
++insert_section (GMenu *model)
++{
++  GMenu *section, *submenu;
++
++  section = g_menu_new ();
++  submenu = create_submenu ("Nested");
++  g_menu_append_submenu (section, "Open", G_MENU_MODEL (submenu));
++  g_object_unref (submenu);
++  submenu = create_submenu (NULL);
++  g_menu_append_submenu (section, "Other", G_MENU_MODEL (submenu));
++  g_object_unref (submenu);
++
++  g_menu_insert_section (model, 1, NULL, G_MENU_MODEL (section));
++  g_object_unref (section);
++}
++
++static GMenu *
++create_model (void)
++{
++  GMenu *model;
++
++  model = g_menu_new ();
++  g_menu_append (model, "First", NULL);
++  insert_section (model);
++
++  return model;
++}
++
++static GtkWidget *
++open_menu (GMenu               *model,
++           GtkPopoverMenuFlags  flags)
++{
++  GtkWidget *window, *box, *popover;
++
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++
++  popover = gtk_popover_menu_new_from_model_full (G_MENU_MODEL (model), flags);
++  gtk_popover_set_autohide (GTK_POPOVER (popover), FALSE);
++  gtk_widget_set_parent (popover, box);
++  gtk_popover_popup (GTK_POPOVER (popover));
++  gtk_test_widget_wait_for_draw (window);
++
++  return popover;
++}
++
++static void
++close_menu (GtkWidget *popover)
++{
++  GtkRoot *window = gtk_widget_get_root (popover);
++
++  gtk_widget_unparent (popover);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static GtkWidget *
++find_button (GtkWidget  *widget,
++             const char *text)
++{
++  GtkWidget *child, *found;
++
++  if (!gtk_widget_get_mapped (widget))
++    return NULL;
++
++  if (g_str_equal (gtk_widget_get_css_name (widget), "modelbutton"))
++    {
++      char *button_text;
++      gboolean matches;
++
++      g_object_get (widget, "text", &button_text, NULL);
++      matches = g_strcmp0 (button_text, text) == 0;
++      g_free (button_text);
++      if (matches)
++        return widget;
++    }
++
++  for (child = gtk_widget_get_first_child (widget);
++       child != NULL;
++       child = gtk_widget_get_next_sibling (child))
++    {
++      found = find_button (child, text);
++      if (found)
++        return found;
++    }
++
++  return NULL;
++}
++
++static void
++click_button (GtkWidget  *popover,
++              const char *text)
++{
++  GtkWidget *button;
++
++  button = find_button (popover, text);
++  g_assert_nonnull (button);
++  gtk_widget_grab_focus (button);
++  g_signal_emit_by_name (button, "clicked");
++}
++
++/* Check that a button of a menu that something still holds
++ * a reference on no longer does anything
++ */
++static void
++test_held_button (gconstpointer data)
++{
++  gboolean hold_title = GPOINTER_TO_INT (data);
++  GMenu *model;
++  GMenuModel *section;
++  GtkWidget *popover, *button;
++
++  model = create_model ();
++  popover = open_menu (model, GTK_POPOVER_MENU_SLIDING);
++
++  if (hold_title)
++    click_button (popover, "Open");
++  button = g_object_ref (find_button (popover, "Open"));
++
++  section = g_menu_model_get_item_link (G_MENU_MODEL (model), 1, G_MENU_LINK_SECTION);
++  g_menu_remove (G_MENU (section), 0);
++  g_object_unref (section);
++  gtk_test_widget_wait_for_draw (GTK_WIDGET (gtk_widget_get_root (popover)));
++
++  g_assert_cmpuint (g_signal_handler_find (button, G_SIGNAL_MATCH_ID,
++                                           g_signal_lookup ("clicked", G_OBJECT_TYPE (button)),
++                                           0, NULL, NULL, NULL), ==, 0);
++
++  g_object_unref (button);
++  close_menu (popover);
++  g_object_unref (model);
++}
++
+ static void
+ stop (gpointer data)
+ {
+@@ -215,6 +367,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/popover/menu/set-model", test_set_model);
+   g_test_add_func ("/popover/menu/change-old-model", test_change_old_model);
+   g_test_add_func ("/popover/menu/iconic-markup", test_iconic_markup);
++  g_test_add_data_func ("/popover/menu/held-button/entry", GINT_TO_POINTER (FALSE), test_held_button);
++  g_test_add_data_func ("/popover/menu/held-button/title", GINT_TO_POINTER (TRUE), test_held_button);
+   g_test_add_data_func ("/popover/grow/box", GSIZE_TO_POINTER (GTK_TYPE_BOX), test_grow);
+   g_test_add_data_func ("/popover/grow/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_grow);
+   g_test_add_data_func ("/popover/grow/text-view", GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_grow);

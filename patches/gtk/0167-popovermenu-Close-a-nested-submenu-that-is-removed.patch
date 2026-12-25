@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 07:05:25 +0100
+Subject: [PATCH] popovermenu: Close a nested submenu that is removed
+
+Close the open submenu of a nested menu before its entry is removed
+or the menu gets another model, so that the menu does not go on
+treating it as open and the focus stays in the menu.
+
+Packet: gtk-menu-submenu-handlers
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmenusectionbox.c b/gtk/gtkmenusectionbox.c
+index f66541cdbcfeee60727f867a0cca7c3432f12825..9cfd976fef6d08751d4a0461525cebff8cd90218 100644
+--- a/gtk/gtkmenusectionbox.c
++++ b/gtk/gtkmenusectionbox.c
+@@ -242,6 +242,8 @@ gtk_menu_section_box_remove_func (int      position,
+   GtkMenuSectionBox *box = user_data;
+   GtkWidget *stack;
+   GtkWidget *widget;
++  GtkWidget *menu;
++  GtkWidget *submenu;
+   GPtrArray *pages;
+   int pos;
+ 
+@@ -256,6 +258,11 @@ gtk_menu_section_box_remove_func (int      position,
+   pages = g_ptr_array_new ();
+   collect_submenu_pages (widget, pages);
+ 
++  menu = gtk_widget_get_ancestor (GTK_WIDGET (box), GTK_TYPE_POPOVER_MENU);
++  submenu = gtk_popover_menu_get_open_submenu (GTK_POPOVER_MENU (menu));
++  if (submenu != NULL && gtk_widget_is_ancestor (submenu, widget))
++    gtk_popover_menu_close_submenus (GTK_POPOVER_MENU (menu));
++
+   gtk_box_remove (GTK_BOX (box->item_box), widget);
+ 
+   gtk_menu_section_box_schedule_separator_sync (box);
+diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
+index f135465e8a1ee765a0a473f30113746255acb9f4..053acd301df8aba778b795169c83b087cc7c61a6 100644
+--- a/gtk/gtkpopovermenu.c
++++ b/gtk/gtkpopovermenu.c
+@@ -705,6 +705,8 @@ gtk_popover_menu_rebuild_contents (GtkPopoverMenu *popover)
+   GtkWidget *stack;
+   GtkWidget *child;
+ 
++  gtk_popover_menu_close_submenus (popover);
++
+   stack = gtk_popover_menu_get_stack (popover);
+   while ((child = gtk_widget_get_first_child (stack)))
+     gtk_stack_remove (GTK_STACK (stack), child);
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 34c108016f329c3e49d30b417a8d74e492ddf487..5c4a84b27949bcc5d7cf53f77cc2026cf0dec40a 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -400,6 +400,40 @@ test_remove_open_submenu (gconstpointer data)
+   g_object_unref (model);
+ }
+ 
++static void
++test_nested_open_submenu (gconstpointer data)
++{
++  gboolean change_model = GPOINTER_TO_INT (data);
++  GMenu *model;
++  GtkWidget *popover, *submenu;
++
++  model = create_model ();
++  popover = open_menu (model, GTK_POPOVER_MENU_NESTED);
++  click_button (popover, "Open");
++  submenu = gtk_widget_get_ancestor (find_button (popover, "Nested"), GTK_TYPE_POPOVER_MENU);
++  g_assert_true (submenu != popover);
++  g_object_ref (submenu);
++
++  if (change_model)
++    {
++      GMenu *other = create_model ();
++
++      gtk_popover_menu_set_menu_model (GTK_POPOVER_MENU (popover), G_MENU_MODEL (other));
++      g_object_unref (other);
++    }
++  else
++    g_menu_remove (model, 1);
++
++  g_assert_false (gtk_widget_get_visible (submenu));
++
++  g_assert_true (gtk_widget_child_focus (popover, GTK_DIR_TAB_FORWARD));
++  assert_focus_inside (popover);
++
++  g_object_unref (submenu);
++  close_menu (popover);
++  g_object_unref (model);
++}
++
+ static void
+ stop (gpointer data)
+ {
+@@ -476,6 +510,8 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/popover/menu/remove-open-submenu/nested-entry", &remove_nested_entry, test_remove_open_submenu);
+   g_test_add_data_func ("/popover/menu/remove-open-submenu/section", &remove_section, test_remove_open_submenu);
+   g_test_add_data_func ("/popover/menu/remove-open-submenu/replaced-section", &replace_section, test_remove_open_submenu);
++  g_test_add_data_func ("/popover/menu/nested-open-submenu/removed", GINT_TO_POINTER (FALSE), test_nested_open_submenu);
++  g_test_add_data_func ("/popover/menu/nested-open-submenu/new-model", GINT_TO_POINTER (TRUE), test_nested_open_submenu);
+   g_test_add_data_func ("/popover/grow/box", GSIZE_TO_POINTER (GTK_TYPE_BOX), test_grow);
+   g_test_add_data_func ("/popover/grow/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_grow);
+   g_test_add_data_func ("/popover/grow/text-view", GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_grow);
