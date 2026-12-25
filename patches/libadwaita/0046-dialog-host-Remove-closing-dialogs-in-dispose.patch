@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 12:19:52 +0100
+Subject: [PATCH] dialog-host: Remove closing dialogs in dispose
+
+A dialog that is closing isn't in the list of dialogs anymore, but it's
+still a child of the host. Remove it too, so that it can be presented in
+another window. Keep the dialog and its sheet until closing is done, and
+disconnect the sheet from a dialog that goes away.
+
+Packet: adw-dialog-destroyed-in-closed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-bottom-sheet.c b/src/adw-bottom-sheet.c
+index d90b199c9bb1463f2601673e750c9c749e0c5e0e..f0cd368d516e4c6c53e050dabfa3c40266bc18f4 100644
+--- a/src/adw-bottom-sheet.c
++++ b/src/adw-bottom-sheet.c
+@@ -375,7 +375,9 @@ sheet_close_cb (AdwBottomSheet *self)
+   }
+ 
+   if (self->open) {
++    g_object_ref (self);
+     adw_bottom_sheet_set_open (self, FALSE);
++    g_object_unref (self);
+     return;
+   }
+ 
+diff --git a/src/adw-dialog-host.c b/src/adw-dialog-host.c
+index 5ce47c6fe0d811c9c865a2133ae0d208dabae715..920725e0cf632ac1882ee93e67ccffa085abc7d9 100644
+--- a/src/adw-dialog-host.c
++++ b/src/adw-dialog-host.c
+@@ -359,22 +359,21 @@ static void
+ adw_dialog_host_dispose (GObject *object)
+ {
+   AdwDialogHost *self = ADW_DIALOG_HOST (object);
++  GtkWidget *child;
+ 
+   if (self->dialogs_model) {
+     g_list_model_items_changed (self->dialogs_model, 0, self->dialogs->len, 0);
+     g_object_notify_by_pspec (G_OBJECT (self->dialogs_model), model_props[MODEL_PROP_N_ITEMS]);
+   }
+ 
+-  if (self->dialogs) {
+-    int i;
+-
+-    for (i = 0; i < self->dialogs->len; i++) {
+-      AdwDialog *dialog = g_ptr_array_index (self->dialogs, i);
++  /* Dialogs that are closing are still children, but not in self->dialogs */
++  while ((child = gtk_widget_get_last_child (GTK_WIDGET (self))) != self->bin) {
++    AdwDialog *dialog = ADW_DIALOG (child);
+ 
+-      adw_dialog_set_callbacks (dialog, NULL, NULL, NULL);
++    adw_dialog_set_closing (dialog, FALSE);
++    adw_dialog_set_callbacks (dialog, NULL, NULL, NULL);
+ 
+-      gtk_widget_unparent (GTK_WIDGET (dialog));
+-    }
++    gtk_widget_unparent (child);
+   }
+ 
+   g_clear_weak_pointer (&self->last_focus);
+diff --git a/src/adw-dialog.c b/src/adw-dialog.c
+index 80e72346a4b1ad3f8e40abc1d15ed712281b4134..c1fa3b4077308c982301b16a5ac4d5519b009a75 100644
+--- a/src/adw-dialog.c
++++ b/src/adw-dialog.c
+@@ -230,10 +230,14 @@ sheet_closing_cb (GtkWidget *sheet,
+ {
+   AdwDialogPrivate *priv = adw_dialog_get_instance_private (self);
+ 
++  g_object_ref (self);
++
+   if (priv->closing_callback)
+     priv->closing_callback (self, priv->user_data);
+ 
+   g_signal_emit (self, signals[SIGNAL_CLOSED], 0);
++
++  g_object_unref (self);
+ }
+ 
+ static void
+@@ -970,6 +974,11 @@ adw_dialog_dispose (GObject *object)
+ 
+   if (priv->bin) {
+     /* It's an in-window dialog */
++    if (priv->bottom_sheet)
++      adw_bottom_sheet_set_callbacks (priv->bottom_sheet, NULL, NULL, NULL);
++    else if (priv->floating_sheet)
++      adw_floating_sheet_set_callbacks (priv->floating_sheet, NULL, NULL, NULL);
++
+     g_clear_pointer (&priv->bin, gtk_widget_unparent);
+     priv->bottom_sheet = NULL;
+     priv->floating_sheet = NULL;
+diff --git a/src/adw-floating-sheet.c b/src/adw-floating-sheet.c
+index 6b6d9917f6439aa27b06df6c1c4423b38269651c..fb02aef3673073c477929aa601082c323f303762 100644
+--- a/src/adw-floating-sheet.c
++++ b/src/adw-floating-sheet.c
+@@ -125,7 +125,9 @@ sheet_close_cb (AdwFloatingSheet *self)
+   }
+ 
+   if (self->open) {
++    g_object_ref (self);
+     adw_floating_sheet_set_open (self, FALSE);
++    g_object_unref (self);
+     return;
+   }
+ 
+diff --git a/tests/test-dialog.c b/tests/test-dialog.c
+index 3a56e746740ea5842cb9333d3c82f726d7691807..e06d7cb1f356263143cf5f0db60426ea82e3c944 100644
+--- a/tests/test-dialog.c
++++ b/tests/test-dialog.c
+@@ -399,6 +399,47 @@ test_adw_dialog_destroy_window_when_closed (void)
+   g_assert_finalize_object (dialog);
+ }
+ 
++static void
++destroy_parent_cb (AdwDialog *dialog)
++{
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (GTK_WIDGET (dialog))));
++
++  g_assert_null (gtk_widget_get_parent (GTK_WIDGET (dialog)));
++}
++
++static void
++test_adw_dialog_destroy_parent_when_closed (void)
++{
++  AdwDialogPresentationMode modes[] = { ADW_DIALOG_FLOATING, ADW_DIALOG_BOTTOM_SHEET };
++  int i;
++
++  for (i = 0; i < G_N_ELEMENTS (modes); i++) {
++    GtkWidget *window = adw_window_new ();
++    GtkWidget *child = gtk_button_new ();
++    AdwDialog *dialog = g_object_ref_sink (adw_dialog_new ());
++
++    g_signal_connect (dialog, "closed", G_CALLBACK (destroy_parent_cb), NULL);
++    adw_dialog_set_presentation_mode (dialog, modes[i]);
++    adw_dialog_set_child (dialog, child);
++
++    gtk_window_present (GTK_WINDOW (window));
++    adw_dialog_present (dialog, window);
++    assert_shown (dialog, window);
++    adw_dialog_force_close (dialog);
++
++    window = adw_window_new ();
++    gtk_window_present (GTK_WINDOW (window));
++    adw_dialog_present (dialog, window);
++    assert_shown (dialog, window);
++
++    /* Only the window holds the dialog now */
++    g_object_add_weak_pointer (G_OBJECT (dialog), (gpointer *) &dialog);
++    g_object_unref (dialog);
++    gtk_widget_activate_action (child, "sheet.close", NULL);
++    g_assert_null (dialog);
++  }
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -412,6 +453,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/Dialog/follows-content-size", test_adw_dialog_follows_content_size);
+   g_test_add_func ("/Adwaita/Dialog/presentation-mode", test_adw_dialog_presentation_mode);
+   g_test_add_func ("/Adwaita/Dialog/destroy_when_closed/window", test_adw_dialog_destroy_window_when_closed);
++  g_test_add_func ("/Adwaita/Dialog/destroy_when_closed/parent", test_adw_dialog_destroy_parent_when_closed);
+   g_test_add_func ("/Adwaita/Dialog/present_again/opened", test_adw_dialog_present_again_opened);
+   g_test_add_func ("/Adwaita/Dialog/present_again/unopened", test_adw_dialog_present_again_unopened);
+   g_test_add_func ("/Adwaita/Dialog/present_again/closed_at_once", test_adw_dialog_present_again_closed_at_once);
