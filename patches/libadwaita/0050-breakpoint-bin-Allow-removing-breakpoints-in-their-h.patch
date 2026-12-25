@@ -1,0 +1,343 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 15:18:18 +0100
+Subject: [PATCH] breakpoint-bin: Allow removing breakpoints in their handlers
+
+A breakpoint that is removed while it is the current one is unapplied
+right away. Hold both breakpoints while the current one changes, unapply
+a new breakpoint that a handler removes meanwhile, and don't unapply one
+again that is already being unapplied.
+
+A handler can also remove the bin from its parent or have it allocated, so
+hold the bin too, and choose the next breakpoint only after the change. A
+disposed bin has no current breakpoint.
+
+Packet: adw-dialog-presented-for-two-windows
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-breakpoint-bin.c b/src/adw-breakpoint-bin.c
+index b119d71d9d38ee9ac120e8b795d4e703adf068cf..7dcf3b76864aed28731727d8f78e475544db4318 100644
+--- a/src/adw-breakpoint-bin.c
++++ b/src/adw-breakpoint-bin.c
+@@ -143,6 +143,7 @@ typedef struct
+ 
+   GPtrArray *breakpoints;
+   AdwBreakpoint *current_breakpoint;
++  gboolean changing_breakpoint;
+ 
+   GskRenderNode *old_node;
+   gboolean first_allocation;
+@@ -393,6 +394,38 @@ adw_breakpoint_bin_measure (GtkWidget      *widget,
+     *natural_baseline = -1;
+ }
+ 
++static void
++change_breakpoint (AdwBreakpointBin *self,
++                   AdwBreakpoint    *new_breakpoint)
++{
++  AdwBreakpointBinPrivate *priv = adw_breakpoint_bin_get_instance_private (self);
++  AdwBreakpoint *last_breakpoint = priv->current_breakpoint;
++
++  if (last_breakpoint)
++    g_object_ref (last_breakpoint);
++  if (new_breakpoint)
++    g_object_ref (new_breakpoint);
++
++  priv->changing_breakpoint = TRUE;
++
++  adw_breakpoint_transition (last_breakpoint, new_breakpoint);
++
++  /* Signal handlers can remove the new breakpoint again */
++  if (new_breakpoint &&
++      (!priv->breakpoints || !g_ptr_array_find (priv->breakpoints, new_breakpoint, NULL))) {
++    adw_breakpoint_transition (new_breakpoint, NULL);
++    g_clear_object (&new_breakpoint);
++  }
++
++  priv->changing_breakpoint = FALSE;
++
++  priv->current_breakpoint = new_breakpoint;
++  g_object_notify_by_pspec (G_OBJECT (self), props[PROP_CURRENT_BREAKPOINT]);
++
++  g_clear_object (&last_breakpoint);
++  g_clear_object (&new_breakpoint);
++}
++
+ static void
+ adw_breakpoint_bin_size_allocate (GtkWidget *widget,
+                                   int        width,
+@@ -409,6 +442,16 @@ adw_breakpoint_bin_size_allocate (GtkWidget *widget,
+   if (!priv->child)
+     return;
+ 
++  /* Signal handlers can run the main loop. The breakpoint is checked again
++   * once it has changed */
++  if (priv->changing_breakpoint) {
++    priv->block_warnings = TRUE;
++    allocate_child (self, width, height, baseline);
++    priv->block_warnings = FALSE;
++
++    return;
++  }
++
+   settings = gtk_widget_get_settings (widget);
+ 
+   /* Iterate in reverse order since we prioritize breakpoints added last */
+@@ -449,10 +492,9 @@ adw_breakpoint_bin_size_allocate (GtkWidget *widget,
+       gtk_root_set_focus (root, focus);
+   }
+ 
+-  adw_breakpoint_transition (priv->current_breakpoint, new_breakpoint);
++  g_object_ref (self);
+ 
+-  priv->current_breakpoint = new_breakpoint;
+-  g_object_notify_by_pspec (G_OBJECT (self), props[PROP_CURRENT_BREAKPOINT]);
++  change_breakpoint (self, new_breakpoint);
+ 
+   if (priv->first_allocation) {
+     priv->block_warnings = TRUE;
+@@ -468,6 +510,13 @@ adw_breakpoint_bin_size_allocate (GtkWidget *widget,
+                                                      (GtkTickCallback) breakpoint_changed_tick_cb,
+                                                      self, NULL);
+   }
++
++  /* Signal handlers can remove the bin from its parent, and GTK needs it until
++   * the allocation is done */
++  if (gtk_widget_get_parent (widget))
++    g_object_unref (self);
++  else
++    g_idle_add_once ((GSourceOnceFunc) g_object_unref, self);
+ }
+ 
+ static void
+@@ -535,6 +584,7 @@ adw_breakpoint_bin_dispose (GObject *object)
+     priv->tick_cb_id = 0;
+   }
+ 
++  priv->current_breakpoint = NULL;
+   g_clear_pointer (&priv->breakpoints, g_ptr_array_unref);
+   g_clear_pointer (&priv->delayed_focus, g_array_unref);
+ 
+@@ -795,16 +845,17 @@ adw_breakpoint_bin_remove_breakpoint (AdwBreakpointBin *self,
+ 
+   g_signal_handlers_disconnect_by_func (breakpoint, breakpoint_notify_condition_cb, self);
+ 
+-  if (breakpoint == priv->current_breakpoint) {
+-    adw_breakpoint_transition (priv->current_breakpoint, NULL);
++  g_object_ref (self);
++  g_object_ref (breakpoint);
++  g_ptr_array_remove (priv->breakpoints, breakpoint);
+ 
+-    priv->current_breakpoint = NULL;
+-    g_object_notify_by_pspec (G_OBJECT (self), props[PROP_CURRENT_BREAKPOINT]);
+-  }
++  if (breakpoint == priv->current_breakpoint && !priv->changing_breakpoint)
++    change_breakpoint (self, NULL);
+ 
+-  g_ptr_array_remove (priv->breakpoints, breakpoint);
++  g_object_unref (breakpoint);
+ 
+   breakpoint_notify_condition_cb (self);
++  g_object_unref (self);
+ }
+ 
+ /**
+diff --git a/tests/test-breakpoint-bin.c b/tests/test-breakpoint-bin.c
+index f84c372bee977138bcd520c45e3caf5dea7fa600..9fae803653ac7470683ad392a61ad17619c3706d 100644
+--- a/tests/test-breakpoint-bin.c
++++ b/tests/test-breakpoint-bin.c
+@@ -146,6 +146,180 @@ test_adw_breakpoint_bin_keep_breakpoint (void)
+   g_assert_finalize_object (breakpoints[1]);
+ }
+ 
++static void
++remove_breakpoint_cb (AdwBreakpoint    *breakpoint,
++                      AdwBreakpointBin *bin)
++{
++  adw_breakpoint_bin_remove_breakpoint (bin, breakpoint);
++}
++
++static void
++test_adw_breakpoint_bin_remove_when_unapplied (void)
++{
++  int i;
++
++  for (i = 0; i < 2; i++) {
++    AdwBreakpointBin *bin = ADW_BREAKPOINT_BIN (adw_breakpoint_bin_new ());
++    AdwBreakpoint *breakpoint = adw_breakpoint_new (adw_breakpoint_condition_parse ("min-width: 1px"));
++    GtkWidget *window = present_with_breakpoint (bin, g_object_ref (breakpoint));
++    int unapplied = 0;
++
++    g_signal_connect_swapped (breakpoint, "unapply", G_CALLBACK (increment), &unapplied);
++    g_signal_connect (breakpoint, "unapply", G_CALLBACK (remove_breakpoint_cb), bin);
++
++    if (i == 0) {
++      adw_breakpoint_bin_remove_breakpoint (bin, breakpoint);
++    } else {
++      adw_breakpoint_set_condition (breakpoint, adw_breakpoint_condition_parse ("max-width: 1px"));
++
++      while (!unapplied)
++        g_main_context_iteration (NULL, TRUE);
++    }
++
++    g_assert_null (adw_breakpoint_bin_get_current_breakpoint (bin));
++    g_assert_cmpint (unapplied, ==, 1);
++    g_assert_finalize_object (breakpoint);
++
++    gtk_window_destroy (GTK_WINDOW (window));
++  }
++}
++
++static void
++test_adw_breakpoint_bin_remove_when_applied (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *bin = adw_breakpoint_bin_new ();
++  AdwBreakpoint *breakpoint = adw_breakpoint_new (adw_breakpoint_condition_parse ("min-width: 1px"));
++  int applied = 0, unapplied = 0;
++
++  g_signal_connect_swapped (breakpoint, "apply", G_CALLBACK (increment), &applied);
++  g_signal_connect_swapped (breakpoint, "unapply", G_CALLBACK (increment), &unapplied);
++  g_signal_connect (breakpoint, "apply", G_CALLBACK (remove_breakpoint_cb), bin);
++
++  gtk_widget_set_size_request (bin, 200, 200);
++  adw_breakpoint_bin_set_child (ADW_BREAKPOINT_BIN (bin), gtk_button_new ());
++  adw_breakpoint_bin_add_breakpoint (ADW_BREAKPOINT_BIN (bin), g_object_ref (breakpoint));
++  gtk_window_set_child (GTK_WINDOW (window), bin);
++  gtk_window_present (GTK_WINDOW (window));
++
++  while (!applied)
++    g_main_context_iteration (NULL, TRUE);
++
++  g_assert_null (adw_breakpoint_bin_get_current_breakpoint (ADW_BREAKPOINT_BIN (bin)));
++  g_assert_cmpint (unapplied, ==, 1);
++  g_assert_finalize_object (breakpoint);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++remove_bin_cb (AdwBreakpoint *breakpoint,
++               GtkWindow     *window)
++{
++  GtkWidget *bin = gtk_window_get_child (window);
++
++  g_object_add_weak_pointer (G_OBJECT (bin), (gpointer *) &bin);
++  gtk_window_set_child (window, NULL);
++  g_assert_nonnull (bin);
++  g_object_remove_weak_pointer (G_OBJECT (bin), (gpointer *) &bin);
++}
++
++static void
++test_adw_breakpoint_bin_remove_bin_when_unapplied (void)
++{
++  GtkWidget *bin = adw_breakpoint_bin_new ();
++  AdwBreakpoint *breakpoint = adw_breakpoint_new (adw_breakpoint_condition_parse ("min-width: 1px"));
++  GtkWidget *window = present_with_breakpoint (ADW_BREAKPOINT_BIN (bin), g_object_ref (breakpoint));
++  int unapplied = 0;
++
++  g_object_add_weak_pointer (G_OBJECT (bin), (gpointer *) &bin);
++  g_signal_connect_swapped (breakpoint, "unapply", G_CALLBACK (increment), &unapplied);
++  g_signal_connect (breakpoint, "unapply", G_CALLBACK (remove_bin_cb), window);
++
++  adw_breakpoint_bin_remove_breakpoint (ADW_BREAKPOINT_BIN (bin), breakpoint);
++
++  g_assert_cmpint (unapplied, ==, 1);
++  g_assert_null (bin);
++  g_assert_finalize_object (breakpoint);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_adw_breakpoint_bin_remove_bin_when_applied (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *bin = adw_breakpoint_bin_new ();
++  AdwBreakpoint *breakpoint = adw_breakpoint_new (adw_breakpoint_condition_parse ("min-width: 1px"));
++
++  g_object_add_weak_pointer (G_OBJECT (bin), (gpointer *) &bin);
++  g_signal_connect (breakpoint, "apply", G_CALLBACK (remove_bin_cb), window);
++
++  gtk_widget_set_size_request (bin, 200, 200);
++  adw_breakpoint_bin_set_child (ADW_BREAKPOINT_BIN (bin), gtk_label_new (NULL));
++  adw_breakpoint_bin_add_breakpoint (ADW_BREAKPOINT_BIN (bin), g_object_ref (breakpoint));
++  gtk_window_set_child (GTK_WINDOW (window), bin);
++  gtk_window_present (GTK_WINDOW (window));
++
++  while (bin)
++    g_main_context_iteration (NULL, TRUE);
++
++  g_assert_finalize_object (breakpoint);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++allocate_bin_cb (AdwBreakpoint *breakpoint,
++                 GtkWidget     *bin)
++{
++  static gboolean allocated = FALSE;
++
++  g_assert_false (allocated);
++  allocated = TRUE;
++
++  gtk_widget_queue_allocate (bin);
++  gtk_widget_allocate (bin,
++                       gtk_widget_get_width (bin),
++                       gtk_widget_get_height (bin),
++                       -1, NULL);
++}
++
++static void
++test_adw_breakpoint_bin_allocate_when_unapplied (void)
++{
++  AdwBreakpointBin *bin = ADW_BREAKPOINT_BIN (adw_breakpoint_bin_new ());
++  AdwBreakpoint *last = adw_breakpoint_new (adw_breakpoint_condition_parse ("min-width: 1px"));
++  AdwBreakpoint *next = adw_breakpoint_new (adw_breakpoint_condition_parse ("min-width: 1px"));
++  GtkWidget *window;
++
++  adw_breakpoint_bin_add_breakpoint (bin, next);
++  window = present_with_breakpoint (bin, last);
++  g_assert_true (adw_breakpoint_bin_get_current_breakpoint (bin) == last);
++
++  g_signal_connect (last, "unapply", G_CALLBACK (allocate_bin_cb), bin);
++  adw_breakpoint_bin_remove_breakpoint (bin, last);
++
++  while (adw_breakpoint_bin_get_current_breakpoint (bin) != next)
++    g_main_context_iteration (NULL, TRUE);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_adw_breakpoint_bin_dispose (void)
++{
++  AdwBreakpointBin *bin = g_object_ref_sink (ADW_BREAKPOINT_BIN (adw_breakpoint_bin_new ()));
++  GtkWidget *window =
++    present_with_breakpoint (bin, adw_breakpoint_new (adw_breakpoint_condition_parse ("min-width: 1px")));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_run_dispose (G_OBJECT (bin));
++  g_assert_null (adw_breakpoint_bin_get_current_breakpoint (bin));
++
++  g_assert_finalize_object (bin);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -158,6 +332,12 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/BreakpointBin/first_focus", test_adw_breakpoint_bin_first_focus);
+   g_test_add_func ("/Adwaita/BreakpointBin/remove_breakpoint", test_adw_breakpoint_bin_remove_breakpoint);
+   g_test_add_func ("/Adwaita/BreakpointBin/keep_breakpoint", test_adw_breakpoint_bin_keep_breakpoint);
++  g_test_add_func ("/Adwaita/BreakpointBin/remove_when_unapplied", test_adw_breakpoint_bin_remove_when_unapplied);
++  g_test_add_func ("/Adwaita/BreakpointBin/remove_when_applied", test_adw_breakpoint_bin_remove_when_applied);
++  g_test_add_func ("/Adwaita/BreakpointBin/remove_bin_when_unapplied", test_adw_breakpoint_bin_remove_bin_when_unapplied);
++  g_test_add_func ("/Adwaita/BreakpointBin/remove_bin_when_applied", test_adw_breakpoint_bin_remove_bin_when_applied);
++  g_test_add_func ("/Adwaita/BreakpointBin/allocate_when_unapplied", test_adw_breakpoint_bin_allocate_when_unapplied);
++  g_test_add_func ("/Adwaita/BreakpointBin/dispose", test_adw_breakpoint_bin_dispose);
+ 
+   return g_test_run ();
+ }

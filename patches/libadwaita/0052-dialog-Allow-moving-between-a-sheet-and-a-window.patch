@@ -1,0 +1,289 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 15:04:14 +0100
+Subject: [PATCH] dialog: Allow moving between a sheet and a window
+
+A dialog that had been a sheet kept its content in that sheet when it was
+presented for a window that is not an AdwWindow, and appeared empty. The
+other way round, the content stayed outside of the sheet.
+
+Take the content out of the last presentation, and start the next one from
+scratch. A dialog that already has a window of its own is raised there,
+like any other dialog that is already shown.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3191
+Packet: adw-dialog-moved-between-window-kinds
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-dialog.c b/src/adw-dialog.c
+index 30281ad5e9c14b09ec380bc342424488a664b028..3857d6b2ee588103922a7b2899c3527c164d378a 100644
+--- a/src/adw-dialog.c
++++ b/src/adw-dialog.c
+@@ -657,12 +657,51 @@ close_window (AdwDialog *self)
+   g_object_unref (window);
+ }
+ 
++/* The dialog is still in its last window while that is closing */
++static void
++leave_last_window (AdwDialog *self)
++{
++  AdwDialogPrivate *priv = adw_dialog_get_instance_private (self);
++  GtkWidget *last_window = gtk_widget_get_parent (GTK_WIDGET (self));
++  GtkWidget *focus = priv->focus_widget;
++
++  if (!last_window)
++    return;
++
++  clear_window (GTK_WINDOW (last_window));
++  set_focus (self, focus);
++}
++
++/* Takes the content out of the sheet the dialog was last shown in */
++static void
++remove_sheet (AdwDialog *self)
++{
++  AdwDialogPrivate *priv = adw_dialog_get_instance_private (self);
++
++  if (priv->bottom_sheet) {
++    adw_bottom_sheet_set_callbacks (priv->bottom_sheet, NULL, NULL, NULL);
++    adw_bottom_sheet_set_sheet (priv->bottom_sheet, NULL);
++    priv->bottom_sheet = NULL;
++  } else if (priv->floating_sheet) {
++    adw_floating_sheet_set_callbacks (priv->floating_sheet, NULL, NULL, NULL);
++    adw_floating_sheet_set_child (priv->floating_sheet, NULL);
++    priv->floating_sheet = NULL;
++  }
++
++  g_clear_pointer (&priv->bin, gtk_widget_unparent);
++  priv->first_map = TRUE;
++
++  gtk_widget_remove_css_class (GTK_WIDGET (self), "bottom-sheet");
++  gtk_widget_remove_css_class (GTK_WIDGET (self), "narrow");
++  gtk_widget_remove_css_class (GTK_WIDGET (self), "short");
++}
++
+ static void
+ present_as_window (AdwDialog *self,
+                    GtkWidget *parent)
+ {
+   AdwDialogPrivate *priv = adw_dialog_get_instance_private (self);
+-  GtkWidget *titlebar, *last_window;
++  GtkWidget *titlebar;
+   GtkShortcut *shortcut;
+ 
+   if (priv->window) {
+@@ -670,15 +709,7 @@ present_as_window (AdwDialog *self,
+     return;
+   }
+ 
+-  /* The dialog is still in its last window while that is closing */
+-  last_window = gtk_widget_get_parent (GTK_WIDGET (self));
+-
+-  if (last_window) {
+-    GtkWidget *focus = priv->focus_widget;
+-
+-    clear_window (GTK_WINDOW (last_window));
+-    set_focus (self, focus);
+-  }
++  leave_last_window (self);
+ 
+   gtk_widget_add_css_class (GTK_WIDGET (self), "floating");
+   gtk_widget_set_focusable (GTK_WIDGET (self), TRUE);
+@@ -710,8 +741,14 @@ present_as_window (AdwDialog *self,
+   gtk_widget_set_visible (titlebar, FALSE);
+   gtk_window_set_titlebar (GTK_WINDOW (priv->window), titlebar);
+ 
+-  if (!gtk_widget_get_parent (priv->child_breakpoint_bin))
++  if (priv->bin) {
++    g_object_ref (priv->child_breakpoint_bin);
++    remove_sheet (self);
++    gtk_widget_set_parent (priv->child_breakpoint_bin, GTK_WIDGET (self));
++    g_object_unref (priv->child_breakpoint_bin);
++  } else if (!gtk_widget_get_parent (priv->child_breakpoint_bin)) {
+     gtk_widget_set_parent (priv->child_breakpoint_bin, GTK_WIDGET (self));
++  }
+ 
+   gtk_window_set_child (GTK_WINDOW (priv->window), GTK_WIDGET (self));
+ 
+@@ -904,12 +941,14 @@ adw_dialog_map (GtkWidget *widget)
+ 
+   GTK_WIDGET_CLASS (adw_dialog_parent_class)->map (widget);
+ 
++  if (priv->tick_cb_id != 0) {
++    gtk_widget_remove_tick_callback (widget, priv->tick_cb_id);
++    priv->tick_cb_id = 0;
++  }
++
+   if (priv->window)
+     return;
+ 
+-  if (priv->tick_cb_id != 0)
+-    gtk_widget_remove_tick_callback (widget, priv->tick_cb_id);
+-
+   priv->ticks = 0;
+   priv->tick_cb_id = gtk_widget_add_tick_callback (GTK_WIDGET (self),
+                                                    (GtkTickCallback) map_tick_cb,
+@@ -2049,12 +2088,19 @@ adw_dialog_force_close (AdwDialog *self)
+ 
+   g_object_ref (self);
+ 
+-  if (priv->bottom_sheet)
+-    adw_bottom_sheet_set_open (priv->bottom_sheet, FALSE);
+-  else if (priv->floating_sheet)
+-    adw_floating_sheet_set_open (priv->floating_sheet, FALSE);
+-  else if (priv->window)
++  if (priv->bottom_sheet) {
++    AdwBottomSheet *sheet = g_object_ref (priv->bottom_sheet);
++
++    adw_bottom_sheet_set_open (sheet, FALSE);
++    g_object_unref (sheet);
++  } else if (priv->floating_sheet) {
++    AdwFloatingSheet *sheet = g_object_ref (priv->floating_sheet);
++
++    adw_floating_sheet_set_open (sheet, FALSE);
++    g_object_unref (sheet);
++  } else if (priv->window) {
+     close_window (self);
++  }
+ 
+   g_object_unref (self);
+ }
+@@ -2165,7 +2211,8 @@ adw_dialog_present (AdwDialog *self,
+       host = NULL;
+   }
+ 
+-  if (host == NULL) {
++  /* A dialog that already has a window of its own stays there */
++  if (host == NULL || priv->window) {
+     current_host = find_dialog_host (GTK_WIDGET (self));
+ 
+     if (current_host) {
+@@ -2185,6 +2232,16 @@ adw_dialog_present (AdwDialog *self,
+   }
+ 
+   if (!priv->bin) {
++    gboolean had_window = gtk_widget_get_parent (priv->child_breakpoint_bin) != NULL;
++
++    if (had_window) {
++      leave_last_window (self);
++
++      g_object_ref (priv->child_breakpoint_bin);
++      gtk_widget_unparent (priv->child_breakpoint_bin);
++      gtk_widget_set_focusable (GTK_WIDGET (self), FALSE);
++    }
++
+     priv->bin = adw_breakpoint_bin_new ();
+     adw_breakpoint_bin_set_pass_through (ADW_BREAKPOINT_BIN (priv->bin), TRUE);
+     adw_breakpoint_bin_set_warnings (ADW_BREAKPOINT_BIN (priv->bin), FALSE, TRUE);
+@@ -2204,6 +2261,9 @@ adw_dialog_present (AdwDialog *self,
+ 
+     update_presentation_mode (self);
+     update_presentation (self);
++
++    if (had_window)
++      g_object_unref (priv->child_breakpoint_bin);
+   }
+ 
+   current_host = find_dialog_host (GTK_WIDGET (self));
+diff --git a/tests/test-dialog.c b/tests/test-dialog.c
+index b46269456823cee4eb4ed9d9be138cb0e26d409d..3d2875d459bf5069c70cc63997426563e9a94a77 100644
+--- a/tests/test-dialog.c
++++ b/tests/test-dialog.c
+@@ -492,6 +492,87 @@ test_adw_dialog_present_elsewhere (void)
+   g_assert_finalize_object (dialog);
+ }
+ 
++static void
++test_adw_dialog_present_again_other_kind (void)
++{
++  AdwDialogPresentationMode modes[] = { ADW_DIALOG_FLOATING, ADW_DIALOG_BOTTOM_SHEET };
++  int i, j, first;
++
++  for (i = 0; i < G_N_ELEMENTS (modes); i++) {
++    for (first = 0; first < 2; first++) {
++      GtkWidget *parents[] = { adw_window_new (), gtk_window_new () };
++      AdwDialog *dialog = g_object_ref_sink (adw_dialog_new ());
++
++      adw_dialog_set_presentation_mode (dialog, modes[i]);
++      adw_dialog_set_child (dialog, gtk_button_new ());
++
++      for (j = first; j < first + 4; j++) {
++        GtkWidget *parent = parents[j % 2];
++        GtkWidget *window;
++
++        gtk_window_present (GTK_WINDOW (parent));
++        adw_dialog_present (dialog, parent);
++        window = GTK_WIDGET (gtk_widget_get_root (GTK_WIDGET (dialog)));
++        g_assert_true ((window == parent) == ADW_IS_WINDOW (parent));
++        assert_shown (dialog, window);
++
++        adw_dialog_force_close (dialog);
++        wait_for_closed (dialog);
++      }
++
++      gtk_window_destroy (GTK_WINDOW (parents[0]));
++      gtk_window_destroy (GTK_WINDOW (parents[1]));
++      g_assert_finalize_object (dialog);
++    }
++  }
++}
++
++static void
++present_without_parent_cb (AdwDialog  *dialog,
++                           GParamSpec *pspec,
++                           GtkWidget  *parent)
++{
++  if (gtk_widget_get_parent (GTK_WIDGET (dialog)))
++    return;
++
++  g_signal_handlers_disconnect_by_func (dialog, present_without_parent_cb, parent);
++  adw_dialog_present (dialog, parent);
++}
++
++static void
++test_adw_dialog_present_again_other_kind_at_once (void)
++{
++  AdwDialogPresentationMode modes[] = { ADW_DIALOG_FLOATING, ADW_DIALOG_BOTTOM_SHEET };
++  gboolean animations;
++  int i;
++
++  g_object_get (gtk_settings_get_default (), "gtk-enable-animations", &animations, NULL);
++  g_object_set (gtk_settings_get_default (), "gtk-enable-animations", FALSE, NULL);
++
++  for (i = 0; i < G_N_ELEMENTS (modes); i++) {
++    GtkWidget *parents[] = { adw_window_new (), gtk_window_new () };
++    AdwDialog *dialog = g_object_ref_sink (adw_dialog_new ());
++
++    gtk_window_present (GTK_WINDOW (parents[0]));
++    gtk_window_present (GTK_WINDOW (parents[1]));
++    adw_dialog_set_presentation_mode (dialog, modes[i]);
++    adw_dialog_set_child (dialog, gtk_button_new ());
++    adw_dialog_present (dialog, parents[0]);
++    assert_shown (dialog, parents[0]);
++
++    g_signal_connect (dialog, "notify::parent", G_CALLBACK (present_without_parent_cb), parents[1]);
++    adw_dialog_force_close (dialog);
++    assert_shown (dialog, GTK_WIDGET (gtk_widget_get_root (GTK_WIDGET (dialog))));
++
++    adw_dialog_force_close (dialog);
++    gtk_window_destroy (GTK_WINDOW (parents[0]));
++    gtk_window_destroy (GTK_WINDOW (parents[1]));
++    g_assert_finalize_object (dialog);
++  }
++
++  g_object_set (gtk_settings_get_default (), "gtk-enable-animations", animations, NULL);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -513,6 +594,8 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/Dialog/present_again/when_closed", test_adw_dialog_present_again_when_closed);
+   g_test_add_func ("/Adwaita/Dialog/first_focus", test_adw_dialog_first_focus);
+   g_test_add_func ("/Adwaita/Dialog/present_elsewhere", test_adw_dialog_present_elsewhere);
++  g_test_add_func ("/Adwaita/Dialog/present_again/other_kind", test_adw_dialog_present_again_other_kind);
++  g_test_add_func ("/Adwaita/Dialog/present_again/other_kind_at_once", test_adw_dialog_present_again_other_kind_at_once);
+ 
+   return g_test_run ();
+ }

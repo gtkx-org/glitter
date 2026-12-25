@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 15:04:04 +0100
+Subject: [PATCH] breakpoint-bin: Only delay the focus while the child is
+ hidden
+
+The first allocation leaves the child visible, but focus requests waited
+for the next frame there too and returned FALSE. A dialog then focused
+its sheet, or a scrolled window in it, and the delayed request could not
+always move the focus to the content from there.
+
+Packet: adw-breakpoint-first-focus
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-breakpoint-bin.c b/src/adw-breakpoint-bin.c
+index c68f4b79c6d838347d336f047d0ecc4931100b4e..ac6a2c9c2452aba6c8d6224fc03ce0ee92ea5b24 100644
+--- a/src/adw-breakpoint-bin.c
++++ b/src/adw-breakpoint-bin.c
+@@ -264,23 +264,11 @@ maybe_resize_tick_cb (GtkWidget        *widget,
+                       AdwBreakpointBin *self)
+ {
+   AdwBreakpointBinPrivate *priv = adw_breakpoint_bin_get_instance_private (self);
+-  int i;
+ 
+   priv->tick_cb_id = 0;
+ 
+   gtk_widget_queue_resize (GTK_WIDGET (self));
+ 
+-  for (i = 0; i < priv->delayed_focus->len; i++) {
+-    DelayedFocus *focus = &g_array_index (priv->delayed_focus, DelayedFocus, i);
+-
+-    if (focus->grab_focus)
+-      gtk_widget_grab_focus (GTK_WIDGET (widget));
+-    else
+-      adw_widget_focus_child (GTK_WIDGET (widget), focus->direction);
+-  }
+-
+-  g_array_remove_range (priv->delayed_focus, 0, priv->delayed_focus->len);
+-
+   return G_SOURCE_REMOVE;
+ }
+ 
+@@ -500,7 +488,7 @@ adw_breakpoint_bin_focus (GtkWidget        *widget,
+   AdwBreakpointBin *self = ADW_BREAKPOINT_BIN (widget);
+   AdwBreakpointBinPrivate *priv = adw_breakpoint_bin_get_instance_private (self);
+ 
+-  if (priv->tick_cb_id > 0) {
++  if (priv->child && !gtk_widget_get_child_visible (priv->child)) {
+     DelayedFocus focus;
+ 
+     focus.grab_focus = FALSE;
+@@ -520,7 +508,7 @@ adw_breakpoint_bin_grab_focus (GtkWidget *widget)
+   AdwBreakpointBin *self = ADW_BREAKPOINT_BIN (widget);
+   AdwBreakpointBinPrivate *priv = adw_breakpoint_bin_get_instance_private (self);
+ 
+-  if (priv->tick_cb_id > 0) {
++  if (priv->child && !gtk_widget_get_child_visible (priv->child)) {
+     DelayedFocus focus;
+ 
+     focus.grab_focus = TRUE;
+diff --git a/tests/test-breakpoint-bin.c b/tests/test-breakpoint-bin.c
+index 696d602b41e259eba698f8d01d9062c342c9bece..ee948f24656752798177f32dd7690ff0935b8b3e 100644
+--- a/tests/test-breakpoint-bin.c
++++ b/tests/test-breakpoint-bin.c
+@@ -103,14 +103,8 @@ test_adw_breakpoint_bin_first_focus (void)
+   AdwBreakpointBin *bin = ADW_BREAKPOINT_BIN (adw_breakpoint_bin_new ());
+   GtkWidget *window =
+     present_with_breakpoint (bin, adw_breakpoint_new (adw_breakpoint_condition_parse ("min-width: 1px")));
+-  gint64 start = g_get_monotonic_time ();
+-
+-  gtk_widget_grab_focus (GTK_WIDGET (bin));
+-
+-  while (!gtk_window_get_focus (GTK_WINDOW (window)) &&
+-         g_get_monotonic_time () - start < 5 * G_USEC_PER_SEC)
+-    g_main_context_iteration (NULL, FALSE);
+ 
++  g_assert_true (gtk_widget_grab_focus (GTK_WIDGET (bin)));
+   g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == adw_breakpoint_bin_get_child (bin));
+ 
+   gtk_window_destroy (GTK_WINDOW (window));
+diff --git a/tests/test-dialog.c b/tests/test-dialog.c
+index e06d7cb1f356263143cf5f0db60426ea82e3c944..664cb72cf297c533126dc752a2e95444c01adf3d 100644
+--- a/tests/test-dialog.c
++++ b/tests/test-dialog.c
+@@ -440,6 +440,36 @@ test_adw_dialog_destroy_parent_when_closed (void)
+   }
+ }
+ 
++static void
++test_adw_dialog_first_focus (void)
++{
++  AdwDialogPresentationMode modes[] = { ADW_DIALOG_AUTO, ADW_DIALOG_FLOATING, ADW_DIALOG_BOTTOM_SHEET };
++  int widths[] = { 360, 800 };
++  int i, j;
++
++  for (i = 0; i < G_N_ELEMENTS (modes); i++) {
++    for (j = 0; j < G_N_ELEMENTS (widths); j++) {
++      GtkWidget *window = adw_window_new ();
++      GtkWidget *scrolled_window = gtk_scrolled_window_new ();
++      GtkWidget *text_view = gtk_text_view_new ();
++      AdwDialog *dialog = g_object_ref_sink (adw_dialog_new ());
++
++      gtk_window_set_default_size (GTK_WINDOW (window), widths[j], 600);
++      gtk_window_present (GTK_WINDOW (window));
++
++      gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scrolled_window), text_view);
++      adw_dialog_set_child (dialog, scrolled_window);
++      adw_dialog_set_presentation_mode (dialog, modes[i]);
++      adw_dialog_present (dialog, window);
++      assert_shown (dialog, window);
++      g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == text_view);
++
++      gtk_window_destroy (GTK_WINDOW (window));
++      g_assert_finalize_object (dialog);
++    }
++  }
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -459,6 +489,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/Dialog/present_again/closed_at_once", test_adw_dialog_present_again_closed_at_once);
+   g_test_add_func ("/Adwaita/Dialog/present_again/window", test_adw_dialog_present_again_window);
+   g_test_add_func ("/Adwaita/Dialog/present_again/when_closed", test_adw_dialog_present_again_when_closed);
++  g_test_add_func ("/Adwaita/Dialog/first_focus", test_adw_dialog_first_focus);
+ 
+   return g_test_run ();
+ }
