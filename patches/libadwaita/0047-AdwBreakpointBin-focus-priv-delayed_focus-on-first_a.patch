@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Will Warner <willwwarner@proton.me>
+Date: Sun, 19 Apr 2026 10:46:52 -0400
+Subject: [PATCH] AdwBreakpointBin: focus priv->delayed_focus on
+ first_allocation
+
+Fixes: #1133
+
+The test is Glitter's.
+
+Packet: adw-breakpoint-first-focus
+Forwarded: not-needed
+Applied-Upstream: main, commit:3ab780baf34821737e22a07ede65f38e5a15a8fd
+
+diff --git a/src/adw-breakpoint-bin.c b/src/adw-breakpoint-bin.c
+index c0d235cd0950ea133d469212b66e39d87a839616..c68f4b79c6d838347d336f047d0ecc4931100b4e 100644
+--- a/src/adw-breakpoint-bin.c
++++ b/src/adw-breakpoint-bin.c
+@@ -264,11 +264,23 @@ maybe_resize_tick_cb (GtkWidget        *widget,
+                       AdwBreakpointBin *self)
+ {
+   AdwBreakpointBinPrivate *priv = adw_breakpoint_bin_get_instance_private (self);
++  int i;
+ 
+   priv->tick_cb_id = 0;
+ 
+   gtk_widget_queue_resize (GTK_WIDGET (self));
+ 
++  for (i = 0; i < priv->delayed_focus->len; i++) {
++    DelayedFocus *focus = &g_array_index (priv->delayed_focus, DelayedFocus, i);
++
++    if (focus->grab_focus)
++      gtk_widget_grab_focus (GTK_WIDGET (widget));
++    else
++      adw_widget_focus_child (GTK_WIDGET (widget), focus->direction);
++  }
++
++  g_array_remove_range (priv->delayed_focus, 0, priv->delayed_focus->len);
++
+   return G_SOURCE_REMOVE;
+ }
+ 
+diff --git a/tests/test-breakpoint-bin.c b/tests/test-breakpoint-bin.c
+index bcad7fc17fa787360a4770a3b19c3778c9f3ef39..696d602b41e259eba698f8d01d9062c342c9bece 100644
+--- a/tests/test-breakpoint-bin.c
++++ b/tests/test-breakpoint-bin.c
+@@ -78,6 +78,44 @@ test_adw_breakpoint_bin_keep_focus (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static GtkWidget *
++present_with_breakpoint (AdwBreakpointBin *bin,
++                         AdwBreakpoint    *breakpoint)
++{
++  GtkWidget *window = gtk_window_new ();
++
++  gtk_widget_set_size_request (GTK_WIDGET (bin), 200, 200);
++  adw_breakpoint_bin_set_child (bin, gtk_button_new ());
++  adw_breakpoint_bin_add_breakpoint (bin, breakpoint);
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (bin));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_window_set_focus (GTK_WINDOW (window), NULL);
++
++  while (!adw_breakpoint_bin_get_current_breakpoint (bin))
++    g_main_context_iteration (NULL, TRUE);
++
++  return window;
++}
++
++static void
++test_adw_breakpoint_bin_first_focus (void)
++{
++  AdwBreakpointBin *bin = ADW_BREAKPOINT_BIN (adw_breakpoint_bin_new ());
++  GtkWidget *window =
++    present_with_breakpoint (bin, adw_breakpoint_new (adw_breakpoint_condition_parse ("min-width: 1px")));
++  gint64 start = g_get_monotonic_time ();
++
++  gtk_widget_grab_focus (GTK_WIDGET (bin));
++
++  while (!gtk_window_get_focus (GTK_WINDOW (window)) &&
++         g_get_monotonic_time () - start < 5 * G_USEC_PER_SEC)
++    g_main_context_iteration (NULL, FALSE);
++
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == adw_breakpoint_bin_get_child (bin));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -87,6 +125,7 @@ main (int   argc,
+ 
+   g_test_add_func ("/Adwaita/BreakpointBin/child", test_adw_breakpoint_bin_child);
+   g_test_add_func ("/Adwaita/BreakpointBin/keep_focus", test_adw_breakpoint_bin_keep_focus);
++  g_test_add_func ("/Adwaita/BreakpointBin/first_focus", test_adw_breakpoint_bin_first_focus);
+ 
+   return g_test_run ();
+ }

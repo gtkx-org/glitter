@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 15:04:14 +0100
+Subject: [PATCH] dialog: Don't present in two windows at once
+
+adw_dialog_present() logged that another window already shows the dialog,
+and then added it to the second window anyway. That window did not show
+the dialog and could not be used. Leave the second window alone, as when
+the dialog would get a window of its own.
+
+Packet: adw-dialog-presented-for-two-windows
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-dialog.c b/src/adw-dialog.c
+index c1fa3b4077308c982301b16a5ac4d5519b009a75..30281ad5e9c14b09ec380bc342424488a664b028 100644
+--- a/src/adw-dialog.c
++++ b/src/adw-dialog.c
+@@ -2224,6 +2224,7 @@ adw_dialog_present (AdwDialog *self,
+                   G_OBJECT_TYPE_NAME (self), self,
+                   G_OBJECT_TYPE_NAME (proxy), proxy,
+                   G_OBJECT_TYPE_NAME (current_proxy), current_proxy);
++      return;
+     }
+   }
+ 
+diff --git a/tests/test-dialog.c b/tests/test-dialog.c
+index 664cb72cf297c533126dc752a2e95444c01adf3d..b46269456823cee4eb4ed9d9be138cb0e26d409d 100644
+--- a/tests/test-dialog.c
++++ b/tests/test-dialog.c
+@@ -470,6 +470,28 @@ test_adw_dialog_first_focus (void)
+   }
+ }
+ 
++static void
++test_adw_dialog_present_elsewhere (void)
++{
++  GtkWidget *windows[] = { adw_window_new (), adw_window_new () };
++  AdwDialog *dialog = g_object_ref_sink (adw_dialog_new ());
++
++  gtk_window_present (GTK_WINDOW (windows[0]));
++  gtk_window_present (GTK_WINDOW (windows[1]));
++  adw_dialog_present (dialog, windows[0]);
++
++  g_test_expect_message (ADW_LOG_DOMAIN, G_LOG_LEVEL_CRITICAL, "Cannot present*already presented*");
++  adw_dialog_present (dialog, windows[1]);
++  g_test_assert_expected_messages ();
++
++  g_assert_true (adw_window_get_visible_dialog (ADW_WINDOW (windows[0])) == dialog);
++  g_assert_null (adw_window_get_visible_dialog (ADW_WINDOW (windows[1])));
++
++  gtk_window_destroy (GTK_WINDOW (windows[0]));
++  gtk_window_destroy (GTK_WINDOW (windows[1]));
++  g_assert_finalize_object (dialog);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -490,6 +512,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/Dialog/present_again/window", test_adw_dialog_present_again_window);
+   g_test_add_func ("/Adwaita/Dialog/present_again/when_closed", test_adw_dialog_present_again_when_closed);
+   g_test_add_func ("/Adwaita/Dialog/first_focus", test_adw_dialog_first_focus);
++  g_test_add_func ("/Adwaita/Dialog/present_elsewhere", test_adw_dialog_present_elsewhere);
+ 
+   return g_test_run ();
+ }

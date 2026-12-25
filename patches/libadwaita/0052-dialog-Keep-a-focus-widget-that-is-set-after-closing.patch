@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 15:04:28 +0100
+Subject: [PATCH] dialog: Keep a focus widget that is set after closing
+
+A dialog that is closing followed the focus of its window. A focus widget
+that a "closed" handler set was lost when the handler presented the dialog
+again in a sheet, or when a dialog with a window of its own was presented
+later. A sheet also took the focus from the window it was closing in.
+
+Forget the focus widget when the dialog closes, and from then on only take
+one from adw_dialog_set_focus(), for the next time the dialog is presented.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3192
+Packet: adw-dialog-focus-set-in-closed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-dialog-host.c b/src/adw-dialog-host.c
+index 920725e0cf632ac1882ee93e67ccffa085abc7d9..ac7ef9fdee05b4d014f4d5792c27efb1fb0834a0 100644
+--- a/src/adw-dialog-host.c
++++ b/src/adw-dialog-host.c
+@@ -595,7 +595,6 @@ adw_dialog_host_present_dialog (AdwDialogHost *self,
+   }
+ 
+   closing = adw_dialog_get_closing (dialog);
+-  adw_dialog_set_closing (dialog, FALSE);
+ 
+   if (self->dialogs->len == 0) {
+     GtkWidget *focus = gtk_window_get_focus (GTK_WINDOW (root));
+@@ -615,6 +614,8 @@ adw_dialog_host_present_dialog (AdwDialogHost *self,
+     adw_dialog_set_shadowed (last_dialog, TRUE);
+   }
+ 
++  adw_dialog_set_closing (dialog, FALSE);
++
+   if (!closing) {
+     adw_dialog_set_callbacks (dialog,
+                               (GFunc) dialog_closing_cb,
+diff --git a/src/adw-dialog.c b/src/adw-dialog.c
+index 3857d6b2ee588103922a7b2899c3527c164d378a..f22cad55a396d5c2dc3c3c5b86ad604a2c5b5d3d 100644
+--- a/src/adw-dialog.c
++++ b/src/adw-dialog.c
+@@ -353,7 +353,13 @@ window_notify_focus_cb (AdwDialog  *self,
+                         GtkRoot    *root)
+ {
+   AdwDialogPrivate *priv = adw_dialog_get_instance_private (self);
+-  GtkWidget *focus = gtk_root_get_focus (root);
++  GtkWidget *focus;
++
++  /* The focus widget is for the next time the dialog is presented */
++  if (priv->closing)
++    return;
++
++  focus = gtk_root_get_focus (root);
+ 
+   if (focus && !gtk_widget_is_ancestor (focus, GTK_WIDGET (self)))
+     focus = NULL;
+@@ -619,6 +625,7 @@ unset_window (AdwDialog *self)
+ 
+   g_signal_handlers_disconnect_by_func (priv->window, window_close_request_cb, self);
+   g_signal_handlers_disconnect_by_func (priv->window, unset_window, self);
++  g_signal_handlers_disconnect_by_func (priv->window, window_notify_focus_cb, self);
+ 
+   g_clear_pointer (&priv->window_focus_binding, g_binding_unbind);
+   g_clear_pointer (&priv->window_default_binding, g_binding_unbind);
+@@ -627,6 +634,8 @@ unset_window (AdwDialog *self)
+   priv->window_close_controller = NULL;
+ 
+   priv->window = NULL;
++
++  set_focus (self, NULL);
+ }
+ 
+ static void
+@@ -661,15 +670,10 @@ close_window (AdwDialog *self)
+ static void
+ leave_last_window (AdwDialog *self)
+ {
+-  AdwDialogPrivate *priv = adw_dialog_get_instance_private (self);
+   GtkWidget *last_window = gtk_widget_get_parent (GTK_WIDGET (self));
+-  GtkWidget *focus = priv->focus_widget;
+-
+-  if (!last_window)
+-    return;
+ 
+-  clear_window (GTK_WINDOW (last_window));
+-  set_focus (self, focus);
++  if (last_window)
++    clear_window (GTK_WINDOW (last_window));
+ }
+ 
+ /* Takes the content out of the sheet the dialog was last shown in */
+@@ -1920,7 +1924,8 @@ adw_dialog_set_focus (AdwDialog *self,
+ 
+   priv = adw_dialog_get_instance_private (self);
+ 
+-  if (!gtk_widget_get_mapped (GTK_WIDGET (self)) || priv->tick_cb_id != 0) {
++  if (!gtk_widget_get_mapped (GTK_WIDGET (self)) || priv->tick_cb_id != 0 ||
++      priv->closing) {
+     set_focus (self, focus);
+     return;
+   }
+@@ -2374,6 +2379,9 @@ adw_dialog_set_closing (AdwDialog *self,
+   priv = adw_dialog_get_instance_private (self);
+ 
+   priv->closing = closing;
++
++  if (closing)
++    set_focus (self, NULL);
+ }
+ 
+ GtkWidget *
+diff --git a/tests/test-dialog.c b/tests/test-dialog.c
+index 3d2875d459bf5069c70cc63997426563e9a94a77..6ea2f04d25e347fb0403b1042ec911e6060a4bbe 100644
+--- a/tests/test-dialog.c
++++ b/tests/test-dialog.c
+@@ -358,8 +358,7 @@ test_adw_dialog_present_again_when_closed (void)
+     adw_dialog_close (dialog);
+     assert_shown (dialog, GTK_WIDGET (gtk_widget_get_root (GTK_WIDGET (dialog))));
+ 
+-    if (!ADW_IS_WINDOW (parents[i]))
+-      g_assert_true (adw_dialog_get_focus (dialog) == gtk_widget_get_last_child (box));
++    g_assert_true (adw_dialog_get_focus (dialog) == gtk_widget_get_last_child (box));
+ 
+     adw_dialog_force_close (dialog);
+     wait_for_closed (dialog);
+@@ -573,6 +572,57 @@ test_adw_dialog_present_again_other_kind_at_once (void)
+   g_object_set (gtk_settings_get_default (), "gtk-enable-animations", animations, NULL);
+ }
+ 
++static void
++set_last_focus_cb (AdwDialog *dialog)
++{
++  adw_dialog_set_focus (dialog, gtk_widget_get_last_child (adw_dialog_get_child (dialog)));
++}
++
++static void
++test_adw_dialog_set_focus_when_closed (void)
++{
++  GtkWidget *parents[] = { adw_window_new (), gtk_window_new () };
++  int i;
++
++  for (i = 0; i < G_N_ELEMENTS (parents); i++) {
++    AdwDialog *dialog = g_object_ref_sink (adw_dialog_new ());
++    GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++    GtkWidget *button = gtk_button_new ();
++
++    gtk_box_append (GTK_BOX (box), gtk_button_new ());
++    gtk_box_append (GTK_BOX (box), gtk_button_new ());
++    adw_dialog_set_child (dialog, box);
++
++    if (ADW_IS_WINDOW (parents[i]))
++      adw_window_set_content (ADW_WINDOW (parents[i]), button);
++    else
++      gtk_window_set_child (GTK_WINDOW (parents[i]), button);
++
++    gtk_window_present (GTK_WINDOW (parents[i]));
++    gtk_widget_grab_focus (button);
++    adw_dialog_present (dialog, parents[i]);
++    assert_shown (dialog, GTK_WIDGET (gtk_widget_get_root (GTK_WIDGET (dialog))));
++
++    g_signal_connect (dialog, "closed", G_CALLBACK (set_last_focus_cb), NULL);
++    adw_dialog_close (dialog);
++
++    /* The dialog doesn't take the focus while it's closing */
++    g_assert_true (gtk_window_get_focus (GTK_WINDOW (parents[i])) == button);
++
++    wait_for_closed (dialog);
++    g_assert_true (gtk_window_get_focus (GTK_WINDOW (parents[i])) == button);
++
++    adw_dialog_present (dialog, parents[i]);
++    assert_shown (dialog, GTK_WIDGET (gtk_widget_get_root (GTK_WIDGET (dialog))));
++    g_assert_true (adw_dialog_get_focus (dialog) == gtk_widget_get_last_child (box));
++
++    adw_dialog_force_close (dialog);
++    wait_for_closed (dialog);
++    gtk_window_destroy (GTK_WINDOW (parents[i]));
++    g_assert_finalize_object (dialog);
++  }
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -596,6 +646,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/Dialog/present_elsewhere", test_adw_dialog_present_elsewhere);
+   g_test_add_func ("/Adwaita/Dialog/present_again/other_kind", test_adw_dialog_present_again_other_kind);
+   g_test_add_func ("/Adwaita/Dialog/present_again/other_kind_at_once", test_adw_dialog_present_again_other_kind_at_once);
++  g_test_add_func ("/Adwaita/Dialog/set_focus_when_closed", test_adw_dialog_set_focus_when_closed);
+ 
+   return g_test_run ();
+ }
