@@ -10,6 +10,8 @@ A removed breakpoint that is the current one is now unapplied right away
 instead of on the next allocation, and the bin stops following the
 condition of its breakpoints when it goes away.
 
+A caller that unreffed a breakpoint after removing it must no longer do so.
+
 The commit is main's "breakpoint-bin: Fix breakpoint leaks". The tests are
 Glitter's.
 
