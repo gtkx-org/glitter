@@ -35,7 +35,7 @@ with_meson() {
   shift 3
   unpack "$source"
   rm -rf "$build"
-  meson setup "$build" "/work/src/$source" --prefix="$to" --libdir=lib --buildtype=plain --wrap-mode=nodownload "$@"
+  meson setup "$build" "/work/src/$source" --prefix="$to" --libdir=lib --buildtype=release --optimization=2 --wrap-mode=nodownload "$@"
   ninja -C "$build" -j "$jobs"
   meson install -C "$build" --no-rebuild
 }
