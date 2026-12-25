@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 07:05:23 +0100
+Subject: [PATCH] menusectionbox: Remove submenu pages with their entry
+
+When the entry of the open submenu was removed, its page went away
+and the menu showed no page at all. The pages of submenus in a
+removed section, or in a removed submenu, stayed in the menu.
+
+Remove all pages that belong to the removed entries, and go back to
+the page of the removed entry if one of them is shown.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3158
+Packet: gtk-menu-remove-open-submenu
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmenusectionbox.c b/gtk/gtkmenusectionbox.c
+index 2d6aaf54ddc67fe92e31b6f7d2a46a15555b109c..f66541cdbcfeee60727f867a0cca7c3432f12825 100644
+--- a/gtk/gtkmenusectionbox.c
++++ b/gtk/gtkmenusectionbox.c
+@@ -206,13 +206,43 @@ gtk_popover_item_activate (GtkWidget *button,
+     }
+ }
+ 
++/* A submenu page belongs to its entry, wherever that entry is inside
++ * the removed widget: in a section, or in the page of another submenu
++ */
++static void
++collect_submenu_pages (GtkWidget *widget,
++                       GPtrArray *pages)
++{
++  if (GTK_IS_MENU_SECTION_BOX (widget))
++    {
++      GtkMenuSectionBox *box = GTK_MENU_SECTION_BOX (widget);
++      GtkWidget *child;
++
++      for (child = gtk_widget_get_first_child (GTK_WIDGET (box->item_box));
++           child != NULL;
++           child = gtk_widget_get_next_sibling (child))
++        collect_submenu_pages (child, pages);
++    }
++  else
++    {
++      GtkWidget *page = g_object_get_data (G_OBJECT (widget), "submenu-page");
++
++      if (page != NULL)
++        {
++          g_ptr_array_add (pages, page);
++          collect_submenu_pages (page, pages);
++        }
++    }
++}
++
+ static void
+ gtk_menu_section_box_remove_func (int      position,
+                                   gpointer user_data)
+ {
+   GtkMenuSectionBox *box = user_data;
+-  GtkMenuTrackerItem *item;
++  GtkWidget *stack;
+   GtkWidget *widget;
++  GPtrArray *pages;
+   int pos;
+ 
+   for (widget = gtk_widget_get_first_child (GTK_WIDGET (box->item_box)), pos = 0;
+@@ -223,20 +253,27 @@ gtk_menu_section_box_remove_func (int      position,
+         break;
+     }
+ 
+-  item = g_object_get_data (G_OBJECT (widget), "GtkMenuTrackerItem");
+-  if (gtk_menu_tracker_item_get_has_link (item, G_MENU_LINK_SUBMENU))
+-    {
+-      GtkWidget *stack, *subbox;
+-
+-      stack = gtk_widget_get_ancestor (GTK_WIDGET (box->toplevel), GTK_TYPE_STACK);
+-      subbox = gtk_stack_get_child_by_name (GTK_STACK (stack), gtk_menu_tracker_item_get_label (item));
+-      if (subbox != NULL)
+-        gtk_stack_remove (GTK_STACK (stack), subbox);
+-    }
++  pages = g_ptr_array_new ();
++  collect_submenu_pages (widget, pages);
+ 
+   gtk_box_remove (GTK_BOX (box->item_box), widget);
+ 
+   gtk_menu_section_box_schedule_separator_sync (box);
++
++  stack = gtk_widget_get_ancestor (GTK_WIDGET (box->toplevel), GTK_TYPE_STACK);
++
++  /* Notify when the menu has its final contents */
++  g_object_freeze_notify (G_OBJECT (stack));
++
++  if (g_ptr_array_find (pages, gtk_stack_get_visible_child (GTK_STACK (stack)), NULL))
++    gtk_stack_set_visible_child (GTK_STACK (stack), GTK_WIDGET (box->toplevel));
++
++  for (guint i = 0; i < pages->len; i++)
++    gtk_stack_remove (GTK_STACK (stack), g_ptr_array_index (pages, i));
++
++  g_ptr_array_unref (pages);
++
++  g_object_thaw_notify (G_OBJECT (stack));
+ }
+ 
+ static gboolean
+@@ -629,6 +666,8 @@ gtk_menu_section_box_new_submenu (GtkMenuTrackerItem *item,
+   g_signal_connect_object (focus, "clicked", G_CALLBACK (open_submenu), button, G_CONNECT_DEFAULT);
+   g_signal_connect_object (button, "clicked", G_CALLBACK (close_submenu), focus, G_CONNECT_DEFAULT);
+ 
++  g_object_set_data (G_OBJECT (focus), "submenu-page", box);
++
+   gtk_stack_add_named (GTK_STACK (gtk_widget_get_ancestor (GTK_WIDGET (toplevel), GTK_TYPE_STACK)),
+                        GTK_WIDGET (box), gtk_menu_tracker_item_get_label (item));
+ 
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index efd803739b8bad6787001e45a4c922b11afbc287..34c108016f329c3e49d30b417a8d74e492ddf487 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -266,6 +266,16 @@ click_button (GtkWidget  *popover,
+   g_signal_emit_by_name (button, "clicked");
+ }
+ 
++static void
++assert_focus_inside (GtkWidget *popover)
++{
++  GtkWidget *focus;
++
++  focus = gtk_root_get_focus (gtk_widget_get_root (popover));
++  g_assert_nonnull (focus);
++  g_assert_true (gtk_widget_is_ancestor (focus, popover));
++}
++
+ /* Check that a button of a menu that something still holds
+  * a reference on no longer does anything
+  */
+@@ -298,6 +308,98 @@ test_held_button (gconstpointer data)
+   g_object_unref (model);
+ }
+ 
++typedef struct
++{
++  gboolean open_nested;
++  int remove_from;
++  gboolean insert_again;
++  const char *visible;
++  guint n_pages;
++} RemoveTest;
++
++enum
++{
++  FROM_MENU,
++  FROM_SECTION,
++  FROM_SUBMENU,
++};
++
++static const RemoveTest remove_entry = { FALSE, FROM_SECTION, FALSE, "main", 2 };
++static const RemoveTest remove_parent_entry = { TRUE, FROM_SECTION, FALSE, "main", 2 };
++static const RemoveTest remove_nested_entry = { TRUE, FROM_SUBMENU, FALSE, "Open", 3 };
++static const RemoveTest remove_section = { FALSE, FROM_MENU, FALSE, "main", 1 };
++static const RemoveTest replace_section = { TRUE, FROM_MENU, TRUE, "main", 4 };
++
++static void
++visible_submenu_changed (GtkPopoverMenu *popover,
++                         GParamSpec     *pspec,
++                         GPtrArray      *names)
++{
++  char *name;
++
++  g_object_get (popover, "visible-submenu", &name, NULL);
++  g_ptr_array_add (names, name);
++}
++
++static void
++test_remove_open_submenu (gconstpointer data)
++{
++  const RemoveTest *test = data;
++  GMenu *model;
++  GMenuModel *section, *submenu;
++  GtkWidget *popover, *stack;
++  GtkSelectionModel *pages;
++  GPtrArray *names;
++
++  model = create_model ();
++  popover = open_menu (model, GTK_POPOVER_MENU_SLIDING);
++  stack = gtk_widget_get_ancestor (find_button (popover, "First"), GTK_TYPE_STACK);
++
++  click_button (popover, "Open");
++  if (test->open_nested)
++    click_button (popover, "Nested");
++
++  names = g_ptr_array_new_with_free_func (g_free);
++  g_signal_connect (popover, "notify::visible-submenu", G_CALLBACK (visible_submenu_changed), names);
++
++  section = g_menu_model_get_item_link (G_MENU_MODEL (model), 1, G_MENU_LINK_SECTION);
++  submenu = g_menu_model_get_item_link (section, 0, G_MENU_LINK_SUBMENU);
++
++  switch (test->remove_from)
++    {
++    case FROM_MENU:
++      g_menu_remove (model, 1);
++      break;
++    case FROM_SECTION:
++      g_menu_remove (G_MENU (section), 0);
++      break;
++    case FROM_SUBMENU:
++      g_menu_remove (G_MENU (submenu), 1);
++      break;
++    default:
++      g_assert_not_reached ();
++    }
++
++  if (test->insert_again)
++    insert_section (model);
++
++  g_assert_cmpuint (names->len, ==, 1);
++  g_assert_cmpstr (g_ptr_array_index (names, 0), ==, test->visible);
++  g_assert_cmpstr (gtk_stack_get_visible_child_name (GTK_STACK (stack)), ==, test->visible);
++
++  pages = gtk_stack_get_pages (GTK_STACK (stack));
++  g_assert_cmpuint (g_list_model_get_n_items (G_LIST_MODEL (pages)), ==, test->n_pages);
++  g_object_unref (pages);
++
++  assert_focus_inside (popover);
++
++  g_object_unref (submenu);
++  g_object_unref (section);
++  close_menu (popover);
++  g_ptr_array_unref (names);
++  g_object_unref (model);
++}
++
+ static void
+ stop (gpointer data)
+ {
+@@ -369,6 +471,11 @@ main (int argc, char *argv[])
+   g_test_add_func ("/popover/menu/iconic-markup", test_iconic_markup);
+   g_test_add_data_func ("/popover/menu/held-button/entry", GINT_TO_POINTER (FALSE), test_held_button);
+   g_test_add_data_func ("/popover/menu/held-button/title", GINT_TO_POINTER (TRUE), test_held_button);
++  g_test_add_data_func ("/popover/menu/remove-open-submenu/entry", &remove_entry, test_remove_open_submenu);
++  g_test_add_data_func ("/popover/menu/remove-open-submenu/parent-entry", &remove_parent_entry, test_remove_open_submenu);
++  g_test_add_data_func ("/popover/menu/remove-open-submenu/nested-entry", &remove_nested_entry, test_remove_open_submenu);
++  g_test_add_data_func ("/popover/menu/remove-open-submenu/section", &remove_section, test_remove_open_submenu);
++  g_test_add_data_func ("/popover/menu/remove-open-submenu/replaced-section", &replace_section, test_remove_open_submenu);
+   g_test_add_data_func ("/popover/grow/box", GSIZE_TO_POINTER (GTK_TYPE_BOX), test_grow);
+   g_test_add_data_func ("/popover/grow/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_grow);
+   g_test_add_data_func ("/popover/grow/text-view", GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_grow);

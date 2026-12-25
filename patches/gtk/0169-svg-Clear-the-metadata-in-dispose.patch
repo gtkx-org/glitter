@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matthias Clasen <mclasen@redhat.com>
+Date: Thu, 9 Apr 2026 20:08:48 -0400
+Subject: [PATCH] svg: Clear the metadata in dispose
+
+Use g_clear_pointer for author, license, description, keywords,
+and state_names. Also free self->resource.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9788>
+
+The test is Glitter's.
+
+Packet: gtk-svg-dispose-metadata
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9788
+Applied-Upstream: main, commit:3a50877eca799069753e95f9d769ce2c7fa9c0f0
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index 64be702a49a1a6885d07c7d6d4766825c7fd4e05..bb4632fdad8bcd8c1059c379c7028b3e36c66fc4 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -24518,12 +24518,13 @@ gtk_svg_dispose (GObject *object)
+ 
+   g_clear_object (&self->clock);
+ 
+-  g_free (self->author);
+-  g_free (self->license);
+-  g_free (self->description);
+-  g_free (self->keywords);
++  g_clear_pointer (&self->author, g_free);
++  g_clear_pointer (&self->license, g_free);
++  g_clear_pointer (&self->description, g_free);
++  g_clear_pointer (&self->keywords, g_free);
++  g_clear_pointer (&self->resource, g_free);
+ 
+-  g_strfreev (self->state_names);
++  g_clear_pointer (&self->state_names, g_strfreev);
+ 
+   G_OBJECT_CLASS (gtk_svg_parent_class)->dispose (object);
+ }
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index 51cddb68e4a16551b0fb85687465ef4f1a97780f..16d2e9e850abaf0ea7c4286b40031b42cbc46300 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -80,6 +80,33 @@ test_frame_clock_replaced (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_dispose_twice (void)
++{
++  const char *data =
++    "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
++      "<metadata>"
++        "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'"
++                " xmlns:cc='http://creativecommons.org/ns#'"
++                " xmlns:dc='http://purl.org/dc/elements/1.1/'>"
++          "<cc:Work>"
++            "<dc:description>A square</dc:description>"
++          "</cc:Work>"
++        "</rdf:RDF>"
++      "</metadata>"
++      "<rect width='16' height='16'/>"
++    "</svg>";
++  GBytes *bytes;
++  GtkSvg *svg;
++
++  bytes = g_bytes_new_static (data, strlen (data));
++  svg = gtk_svg_new_from_bytes (bytes);
++  g_bytes_unref (bytes);
++
++  g_object_run_dispose (G_OBJECT (svg));
++  g_assert_finalize_object (svg);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -87,6 +114,7 @@ main (int argc, char *argv[])
+ 
+   g_test_add_func ("/svg/frame-clock/destroyed", test_frame_clock_destroyed);
+   g_test_add_func ("/svg/frame-clock/replaced", test_frame_clock_replaced);
++  g_test_add_func ("/svg/dispose-twice", test_dispose_twice);
+ 
+   return g_test_run ();
+ }
