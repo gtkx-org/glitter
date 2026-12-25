@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 23:22:37 +0100
+Subject: [PATCH] window: Allow unsetting the startup ID
+
+NULL is the default of the property. A window without an identifier has
+nothing to pass on to its surface, so only the identifier is dropped.
+
+Packet: gtk-window-unset-startup-id
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index 377d8efcf1c769e8967a412bab11c844f2d41393..cf3da889151cfd5b6163eee38d40987ad7abf278 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -5464,7 +5464,8 @@ G_GNUC_END_IGNORE_DEPRECATIONS
+ /**
+  * gtk_window_set_startup_id:
+  * @window: a window
+- * @startup_id: a string with startup-notification identifier
++ * @startup_id: (nullable): a string with startup-notification identifier,
++ *   or `NULL` to unset it
+  *
+  * Sets the startup notification ID.
+  *
+@@ -5496,7 +5497,7 @@ gtk_window_set_startup_id (GtkWindow   *window,
+   g_free (priv->startup_id);
+   priv->startup_id = g_strdup (startup_id);
+ 
+-  if (_gtk_widget_get_realized (widget))
++  if (priv->startup_id != NULL && _gtk_widget_get_realized (widget))
+     {
+       guint32 timestamp = extract_time_from_startup_id (priv->startup_id);
+ 
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index a1cd8a9f433a14126b16145ca50da3c44c53c88d..5f6e16a0344be568aed288db3ac114b3f46bf0b9 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -601,6 +601,22 @@ test_drag_icon_empty (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_window_unset_startup_id (void)
++{
++  GtkWidget *window = gtk_window_new ();
++
++  gtk_window_set_startup_id (GTK_WINDOW (window), "startup");
++  gtk_window_present (GTK_WINDOW (window));
++
++  gtk_window_set_startup_id (GTK_WINDOW (window), "startup");
++  gtk_window_set_startup_id (GTK_WINDOW (window), NULL);
++  gtk_window_present (GTK_WINDOW (window));
++  g_assert_true (gtk_widget_get_mapped (window));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -611,6 +627,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/popover/popup-without-focus", test_popover_popup_without_focus);
+   g_test_add_func ("/regression/popover/activate-default-without-focus", test_popover_activate_default_without_focus);
+   g_test_add_func ("/regression/window/default-finalized", test_window_default_finalized);
++  g_test_add_func ("/regression/window/unset-startup-id", test_window_unset_startup_id);
+   g_test_add_func ("/regression/popover/child-after-dispose", test_popover_child_after_dispose);
+   g_test_add_func ("/regression/menubutton/child-after-dispose", test_menu_button_child_after_dispose);
+   g_test_add_func ("/regression/menubutton/dispose-callback", test_menu_button_dispose_callback);

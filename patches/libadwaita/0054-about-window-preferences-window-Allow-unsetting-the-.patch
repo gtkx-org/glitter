@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 23:27:16 +0100
+Subject: [PATCH] about-window, preferences-window: Allow unsetting the title
+
+A window has no title by default, while a navigation page needs one. Use
+an empty title for the page then, like AdwAboutDialog and
+AdwPreferencesDialog do.
+
+Packet: adw-window-unset-title
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-about-window.c b/src/adw-about-window.c
+index 8db7fd09c563464f0f92be934dca660bdf3daa9f..b277ae2a744a11245c0dca77e9a98c517ff58e60 100644
+--- a/src/adw-about-window.c
++++ b/src/adw-about-window.c
+@@ -1344,6 +1344,13 @@ save_debug_info_shortcut_cb (GtkWidget *widget,
+   return GDK_EVENT_STOP;
+ }
+ 
++static char *
++get_page_title (gpointer    user_data,
++                const char *title)
++{
++  return g_strdup (title ? title : "");
++}
++
+ static void
+ adw_about_window_class_init (AdwAboutWindowClass *klass)
+ {
+@@ -1881,6 +1888,7 @@ adw_about_window_class_init (AdwAboutWindowClass *klass)
+   gtk_widget_class_bind_template_callback (widget_class, activate_link_cb);
+   gtk_widget_class_bind_template_callback (widget_class, row_activate_link_cb);
+   gtk_widget_class_bind_template_callback (widget_class, legal_showing_cb);
++  gtk_widget_class_bind_template_callback (widget_class, get_page_title);
+ 
+   gtk_widget_class_install_action (widget_class, "about.copy-property", "s",
+                                    (GtkWidgetActionActivateFunc) copy_property_cb);
+diff --git a/src/adw-about-window.ui b/src/adw-about-window.ui
+index 5a433766a4d702f3881f92718ece168755894825..7d7ba72a6e71e7e4fd88994fd327d87cb6569fac 100644
+--- a/src/adw-about-window.ui
++++ b/src/adw-about-window.ui
+@@ -17,7 +17,11 @@
+           <object class="AdwNavigationView" id="navigation_view">
+             <child>
+               <object class="AdwNavigationPage">
+-                <property name="title" bind-source="AdwAboutWindow" bind-property="title" bind-flags="sync-create"/>
++                <binding name="title">
++                  <closure function="get_page_title" type="gchararray">
++                    <lookup name="title">AdwAboutWindow</lookup>
++                  </closure>
++                </binding>
+                 <property name="child">
+                   <object class="AdwToolbarView">
+                     <child type="top">
+diff --git a/src/adw-preferences-window.c b/src/adw-preferences-window.c
+index 892be23013e0c8f1fa1901f50282d0ebf33cc8c0..f00513e255c1536b89a9b31c922b59b1b7f4cb9e 100644
+--- a/src/adw-preferences-window.c
++++ b/src/adw-preferences-window.c
+@@ -555,6 +555,13 @@ close_cb (GtkWidget *widget,
+   return GDK_EVENT_STOP;
+ }
+ 
++static char *
++get_page_title (gpointer    user_data,
++                const char *title)
++{
++  return g_strdup (title ? title : "");
++}
++
+ static void
+ adw_preferences_window_class_init (AdwPreferencesWindowClass *klass)
+ {
+@@ -670,6 +677,7 @@ adw_preferences_window_class_init (AdwPreferencesWindowClass *klass)
+   gtk_widget_class_bind_template_callback (widget_class, search_results_unmap);
+   gtk_widget_class_bind_template_callback (widget_class, stop_search_cb);
+   gtk_widget_class_bind_template_callback (widget_class, search_activated_cb);
++  gtk_widget_class_bind_template_callback (widget_class, get_page_title);
+ }
+ 
+ static GListModel *
+diff --git a/src/adw-preferences-window.ui b/src/adw-preferences-window.ui
+index 53830293a742b65a59033b8c07d924670372f149..fe1920f33b6f697d0959c4437ffdc5597b75f98b 100644
+--- a/src/adw-preferences-window.ui
++++ b/src/adw-preferences-window.ui
+@@ -24,7 +24,11 @@
+               <object class="AdwNavigationView" id="subpages_nav_view">
+                 <child>
+                   <object class="AdwNavigationPage">
+-                    <property name="title" bind-source="AdwPreferencesWindow" bind-property="title" bind-flags="sync-create"/>
++                    <binding name="title">
++                      <closure function="get_page_title" type="gchararray">
++                        <lookup name="title">AdwPreferencesWindow</lookup>
++                      </closure>
++                    </binding>
+                     <property name="child">
+                       <object class="AdwBreakpointBin" id="breakpoint_bin">
+                         <property name="width-request">360</property>
+diff --git a/tests/test-about-window.c b/tests/test-about-window.c
+index ed0aa9d4dd74adf483220a709c87fab91030d2e4..2c4028f0598278f18178b554be262f0e52fa0002 100644
+--- a/tests/test-about-window.c
++++ b/tests/test-about-window.c
+@@ -139,6 +139,22 @@ test_adw_about_window_create (void)
+   g_assert_finalize_object (window);
+ }
+ 
++static void
++test_adw_about_window_unset_title (void)
++{
++  GtkWindow *window = GTK_WINDOW (adw_about_window_new ());
++
++  g_assert_nonnull (window);
++
++  gtk_window_set_title (window, NULL);
++  g_assert_null (gtk_window_get_title (window));
++
++  gtk_window_set_title (window, "Title");
++  g_assert_cmpstr (gtk_window_get_title (window), ==, "Title");
++
++  g_assert_finalize_object (window);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -153,6 +169,7 @@ main (int   argc,
+ 
+   g_test_add_func ("/Adwaita/AboutWindow/create", test_adw_about_window_create);
+   g_test_add_func ("/Adwaita/AboutWindow/from_appdata", test_adw_about_window_from_appdata);
++  g_test_add_func ("/Adwaita/AboutWindow/unset_title", test_adw_about_window_unset_title);
+ 
+   return g_test_run ();
+ }
+diff --git a/tests/test-preferences-window.c b/tests/test-preferences-window.c
+index 11f3d647e615e14d802f981ff1ffa31b12e5290d..9e3b1096e6aadebc1314ff44f3bcc0d786f562db 100644
+--- a/tests/test-preferences-window.c
++++ b/tests/test-preferences-window.c
+@@ -45,6 +45,22 @@ test_adw_preferences_window_add_toast (void)
+   g_assert_finalize_object (toast);
+ }
+ 
++static void
++test_adw_preferences_window_unset_title (void)
++{
++  GtkWindow *window = GTK_WINDOW (adw_preferences_window_new ());
++
++  g_assert_nonnull (window);
++
++  gtk_window_set_title (window, NULL);
++  g_assert_null (gtk_window_get_title (window));
++
++  gtk_window_set_title (window, "Title");
++  g_assert_cmpstr (gtk_window_get_title (window), ==, "Title");
++
++  g_assert_finalize_object (window);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -54,6 +70,7 @@ main (int   argc,
+ 
+   g_test_add_func("/Adwaita/PreferencesWindow/add_remove", test_adw_preferences_window_add_remove);
+   g_test_add_func("/Adwaita/PreferencesWindow/add_toast", test_adw_preferences_window_add_toast);
++  g_test_add_func("/Adwaita/PreferencesWindow/unset_title", test_adw_preferences_window_unset_title);
+ 
+   return g_test_run();
+ }

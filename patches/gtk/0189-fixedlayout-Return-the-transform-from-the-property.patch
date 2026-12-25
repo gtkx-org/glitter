@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 23:22:57 +0100
+Subject: [PATCH] fixedlayout: Return the transform from the property
+
+GtkFixedLayoutChild:transform now has the same value as
+gtk_fixed_layout_child_get_transform().
+
+Packet: gtk-fixed-child-transform-property
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfixedlayout.c b/gtk/gtkfixedlayout.c
+index 995575d6d376f8c7e1ad36f185604825c5ca85e0..cf37dc8865b595bff8432cdefb387ff9ab6c492d 100644
+--- a/gtk/gtkfixedlayout.c
++++ b/gtk/gtkfixedlayout.c
+@@ -123,7 +123,7 @@ gtk_fixed_layout_child_get_property (GObject    *gobject,
+   switch (prop_id)
+     {
+     case PROP_CHILD_TRANSFORM:
+-      g_value_set_boxed (value, &self->transform);
++      g_value_set_boxed (value, self->transform);
+       break;
+ 
+     default:
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 5f6e16a0344be568aed288db3ac114b3f46bf0b9..99f8c4891c53293562f9aaa62cab76f0ca562869 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -617,6 +617,28 @@ test_window_unset_startup_id (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_fixed_child_transform (void)
++{
++  GtkWidget *fixed = g_object_ref_sink (gtk_fixed_new ());
++  GtkWidget *child = gtk_label_new ("Child");
++  GtkLayoutChild *layout_child;
++  GskTransform *transform;
++
++  gtk_fixed_put (GTK_FIXED (fixed), child, 10, 20);
++  layout_child = gtk_layout_manager_get_layout_child (gtk_widget_get_layout_manager (fixed), child);
++
++  g_object_get (layout_child, "transform", &transform, NULL);
++  g_assert_true (transform == gtk_fixed_layout_child_get_transform (GTK_FIXED_LAYOUT_CHILD (layout_child)));
++  gsk_transform_unref (transform);
++
++  gtk_fixed_set_child_transform (GTK_FIXED (fixed), child, NULL);
++  g_object_get (layout_child, "transform", &transform, NULL);
++  g_assert_null (transform);
++
++  g_object_unref (fixed);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -638,6 +660,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/shortcutswindow/replaced-child", test_shortcuts_window_replaced_child);
+   g_test_add_func ("/regression/notebook/reshow-tabs", test_notebook_reshow_tabs);
+   g_test_add_func ("/regression/dragicon/empty", test_drag_icon_empty);
++  g_test_add_func ("/regression/fixed/child-transform", test_fixed_child_transform);
+   g_test_add_func ("/regression/headerbar/set-after-dispose", test_header_bar_set_after_dispose);
+   g_test_add_func ("/regression/expander/set-after-dispose", test_expander_set_after_dispose);
+   g_test_add_func ("/regression/calendar/set-after-dispose", test_calendar_set_after_dispose);

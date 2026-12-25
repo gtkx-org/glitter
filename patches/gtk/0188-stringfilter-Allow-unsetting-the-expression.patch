@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 23:22:37 +0100
+Subject: [PATCH] stringfilter: Allow unsetting the expression
+
+The setter is documented to take NULL. A filter without an expression
+matches nothing while it has a search term, as one that is created
+without an expression does.
+
+Packet: gtk-string-filter-unset-expression
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkstringfilter.c b/gtk/gtkstringfilter.c
+index 0942314cb2fcb1cf9f009314218fc77f2bc6a561..8884c729a7c875dfd0bfb81ed84856200ae13659 100644
+--- a/gtk/gtkstringfilter.c
++++ b/gtk/gtkstringfilter.c
+@@ -416,7 +416,8 @@ gtk_string_filter_set_expression (GtkStringFilter *self,
+     return;
+ 
+   g_clear_pointer (&self->expression, gtk_expression_unref);
+-  self->expression = gtk_expression_ref (expression);
++  if (expression)
++    self->expression = gtk_expression_ref (expression);
+ 
+   if (gtk_string_filter_has_search (self))
+     gtk_filter_changed (GTK_FILTER (self), GTK_FILTER_CHANGE_DIFFERENT_REWATCH);
+diff --git a/testsuite/gtk/filter.c b/testsuite/gtk/filter.c
+index 12547cd5042ef017e1e4a45fc1d4925a6c6831e4..d4ef92aaf4de3792411300410f5553ecc16fe031 100644
+--- a/testsuite/gtk/filter.c
++++ b/testsuite/gtk/filter.c
+@@ -320,6 +320,10 @@ test_string_properties (void)
+   gtk_string_filter_set_match_mode (GTK_STRING_FILTER (filter), GTK_STRING_FILTER_MATCH_MODE_SUBSTRING);
+   assert_model (model, "13 113 213 313 413 513 613 713 813 913");
+ 
++  gtk_string_filter_set_expression (GTK_STRING_FILTER (filter), NULL);
++  g_assert_null (gtk_string_filter_get_expression (GTK_STRING_FILTER (filter)));
++  assert_model (model, "");
++
+   g_object_unref (model);
+   g_object_unref (filter);
+ }

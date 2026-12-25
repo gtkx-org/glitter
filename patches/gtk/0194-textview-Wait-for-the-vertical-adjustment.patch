@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 23:26:22 +0100
+Subject: [PATCH] textview: Wait for the vertical adjustment
+
+A text view that is created with a horizontal adjustment of its own, and
+no vertical one, gets the horizontal one first. Updating both then read
+the vertical one before it was there.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3231
+Packet: gtk-text-view-single-adjustment
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 7c90100a4bec7277c8db858a6b3532142d4aab10..2c071341c8f08a4a1a054ed49a5ab7f7d42ad161 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -3094,7 +3094,10 @@ gtk_text_view_update_adjustments (GtkTextView *text_view)
+       priv->height = height;
+ 
+       gtk_text_view_set_hadjustment_values (text_view);
+-      gtk_text_view_set_vadjustment_values (text_view);
++
++      /* The horizontal adjustment is set first during construction */
++      if (priv->vadjustment)
++        gtk_text_view_set_vadjustment_values (text_view);
+     }
+ }
+ 
+diff --git a/testsuite/gtk/textview.c b/testsuite/gtk/textview.c
+index 93ef7cca0a386648989e46d7f3f7fdd2f5944b1f..059e6429519525a3f3010b9600210b41dc4126df 100644
+--- a/testsuite/gtk/textview.c
++++ b/testsuite/gtk/textview.c
+@@ -134,12 +134,43 @@ test_change_in_snapshot (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_single_adjustment (gconstpointer data)
++{
++  const char *property = data;
++  GtkAdjustment *adjustment, *hadjustment, *vadjustment;
++  GtkWidget *window, *view;
++
++  adjustment = g_object_ref_sink (gtk_adjustment_new (5, 0, 100, 1, 10, 10));
++  view = g_object_new (GTK_TYPE_TEXT_VIEW, property, adjustment, NULL);
++  hadjustment = gtk_scrollable_get_hadjustment (GTK_SCROLLABLE (view));
++  vadjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (view));
++  g_assert_true (GTK_IS_ADJUSTMENT (hadjustment));
++  g_assert_true (GTK_IS_ADJUSTMENT (vadjustment));
++  g_assert_true (hadjustment != vadjustment);
++  g_assert_true (adjustment == (g_str_equal (property, "hadjustment") ? hadjustment : vadjustment));
++
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 300);
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (view);
++
++  g_assert_cmpfloat (gtk_adjustment_get_page_size (hadjustment), >, 0);
++  g_assert_cmpfloat (gtk_adjustment_get_page_size (vadjustment), >, 0);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (adjustment);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+   gtk_test_init (&argc, &argv);
+ 
+   g_test_add_func ("/textview/change-in-snapshot", test_change_in_snapshot);
++  g_test_add_data_func ("/textview/single-adjustment/horizontal", "hadjustment", test_single_adjustment);
++  g_test_add_data_func ("/textview/single-adjustment/vertical", "vadjustment", test_single_adjustment);
+ 
+   return g_test_run ();
+ }
