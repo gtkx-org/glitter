@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 00:07:59 +0100
+Subject: [PATCH] popovermenu: Keep the item of an open submenu selected
+
+An item was unselected when the pointer left it for its submenu. It was
+selected again only if opening the submenu made the window inactive for
+a moment, which depends on the surface that has the keyboard focus.
+
+Keep the item selected while its submenu is open, until another item
+takes its place.
+
+Packet: gtk-popover-close-focus-out
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmodelbutton.c b/gtk/gtkmodelbutton.c
+index cfcbe70beceb77299f08c3f861df7c97260a204e..1ea47fdc4dc61c4ea2610705dbcbf1044b107487 100644
+--- a/gtk/gtkmodelbutton.c
++++ b/gtk/gtkmodelbutton.c
+@@ -1472,7 +1472,7 @@ pointer_cb (GObject    *object,
+ 
+       stop_open (button);
+       if (popover)
+-        gtk_popover_menu_set_active_item (GTK_POPOVER_MENU (popover), NULL);
++        gtk_popover_menu_leave_active_item (GTK_POPOVER_MENU (popover));
+     }
+ }
+ 
+diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
+index 3dd27fb63f94df1038863dbb7e6c8b09bb97ed5b..12a3559e467434e736cb27d6b9494ca98a83c976 100644
+--- a/gtk/gtkpopovermenu.c
++++ b/gtk/gtkpopovermenu.c
+@@ -272,6 +272,23 @@ gtk_popover_menu_set_active_item (GtkPopoverMenu *menu,
+     }
+ }
+ 
++/* The pointer left the active item. While the submenu of the item is
++ * open, the item stays active.
++ */
++void
++gtk_popover_menu_leave_active_item (GtkPopoverMenu *menu)
++{
++  GtkWidget *submenu = NULL;
++
++  if (GTK_IS_MODEL_BUTTON (menu->active_item))
++    g_object_get (menu->active_item, "popover", &submenu, NULL);
++
++  if (submenu == NULL || !gtk_widget_get_visible (submenu))
++    gtk_popover_menu_set_active_item (menu, NULL);
++
++  g_clear_object (&submenu);
++}
++
+ static void
+ visible_submenu_changed (GObject        *object,
+                          GParamSpec     *pspec,
+@@ -312,7 +329,7 @@ leave_cb (GtkEventController *controller,
+     {
+       GtkWidget *target = gtk_event_controller_get_widget (controller);
+ 
+-      gtk_popover_menu_set_active_item (GTK_POPOVER_MENU (target), NULL);
++      gtk_popover_menu_leave_active_item (GTK_POPOVER_MENU (target));
+     }
+ }
+ 
+diff --git a/gtk/gtkpopovermenuprivate.h b/gtk/gtkpopovermenuprivate.h
+index 6d5fbc0b61213d48e12135a065d5da6cd8464fc5..6be819f70eb3dae77a7eca81e77bc0fcb1b16770 100644
+--- a/gtk/gtkpopovermenuprivate.h
++++ b/gtk/gtkpopovermenuprivate.h
+@@ -24,6 +24,7 @@ G_BEGIN_DECLS
+ GtkWidget *gtk_popover_menu_get_active_item  (GtkPopoverMenu *menu);
+ void       gtk_popover_menu_set_active_item  (GtkPopoverMenu *menu,
+                                               GtkWidget      *item);
++void       gtk_popover_menu_leave_active_item (GtkPopoverMenu *menu);
+ GtkWidget *gtk_popover_menu_get_open_submenu (GtkPopoverMenu *menu);
+ void       gtk_popover_menu_set_open_submenu (GtkPopoverMenu *menu,
+                                               GtkWidget      *submenu);
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index af2ca91aee78849af11188c30b8ff4ec81884a79..8d54155d90462bd242cdb7d6e0b818414500f204 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -71,7 +71,6 @@ tests = [
+   { 'name': 'objects-finalize' },
+   { 'name': 'papersize' },
+   #{ 'name': 'popover' },
+-  { 'name': 'popovermenu' },
+   { 'name': 'recentmanager' },
+   { 'name': 'regression-tests' },
+   { 'name': 'scrolledwindow' },
+@@ -146,6 +145,7 @@ internal_tests = [
+     ],
+   },
+   { 'name': 'bitmask' },
++  { 'name': 'popovermenu' },
+ ]
+ 
+ is_debug = get_option('buildtype').startswith('debug')
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 5cc54e72c2e222d2030baa5531eeca865212367d..0c1f6d4adaa61c9afde6d460ecdf2ecc7174c951 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -1,5 +1,7 @@
+ #include <gtk/gtk.h>
+ 
++#include "gtk/gtkeventcontrollerprivate.h"
++
+ static const char menu[] =
+ "<interface>"
+   "<menu id=\"menu1\">"
+@@ -806,6 +808,74 @@ test_grow (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++set_contains_pointer (GtkWidget *widget,
++                      gboolean   contains_pointer)
++{
++  GListModel *controllers = gtk_widget_observe_controllers (widget);
++  GtkCrossingData crossing = {
++    .type = GTK_CROSSING_POINTER,
++    .direction = contains_pointer ? GTK_CROSSING_IN : GTK_CROSSING_OUT,
++    .old_target = contains_pointer ? NULL : widget,
++    .new_target = contains_pointer ? widget : NULL,
++  };
++
++  for (guint i = 0; i < g_list_model_get_n_items (controllers); i++)
++    {
++      GtkEventController *controller = g_list_model_get_item (controllers, i);
++
++      if (GTK_IS_EVENT_CONTROLLER_MOTION (controller))
++        gtk_event_controller_handle_crossing (controller, &crossing, 0, 0);
++      g_object_unref (controller);
++    }
++
++  g_object_unref (controllers);
++}
++
++static gboolean
++is_selected (GtkWidget *widget)
++{
++  return (gtk_widget_get_state_flags (widget) & GTK_STATE_FLAG_SELECTED) != 0;
++}
++
++static void
++test_selected_with_open_submenu (void)
++{
++  GMenu *model;
++  GtkWidget *popover, *entry, *other, *submenu;
++
++  model = create_model ();
++  popover = open_menu (model, GTK_POPOVER_MENU_NESTED);
++  entry = find_button (popover, "Open");
++  other = find_button (popover, "First");
++  g_object_get (entry, "popover", &submenu, NULL);
++
++  set_contains_pointer (popover, TRUE);
++  set_contains_pointer (entry, TRUE);
++  g_assert_true (gtk_widget_get_visible (submenu));
++  g_assert_true (is_selected (entry));
++
++  set_contains_pointer (entry, FALSE);
++  g_assert_true (is_selected (entry));
++  set_contains_pointer (popover, FALSE);
++  g_assert_true (is_selected (entry));
++
++  set_contains_pointer (popover, TRUE);
++  set_contains_pointer (other, TRUE);
++  while (gtk_widget_get_visible (submenu))
++    g_main_context_iteration (NULL, TRUE);
++  while (!is_selected (other))
++    g_main_context_iteration (NULL, TRUE);
++  g_assert_false (is_selected (entry));
++
++  set_contains_pointer (other, FALSE);
++  g_assert_false (is_selected (other));
++
++  g_object_unref (submenu);
++  close_menu (popover);
++  g_object_unref (model);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -828,6 +898,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/popover/menu/remove-open-submenu/replaced-section", &replace_section, test_remove_open_submenu);
+   g_test_add_data_func ("/popover/menu/nested-open-submenu/removed", GINT_TO_POINTER (FALSE), test_nested_open_submenu);
+   g_test_add_data_func ("/popover/menu/nested-open-submenu/new-model", GINT_TO_POINTER (TRUE), test_nested_open_submenu);
++  g_test_add_func ("/popover/menu/selected-with-open-submenu", test_selected_with_open_submenu);
+   g_test_add_data_func ("/popover/menu/remove-custom-item/entry", GINT_TO_POINTER (FALSE), test_remove_custom_item);
+   g_test_add_data_func ("/popover/menu/remove-custom-item/section", GINT_TO_POINTER (TRUE), test_remove_custom_item);
+   g_test_add_data_func ("/popover/menu/same-label/nested", "Open", test_same_label_nested);
