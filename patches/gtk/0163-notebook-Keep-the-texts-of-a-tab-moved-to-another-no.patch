@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 01:01:06 +0100
+Subject: [PATCH] notebook: Keep the texts of a tab moved to another notebook
+
+Dropping a tab on another notebook only carried over the label widgets.
+A title that is set with the tab-label property was lost, and the tab
+was called "Page 1". The text for the menu was lost the same way.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3117
+Packet: gtk-notebook-moved-tab-texts
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtknotebook.c b/gtk/gtknotebook.c
+index efc279a8254ea93fb80143d66e49f61e65fee183..89d4588364f6d1835113f2a5ba671fd46a9875d5 100644
+--- a/gtk/gtknotebook.c
++++ b/gtk/gtknotebook.c
+@@ -3508,6 +3508,7 @@ do_detach_tab (GtkNotebook *from,
+ {
+   GtkWidget *tab_label, *menu_label;
+   gboolean tab_expand, tab_fill, reorderable, detachable;
++  char *tab_text, *menu_text;
+   GList *element;
+   int page_num;
+   GtkNotebookPage *page;
+@@ -3530,13 +3531,23 @@ do_detach_tab (GtkNotebook *from,
+                 "tab-fill", &tab_fill,
+                 "reorderable", &reorderable,
+                 "detachable", &detachable,
++                "tab-label", &tab_text,
++                "menu-label", &menu_text,
+                 NULL);
+ 
+   gtk_notebook_detach_tab (from, child);
+ 
+   element = get_drop_position (to);
+   page_num = g_list_position (to->children, element);
+-  gtk_notebook_insert_page_menu (to, child, tab_label, menu_label, page_num);
++  page = g_object_new (GTK_TYPE_NOTEBOOK_PAGE,
++                       "child", child,
++                       "tab", tab_label,
++                       "tab-label", tab_text,
++                       "menu", menu_label,
++                       "menu-label", menu_text,
++                       NULL);
++  gtk_notebook_insert_notebook_page (to, page, page_num);
++  g_object_unref (page);
+ 
+   page = gtk_notebook_get_page (to, child);
+   g_object_set (page,
+@@ -3546,6 +3557,9 @@ do_detach_tab (GtkNotebook *from,
+                 "detachable", detachable,
+                 NULL);
+ 
++  g_free (tab_text);
++  g_free (menu_text);
++
+   if (child)
+     g_object_unref (child);
+ 
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index eab4ae79f40594fa1e9eaf21d2c683a8d626cba8..47380024406eac7757bf81bb43c202f8a39f60f4 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -126,6 +126,7 @@ internal_tests = [
+     ]
+   },
+   { 'name': 'imcontext' },
++  { 'name': 'notebook' },
+   { 'name': 'constraint-solver' },
+   { 'name': 'rbtree-crash' },
+   { 'name': 'propertylookuplistmodel' },
+diff --git a/testsuite/gtk/notebook.c b/testsuite/gtk/notebook.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..88cff3068d0b35e1e3bc1b01ec710e68e62a919c
+--- /dev/null
++++ b/testsuite/gtk/notebook.c
+@@ -0,0 +1,222 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <gtk/gtk.h>
++#include "gdk/gdkdragprivate.h"
++#include "gdk/gdkdropprivate.h"
++
++typedef GdkDrag TestDrag;
++typedef GdkDragClass TestDragClass;
++
++static GType test_drag_get_type (void);
++G_DEFINE_TYPE (TestDrag, test_drag, GDK_TYPE_DRAG)
++
++static void
++test_drag_class_init (TestDragClass *class)
++{
++}
++
++static void
++test_drag_init (TestDrag *drag)
++{
++}
++
++typedef GdkDrop TestDrop;
++typedef GdkDropClass TestDropClass;
++
++static GType test_drop_get_type (void);
++G_DEFINE_TYPE (TestDrop, test_drop, GDK_TYPE_DROP)
++
++static void
++test_drop_status (GdkDrop       *drop,
++                  GdkDragAction  actions,
++                  GdkDragAction  preferred)
++{
++}
++
++static void
++test_drop_finish (GdkDrop       *drop,
++                  GdkDragAction  action)
++{
++}
++
++static void
++test_drop_class_init (TestDropClass *class)
++{
++  class->status = test_drop_status;
++  class->finish = test_drop_finish;
++}
++
++static void
++test_drop_init (TestDrop *drop)
++{
++}
++
++/* Drops the current page of a notebook on a tab of another one */
++static void
++drop_current_page (GtkNotebook *from,
++                   GtkWidget   *tab)
++{
++  GtkWidget *child = gtk_notebook_get_nth_page (from, gtk_notebook_get_current_page (from));
++  GtkNative *native = gtk_widget_get_native (tab);
++  GdkSurface *surface = gtk_native_get_surface (native);
++  GdkDevice *device = gdk_seat_get_pointer (gdk_display_get_default_seat (gtk_widget_get_display (tab)));
++  GdkContentProvider *content;
++  GdkContentFormats *formats;
++  GdkDrag *drag;
++  GdkDrop *drop;
++  graphene_point_t point;
++  double x, y;
++
++  content = gdk_content_provider_new_typed (GTK_TYPE_NOTEBOOK_PAGE, gtk_notebook_get_page (from, child));
++  formats = gdk_content_provider_ref_formats (content);
++  drag = g_object_new (test_drag_get_type (),
++                       "surface", surface,
++                       "device", device,
++                       "content", content,
++                       "actions", GDK_ACTION_MOVE,
++                       NULL);
++  g_object_set_data (G_OBJECT (drag), "gtk-notebook-drag-origin", from);
++  drop = g_object_new (test_drop_get_type (),
++                       "surface", surface,
++                       "device", device,
++                       "drag", drag,
++                       "formats", formats,
++                       "actions", GDK_ACTION_MOVE,
++                       NULL);
++
++  g_assert_true (gtk_widget_compute_point (tab, GTK_WIDGET (native), &GRAPHENE_POINT_INIT (1, 1), &point));
++  gtk_native_get_surface_transform (native, &x, &y);
++  x += point.x;
++  y += point.y;
++
++  gdk_drop_emit_enter_event (drop, TRUE, x, y, GDK_CURRENT_TIME);
++  gdk_drop_emit_motion_event (drop, TRUE, x, y, GDK_CURRENT_TIME);
++  gdk_drop_emit_drop_event (drop, TRUE, x, y, GDK_CURRENT_TIME);
++  gdk_drop_emit_leave_event (drop, TRUE, GDK_CURRENT_TIME);
++
++  g_object_unref (drop);
++  g_object_unref (drag);
++  gdk_content_formats_unref (formats);
++  g_object_unref (content);
++}
++
++static gboolean
++menu_has_label (GtkWidget  *widget,
++                const char *text)
++{
++  if (GTK_IS_LABEL (widget) &&
++      gtk_widget_get_ancestor (widget, GTK_TYPE_POPOVER) &&
++      g_str_equal (gtk_label_get_text (GTK_LABEL (widget)), text))
++    return TRUE;
++
++  for (GtkWidget *child = gtk_widget_get_first_child (widget); child; child = gtk_widget_get_next_sibling (child))
++    {
++      if (menu_has_label (child, text))
++        return TRUE;
++    }
++
++  return FALSE;
++}
++
++static void
++assert_texts (GtkWidget  *notebook,
++              GtkWidget  *child,
++              const char *tab_text,
++              const char *menu_text)
++{
++  char *tab_label, *menu_label;
++
++  g_object_get (gtk_notebook_get_page (GTK_NOTEBOOK (notebook), child),
++                "tab-label", &tab_label,
++                "menu-label", &menu_label,
++                NULL);
++  g_assert_cmpstr (tab_label, ==, tab_text);
++  g_assert_cmpstr (menu_label, ==, menu_text);
++
++  g_free (tab_label);
++  g_free (menu_label);
++}
++
++static void
++rename_page (GtkNotebook *notebook,
++             GtkWidget   *child)
++{
++  g_object_set (gtk_notebook_get_page (notebook, child), "tab-label", "Renamed tab", NULL);
++}
++
++static void
++test_drop_keeps_texts (void)
++{
++  GtkWidget *window, *box, *from, *to, *tab, *first, *second, *third;
++
++  first = gtk_label_new ("first");
++  second = gtk_label_new ("second");
++  third = gtk_label_new ("third");
++
++  from = gtk_notebook_new ();
++  gtk_notebook_set_group_name (GTK_NOTEBOOK (from), "test");
++  gtk_notebook_append_page (GTK_NOTEBOOK (from), first, NULL);
++  g_object_set (gtk_notebook_get_page (GTK_NOTEBOOK (from), first),
++                "tab-label", "First tab",
++                "menu-label", "First item",
++                NULL);
++  gtk_notebook_append_page (GTK_NOTEBOOK (from), second, NULL);
++  g_object_set (gtk_notebook_get_page (GTK_NOTEBOOK (from), second),
++                "tab-label", "Second tab",
++                NULL);
++  gtk_notebook_append_page (GTK_NOTEBOOK (from), third, NULL);
++
++  to = gtk_notebook_new ();
++  gtk_notebook_set_group_name (GTK_NOTEBOOK (to), "test");
++  gtk_notebook_popup_enable (GTK_NOTEBOOK (to));
++  tab = gtk_label_new ("Other tab");
++  gtk_notebook_append_page (GTK_NOTEBOOK (to), gtk_label_new ("other"), tab);
++
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_box_append (GTK_BOX (box), from);
++  gtk_box_append (GTK_BOX (box), to);
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  drop_current_page (GTK_NOTEBOOK (from), tab);
++  g_assert_true (gtk_widget_is_ancestor (first, to));
++  assert_texts (to, first, "First tab", "First item");
++  g_assert_true (menu_has_label (to, "First item"));
++
++  drop_current_page (GTK_NOTEBOOK (from), tab);
++  g_assert_true (gtk_widget_is_ancestor (second, to));
++  assert_texts (to, second, "Second tab", NULL);
++  g_assert_true (menu_has_label (to, "Second tab"));
++
++  g_signal_connect (to, "page-added", G_CALLBACK (rename_page), NULL);
++  drop_current_page (GTK_NOTEBOOK (from), tab);
++  g_assert_true (gtk_widget_is_ancestor (third, to));
++  assert_texts (to, third, "Renamed tab", NULL);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_func ("/notebook/drop-keeps-texts", test_drop_keeps_texts);
++
++  return g_test_run ();
++}
