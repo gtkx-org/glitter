@@ -1,0 +1,401 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 12:42:27 +0100
+Subject: [PATCH] menusectionbox: Open the page of a submenu by its entry
+
+An entry, and the back button of its submenu, looked up the page to show
+by the label of the submenu. When two submenus had the same label, or
+one was labeled "main" like the first page, the menu showed another page.
+An entry without a label closed the menu.
+
+Give both buttons the page itself. An entry already removes its page this
+way.
+
+Packet: gtk-menu-duplicate-submenu-labels
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmenusectionbox.c b/gtk/gtkmenusectionbox.c
+index 6a0789afd5e1a1917e848ca24ef6d20ee902acf6..47c80da9b91cadad234d6dddc7ec0ead489024a4 100644
+--- a/gtk/gtkmenusectionbox.c
++++ b/gtk/gtkmenusectionbox.c
+@@ -68,8 +68,7 @@ static void        gtk_menu_section_box_sync_separators (GtkMenuSectionBox  *box
+                                                          MenuData           *data);
+ static void        gtk_menu_section_box_new_submenu     (GtkMenuTrackerItem *item,
+                                                          GtkMenuSectionBox  *toplevel,
+-                                                         GtkWidget          *focus,
+-                                                         const char         *name);
++                                                         GtkWidget          *focus);
+ static GtkWidget * gtk_menu_section_box_new_section     (GtkMenuTrackerItem *item,
+                                                          GtkMenuSectionBox  *parent);
+ 
+@@ -289,32 +288,6 @@ gtk_menu_section_box_remove_func (int      position,
+   g_object_thaw_notify (G_OBJECT (stack));
+ }
+ 
+-static gboolean
+-get_ancestors (GtkWidget  *widget,
+-               GType       widget_type,
+-               GtkWidget **ancestor,
+-               GtkWidget **below)
+-{
+-  GtkWidget *a, *b;
+-
+-  a = NULL;
+-  b = widget;
+-  while (b != NULL)
+-    {
+-      a = gtk_widget_get_parent (b);
+-      if (!a)
+-        return FALSE;
+-      if (g_type_is_a (G_OBJECT_TYPE (a), widget_type))
+-        break;
+-      b = a;
+-    }
+-
+-  *below = b;
+-  *ancestor = a;
+-
+-  return TRUE;
+-}
+-
+ static void
+ close_submenu (GtkWidget *title,
+                GtkWidget *entry)
+@@ -413,12 +386,7 @@ gtk_menu_section_box_insert_func (GtkMenuTrackerItem *item,
+         }
+       else
+         {
+-          GtkWidget *stack = NULL;
+-          GtkWidget *parent = NULL;
+-          char *name;
+-
+           widget = g_object_new (GTK_TYPE_MODEL_BUTTON,
+-                                 "menu-name", gtk_menu_tracker_item_get_label (item),
+                                  "indicator-size-group", box->indicators,
+                                  NULL);
+           g_object_bind_property (item, "label", widget, "text", G_BINDING_SYNC_CREATE);
+@@ -426,10 +394,7 @@ gtk_menu_section_box_insert_func (GtkMenuTrackerItem *item,
+           g_object_bind_property (item, "use-markup", widget, "use-markup", G_BINDING_SYNC_CREATE);
+           g_object_bind_property (item, "sensitive", widget, "sensitive", G_BINDING_SYNC_CREATE);
+ 
+-          get_ancestors (GTK_WIDGET (box->toplevel), GTK_TYPE_STACK, &stack, &parent);
+-          g_object_get (gtk_stack_get_page (GTK_STACK (stack), parent), "name", &name, NULL);
+-          gtk_menu_section_box_new_submenu (item, box->toplevel, widget, name);
+-          g_free (name);
++          gtk_menu_section_box_new_submenu (item, box->toplevel, widget);
+         }
+     }
+   else if (gtk_menu_tracker_item_get_custom (item))
+@@ -655,8 +620,7 @@ gtk_menu_section_box_new_toplevel (GtkPopoverMenu      *popover,
+ static void
+ gtk_menu_section_box_new_submenu (GtkMenuTrackerItem *item,
+                                   GtkMenuSectionBox  *toplevel,
+-                                  GtkWidget          *focus,
+-                                  const char         *name)
++                                  GtkWidget          *focus)
+ {
+   GtkMenuSectionBox *box;
+   GtkWidget *button;
+@@ -667,7 +631,6 @@ gtk_menu_section_box_new_submenu (GtkMenuTrackerItem *item,
+   box->flags = toplevel->flags;
+ 
+   button = g_object_new (GTK_TYPE_MODEL_BUTTON,
+-                         "menu-name", name,
+                          "role", GTK_BUTTON_ROLE_TITLE,
+                          NULL);
+ 
+@@ -681,6 +644,9 @@ gtk_menu_section_box_new_submenu (GtkMenuTrackerItem *item,
+ 
+   g_object_set_data (G_OBJECT (focus), "submenu-page", box);
+ 
++  gtk_model_button_set_menu_page (GTK_MODEL_BUTTON (focus), GTK_WIDGET (box));
++  gtk_model_button_set_menu_page (GTK_MODEL_BUTTON (button), GTK_WIDGET (toplevel));
++
+   gtk_stack_add_named (GTK_STACK (gtk_widget_get_ancestor (GTK_WIDGET (toplevel), GTK_TYPE_STACK)),
+                        GTK_WIDGET (box), gtk_menu_tracker_item_get_label (item));
+ 
+diff --git a/gtk/gtkmodelbutton.c b/gtk/gtkmodelbutton.c
+index c243407ff438330762c55b94062ce2573197f2a2..cfcbe70beceb77299f08c3f861df7c97260a204e 100644
+--- a/gtk/gtkmodelbutton.c
++++ b/gtk/gtkmodelbutton.c
+@@ -168,6 +168,7 @@ struct _GtkModelButton
+   GtkWidget *popover;
+   GtkActionHelper *action_helper;
+   char *menu_name;
++  GtkWidget *menu_page;
+   GtkButtonRole role;
+   GtkSizeGroup *indicators;
+   char *accel;
+@@ -479,6 +480,12 @@ gtk_model_button_direction_changed (GtkWidget        *widget,
+   GTK_WIDGET_CLASS (gtk_model_button_parent_class)->direction_changed (widget, previous_dir);
+ }
+ 
++static gboolean
++opens_menu (GtkModelButton *self)
++{
++  return self->menu_page != NULL || self->menu_name != NULL;
++}
++
+ static void
+ update_node_name (GtkModelButton *self)
+ {
+@@ -493,7 +500,7 @@ update_node_name (GtkModelButton *self)
+       break;
+     case GTK_BUTTON_ROLE_NORMAL:
+       start_name = NULL;
+-      if (self->menu_name || self->popover)
++      if (opens_menu (self) || self->popover)
+         end_name = "arrow";
+       else
+         end_name = NULL;
+@@ -559,7 +566,7 @@ update_node_name (GtkModelButton *self)
+ static void
+ update_accessible_properties (GtkModelButton *button)
+ {
+-  if (button->menu_name || button->popover)
++  if (opens_menu (button) || button->popover)
+     {
+       gtk_accessible_update_state (GTK_ACCESSIBLE (button),
+                                   GTK_ACCESSIBLE_STATE_EXPANDED, FALSE,
+@@ -1078,6 +1085,7 @@ gtk_model_button_dispose (GObject *object)
+   GtkModelButton *model_button = GTK_MODEL_BUTTON (object);
+ 
+   g_clear_pointer (&model_button->menu_name, g_free);
++  g_clear_weak_pointer (&model_button->menu_page);
+ 
+   G_OBJECT_CLASS (gtk_model_button_parent_class)->dispose (object);
+ }
+@@ -1088,14 +1096,19 @@ switch_menu (GtkModelButton *button)
+   GtkWidget *stack;
+ 
+   stack = gtk_widget_get_ancestor (GTK_WIDGET (button), GTK_TYPE_STACK);
+-  if (stack != NULL)
++  if (stack == NULL)
++    return;
++
++  if (button->menu_page != NULL)
++    gtk_stack_set_visible_child (GTK_STACK (stack), button->menu_page);
++  else
+     gtk_stack_set_visible_child_name (GTK_STACK (stack), button->menu_name);
+ }
+ 
+ static void
+ gtk_model_button_clicked (GtkModelButton *self)
+ {
+-  if (self->menu_name != NULL)
++  if (opens_menu (self))
+     {
+       switch_menu (self);
+     }
+@@ -1167,14 +1180,14 @@ gtk_model_button_focus (GtkWidget        *widget,
+     {
+       if (direction == GTK_DIR_LEFT &&
+           button->role == GTK_BUTTON_ROLE_TITLE &&
+-          button->menu_name != NULL)
++          opens_menu (button))
+         {
+           switch_menu (button);
+           return TRUE;
+         }
+       else if (direction == GTK_DIR_RIGHT &&
+                button->role == GTK_BUTTON_ROLE_NORMAL &&
+-               button->menu_name != NULL)
++               opens_menu (button))
+         {
+           switch_menu (button);
+           return TRUE;
+@@ -1574,3 +1587,25 @@ gtk_model_button_new (void)
+ {
+   return g_object_new (GTK_TYPE_MODEL_BUTTON, NULL);
+ }
++
++/*<private>
++ * gtk_model_button_set_menu_page:
++ * @button: a `GtkModelButton`
++ * @page: a page of the stack that contains @button
++ *
++ * Makes @button switch to @page when it is activated.
++ *
++ * Unlike the name in `GtkModelButton:menu-name`, the page
++ * is always the right one when submenus have the same name.
++ */
++void
++gtk_model_button_set_menu_page (GtkModelButton *button,
++                                GtkWidget      *page)
++{
++  g_set_weak_pointer (&button->menu_page, page);
++
++  update_node_name (button);
++  gtk_model_button_update_state (button);
++
++  update_accessible_properties (button);
++}
+diff --git a/gtk/gtkmodelbuttonprivate.h b/gtk/gtkmodelbuttonprivate.h
+index 0e0b859d156cf4a12c4903549a02c5e98178df59..18b90d3f6dcea910c93493a848404ef57ec1bc97 100644
+--- a/gtk/gtkmodelbuttonprivate.h
++++ b/gtk/gtkmodelbuttonprivate.h
+@@ -54,5 +54,8 @@ GType       gtk_model_button_get_type (void) G_GNUC_CONST;
+ 
+ GtkWidget * gtk_model_button_new      (void);
+ 
++void        gtk_model_button_set_menu_page (GtkModelButton *button,
++                                            GtkWidget      *page);
++
+ G_END_DECLS
+ 
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 4246cf8c8ecbbb7255faebb7494dce1bf2edc72b..5cc54e72c2e222d2030baa5531eeca865212367d 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -620,6 +620,139 @@ stop (gpointer data)
+   *done = TRUE;
+ }
+ 
++static void
++append_submenu (GMenu      *model,
++                const char *label,
++                GMenu      *submenu)
++{
++  g_menu_append_submenu (model, label, G_MENU_MODEL (submenu));
++  g_object_unref (submenu);
++}
++
++static void
++click_entry_after (GtkStack   *stack,
++                   const char *text)
++{
++  GtkWidget *button;
++
++  button = find_button (gtk_stack_get_visible_child (stack), text);
++  g_assert_nonnull (button);
++  g_signal_emit_by_name (gtk_widget_get_next_sibling (button), "clicked");
++}
++
++static void
++assert_page (GtkStack   *stack,
++             const char *text,
++             guint       n_pages)
++{
++  GtkSelectionModel *pages;
++
++  g_assert_nonnull (find_button (gtk_stack_get_visible_child (stack), text));
++
++  pages = gtk_stack_get_pages (stack);
++  g_assert_cmpuint (g_list_model_get_n_items (G_LIST_MODEL (pages)), ==, n_pages);
++  g_object_unref (pages);
++}
++
++/* Check that entries open and remove their own submenu
++ * when it can't be told from another page by its label
++ */
++static void
++test_same_label_nested (gconstpointer data)
++{
++  const char *label = data;
++  const char *title = label ? label : "";
++  GLogLevelFlags fatal_mask;
++  GMenu *model, *submenu, *nested;
++  GtkWidget *popover;
++  GtkStack *stack;
++
++  nested = g_menu_new ();
++  g_menu_append (nested, "Third", NULL);
++  submenu = g_menu_new ();
++  g_menu_append (submenu, "Second", NULL);
++  append_submenu (submenu, label, nested);
++  model = g_menu_new ();
++  g_menu_append (model, "First", NULL);
++  append_submenu (model, label, submenu);
++
++  /* The stack warns about pages with the same name */
++  fatal_mask = g_log_set_always_fatal (G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
++  popover = open_menu (model, GTK_POPOVER_MENU_SLIDING);
++  g_log_set_always_fatal (fatal_mask);
++
++  stack = GTK_STACK (gtk_widget_get_ancestor (find_button (popover, "First"), GTK_TYPE_STACK));
++
++  click_entry_after (stack, "First");
++  assert_page (stack, "Second", 3);
++  click_entry_after (stack, "Second");
++  assert_page (stack, "Third", 3);
++
++  click_button (gtk_stack_get_visible_child (stack), title);
++  assert_page (stack, "Second", 3);
++  click_button (gtk_stack_get_visible_child (stack), title);
++  assert_page (stack, "First", 3);
++
++  click_entry_after (stack, "First");
++  click_entry_after (stack, "Second");
++  g_menu_remove (submenu, 1);
++  assert_page (stack, "Second", 2);
++  g_menu_remove (model, 1);
++  assert_page (stack, "First", 1);
++
++  close_menu (popover);
++  g_object_unref (model);
++}
++
++static void
++test_same_label_sections (void)
++{
++  GLogLevelFlags fatal_mask;
++  GMenu *model, *sections[2];
++  GtkWidget *popover;
++  GtkStack *stack;
++  const char *entries[] = { "First", "Second" };
++  const char *items[] = { "Third", "Fourth" };
++  int i;
++
++  model = g_menu_new ();
++  for (i = 0; i < 2; i++)
++    {
++      GMenu *submenu = g_menu_new ();
++
++      g_menu_append (submenu, items[i], NULL);
++      sections[i] = g_menu_new ();
++      g_menu_append (sections[i], entries[i], NULL);
++      append_submenu (sections[i], "Open", submenu);
++      g_menu_append_section (model, NULL, G_MENU_MODEL (sections[i]));
++    }
++
++  /* The stack warns about pages with the same name */
++  fatal_mask = g_log_set_always_fatal (G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
++  popover = open_menu (model, GTK_POPOVER_MENU_SLIDING);
++  g_log_set_always_fatal (fatal_mask);
++
++  stack = GTK_STACK (gtk_widget_get_ancestor (find_button (popover, "First"), GTK_TYPE_STACK));
++
++  for (i = 0; i < 2; i++)
++    {
++      click_entry_after (stack, entries[i]);
++      assert_page (stack, items[i], 3);
++      click_button (gtk_stack_get_visible_child (stack), "Open");
++      assert_page (stack, "First", 3);
++    }
++
++  g_menu_remove (sections[0], 1);
++  assert_page (stack, "First", 2);
++  click_entry_after (stack, "Second");
++  assert_page (stack, "Fourth", 2);
++
++  close_menu (popover);
++  for (i = 0; i < 2; i++)
++    g_object_unref (sections[i]);
++  g_object_unref (model);
++}
++
+ static void
+ wait_for_natural_height (GtkWidget *popover)
+ {
+@@ -697,6 +830,10 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/popover/menu/nested-open-submenu/new-model", GINT_TO_POINTER (TRUE), test_nested_open_submenu);
+   g_test_add_data_func ("/popover/menu/remove-custom-item/entry", GINT_TO_POINTER (FALSE), test_remove_custom_item);
+   g_test_add_data_func ("/popover/menu/remove-custom-item/section", GINT_TO_POINTER (TRUE), test_remove_custom_item);
++  g_test_add_data_func ("/popover/menu/same-label/nested", "Open", test_same_label_nested);
++  g_test_add_data_func ("/popover/menu/same-label/main", "main", test_same_label_nested);
++  g_test_add_data_func ("/popover/menu/same-label/none", NULL, test_same_label_nested);
++  g_test_add_func ("/popover/menu/same-label/sections", test_same_label_sections);
+   g_test_add_data_func ("/popover/grow/box", GSIZE_TO_POINTER (GTK_TYPE_BOX), test_grow);
+   g_test_add_data_func ("/popover/grow/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_grow);
+   g_test_add_data_func ("/popover/grow/text-view", GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_grow);
