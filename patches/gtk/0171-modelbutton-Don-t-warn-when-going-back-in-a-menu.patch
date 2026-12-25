@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 08:23:47 +0100
+Subject: [PATCH] modelbutton: Don't warn when going back in a menu
+
+The back button of a submenu updates the accessible state of the
+entry that opened it. There is no such entry when the submenu was
+opened by setting GtkPopoverMenu:visible-submenu.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3164
+Packet: gtk-menu-visible-submenu-back
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmodelbutton.c b/gtk/gtkmodelbutton.c
+index 7d45a5cd567c3b650feacc227a140bb7aa1410fe..0ce112a0cbcb80e56c33343a088d94add83e4975 100644
+--- a/gtk/gtkmodelbutton.c
++++ b/gtk/gtkmodelbutton.c
+@@ -1084,9 +1084,10 @@ switch_menu (GtkModelButton *button)
+       else if (button->role == GTK_BUTTON_ROLE_TITLE)
+         {
+           GtkWidget *parent_button = g_object_get_data (G_OBJECT (button), "-gtk-model-button-parent");
+-          gtk_accessible_update_state (GTK_ACCESSIBLE (parent_button),
+-                                        GTK_ACCESSIBLE_STATE_EXPANDED, FALSE,
+-                                        -1);
++          if (parent_button)
++            gtk_accessible_update_state (GTK_ACCESSIBLE (parent_button),
++                                         GTK_ACCESSIBLE_STATE_EXPANDED, FALSE,
++                                         -1);
+           gtk_accessible_update_state (GTK_ACCESSIBLE (button),
+                                         GTK_ACCESSIBLE_STATE_EXPANDED, FALSE,
+                                         -1);
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 2cad4b59f34680de56e4bc7708ff1f03a699493a..eaa014ec51cd6f93e8d59ce5f57dc7f2c32aeb4a 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -276,6 +276,31 @@ assert_focus_inside (GtkWidget *popover)
+   g_assert_true (gtk_widget_is_ancestor (focus, popover));
+ }
+ 
++/* Check the back button of a submenu that was opened with
++ * the property, and not with its entry
++ */
++static void
++test_leave_visible_submenu (void)
++{
++  GMenu *model;
++  GtkWidget *popover, *stack;
++  char *name;
++
++  model = create_model ();
++  popover = open_menu (model, GTK_POPOVER_MENU_SLIDING);
++  stack = gtk_widget_get_ancestor (find_button (popover, "Open"), GTK_TYPE_STACK);
++
++  g_object_set (popover, "visible-submenu", "Open", NULL);
++  click_button (gtk_stack_get_visible_child (GTK_STACK (stack)), "Open");
++
++  g_object_get (popover, "visible-submenu", &name, NULL);
++  g_assert_cmpstr (name, ==, "main");
++  g_free (name);
++
++  close_menu (popover);
++  g_object_unref (model);
++}
++
+ /* Check that a button of a menu that something still holds
+  * a reference on no longer does anything
+  */
+@@ -560,6 +585,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/popover/menu/set-model", test_set_model);
+   g_test_add_func ("/popover/menu/change-old-model", test_change_old_model);
+   g_test_add_func ("/popover/menu/iconic-markup", test_iconic_markup);
++  g_test_add_func ("/popover/menu/leave-visible-submenu", test_leave_visible_submenu);
+   g_test_add_data_func ("/popover/menu/held-button/entry", GINT_TO_POINTER (FALSE), test_held_button);
+   g_test_add_data_func ("/popover/menu/held-button/title", GINT_TO_POINTER (TRUE), test_held_button);
+   g_test_add_data_func ("/popover/menu/remove-open-submenu/entry", &remove_entry, test_remove_open_submenu);

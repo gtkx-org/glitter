@@ -68,10 +68,10 @@ index 9cfd976fef6d08751d4a0461525cebff8cd90218..270a5e45487f88b060f2cd83d80e1a9d
    menu = gtk_widget_get_ancestor (GTK_WIDGET (box), GTK_TYPE_POPOVER_MENU);
    submenu = gtk_popover_menu_get_open_submenu (GTK_POPOVER_MENU (menu));
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index 5c4a84b27949bcc5d7cf53f77cc2026cf0dec40a..69cb8ba10384626e26f8e83e9081f97c302a7396 100644
+index 880e537bf674d7bfad93d20f69a1bc5bc501a09c..2cad4b59f34680de56e4bc7708ff1f03a699493a 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
-@@ -434,6 +434,62 @@ test_nested_open_submenu (gconstpointer data)
+@@ -435,6 +435,62 @@ test_nested_open_submenu (gconstpointer data)
    g_object_unref (model);
  }
  
@@ -134,7 +134,7 @@ index 5c4a84b27949bcc5d7cf53f77cc2026cf0dec40a..69cb8ba10384626e26f8e83e9081f97c
  static void
  stop (gpointer data)
  {
-@@ -512,6 +568,8 @@ main (int argc, char *argv[])
+@@ -513,6 +569,8 @@ main (int argc, char *argv[])
    g_test_add_data_func ("/popover/menu/remove-open-submenu/replaced-section", &replace_section, test_remove_open_submenu);
    g_test_add_data_func ("/popover/menu/nested-open-submenu/removed", GINT_TO_POINTER (FALSE), test_nested_open_submenu);
    g_test_add_data_func ("/popover/menu/nested-open-submenu/new-model", GINT_TO_POINTER (TRUE), test_nested_open_submenu);
