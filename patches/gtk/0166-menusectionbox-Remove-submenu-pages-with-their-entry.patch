@@ -112,7 +112,7 @@ index 2d6aaf54ddc67fe92e31b6f7d2a46a15555b109c..f66541cdbcfeee60727f867a0cca7c34
                         GTK_WIDGET (box), gtk_menu_tracker_item_get_label (item));
  
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index efd803739b8bad6787001e45a4c922b11afbc287..34c108016f329c3e49d30b417a8d74e492ddf487 100644
+index 34d22e795c0f2b22aa532e38e1ef6045aa672062..b35fb62f82274794edba2d360894f99d29d77887 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
 @@ -266,6 +266,16 @@ click_button (GtkWidget  *popover,
@@ -132,7 +132,7 @@ index efd803739b8bad6787001e45a4c922b11afbc287..34c108016f329c3e49d30b417a8d74e4
  /* Check that a button of a menu that something still holds
   * a reference on no longer does anything
   */
-@@ -298,6 +308,98 @@ test_held_button (gconstpointer data)
+@@ -299,6 +309,98 @@ test_held_button (gconstpointer data)
    g_object_unref (model);
  }
  
@@ -231,7 +231,7 @@ index efd803739b8bad6787001e45a4c922b11afbc287..34c108016f329c3e49d30b417a8d74e4
  static void
  stop (gpointer data)
  {
-@@ -369,6 +471,11 @@ main (int argc, char *argv[])
+@@ -370,6 +472,11 @@ main (int argc, char *argv[])
    g_test_add_func ("/popover/menu/iconic-markup", test_iconic_markup);
    g_test_add_data_func ("/popover/menu/held-button/entry", GINT_TO_POINTER (FALSE), test_held_button);
    g_test_add_data_func ("/popover/menu/held-button/title", GINT_TO_POINTER (TRUE), test_held_button);

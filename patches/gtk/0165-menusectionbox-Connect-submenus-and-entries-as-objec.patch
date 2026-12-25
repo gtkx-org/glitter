@@ -83,10 +83,10 @@ index 2f11d1b1f39abaf86da9e40d5f06aee8fb17a56c..2d6aaf54ddc67fe92e31b6f7d2a46a15
    gtk_stack_add_named (GTK_STACK (gtk_widget_get_ancestor (GTK_WIDGET (toplevel), GTK_TYPE_STACK)),
                         GTK_WIDGET (box), gtk_menu_tracker_item_get_label (item));
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index d516cf156783275f2a0981cd0dd8975f748ebbe9..efd803739b8bad6787001e45a4c922b11afbc287 100644
+index d516cf156783275f2a0981cd0dd8975f748ebbe9..34d22e795c0f2b22aa532e38e1ef6045aa672062 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
-@@ -146,6 +146,158 @@ test_iconic_markup (void)
+@@ -146,6 +146,159 @@ test_iconic_markup (void)
    g_object_unref (section);
  }
  
@@ -219,14 +219,15 @@ index d516cf156783275f2a0981cd0dd8975f748ebbe9..efd803739b8bad6787001e45a4c922b1
 +  gboolean hold_title = GPOINTER_TO_INT (data);
 +  GMenu *model;
 +  GMenuModel *section;
-+  GtkWidget *popover, *button;
++  GtkWidget *popover, *stack, *button;
 +
 +  model = create_model ();
 +  popover = open_menu (model, GTK_POPOVER_MENU_SLIDING);
++  stack = gtk_widget_get_ancestor (find_button (popover, "Open"), GTK_TYPE_STACK);
 +
 +  if (hold_title)
 +    click_button (popover, "Open");
-+  button = g_object_ref (find_button (popover, "Open"));
++  button = g_object_ref (find_button (gtk_stack_get_visible_child (GTK_STACK (stack)), "Open"));
 +
 +  section = g_menu_model_get_item_link (G_MENU_MODEL (model), 1, G_MENU_LINK_SECTION);
 +  g_menu_remove (G_MENU (section), 0);
@@ -245,7 +246,7 @@ index d516cf156783275f2a0981cd0dd8975f748ebbe9..efd803739b8bad6787001e45a4c922b1
  static void
  stop (gpointer data)
  {
-@@ -215,6 +367,8 @@ main (int argc, char *argv[])
+@@ -215,6 +368,8 @@ main (int argc, char *argv[])
    g_test_add_func ("/popover/menu/set-model", test_set_model);
    g_test_add_func ("/popover/menu/change-old-model", test_change_old_model);
    g_test_add_func ("/popover/menu/iconic-markup", test_iconic_markup);

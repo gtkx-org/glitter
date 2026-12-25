@@ -50,10 +50,10 @@ index f135465e8a1ee765a0a473f30113746255acb9f4..053acd301df8aba778b795169c83b087
    while ((child = gtk_widget_get_first_child (stack)))
      gtk_stack_remove (GTK_STACK (stack), child);
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index 34c108016f329c3e49d30b417a8d74e492ddf487..5c4a84b27949bcc5d7cf53f77cc2026cf0dec40a 100644
+index b35fb62f82274794edba2d360894f99d29d77887..880e537bf674d7bfad93d20f69a1bc5bc501a09c 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
-@@ -400,6 +400,40 @@ test_remove_open_submenu (gconstpointer data)
+@@ -401,6 +401,40 @@ test_remove_open_submenu (gconstpointer data)
    g_object_unref (model);
  }
  
@@ -94,7 +94,7 @@ index 34c108016f329c3e49d30b417a8d74e492ddf487..5c4a84b27949bcc5d7cf53f77cc2026c
  static void
  stop (gpointer data)
  {
-@@ -476,6 +510,8 @@ main (int argc, char *argv[])
+@@ -477,6 +511,8 @@ main (int argc, char *argv[])
    g_test_add_data_func ("/popover/menu/remove-open-submenu/nested-entry", &remove_nested_entry, test_remove_open_submenu);
    g_test_add_data_func ("/popover/menu/remove-open-submenu/section", &remove_section, test_remove_open_submenu);
    g_test_add_data_func ("/popover/menu/remove-open-submenu/replaced-section", &replace_section, test_remove_open_submenu);
