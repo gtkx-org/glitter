@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 09:01:24 +0100
+Subject: [PATCH] menusectionbox: Expand entries with the shown submenu
+
+The accessible state of an entry only changed when the entry or the
+back button was clicked, and not when the menu was closed or when
+GtkPopoverMenu:visible-submenu was set. Update it whenever the menu
+shows another page.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3165
+Packet: gtk-menu-entry-expanded
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmenusectionbox.c b/gtk/gtkmenusectionbox.c
+index 270a5e45487f88b060f2cd83d80e1a9d0270104f..6a0789afd5e1a1917e848ca24ef6d20ee902acf6 100644
+--- a/gtk/gtkmenusectionbox.c
++++ b/gtk/gtkmenusectionbox.c
+@@ -810,6 +810,52 @@ gtk_menu_section_box_new_section (GtkMenuTrackerItem *item,
+   return GTK_WIDGET (box);
+ }
+ 
++/* An entry and the back button of its submenu are expanded while
++ * the stack shows that submenu, or one that is opened from there
++ */
++static gboolean
++update_expanded (GtkWidget *page,
++                 GtkWidget *visible_page)
++{
++  gboolean contains_visible = page == visible_page;
++  GtkWidget *child;
++
++  for (child = gtk_widget_get_first_child (GTK_WIDGET (GTK_MENU_SECTION_BOX (page)->item_box));
++       child != NULL;
++       child = gtk_widget_get_next_sibling (child))
++    {
++      GtkWidget *submenu = g_object_get_data (G_OBJECT (child), "submenu-page");
++
++      if (GTK_IS_MENU_SECTION_BOX (child))
++        {
++          contains_visible |= update_expanded (child, visible_page);
++        }
++      else if (submenu != NULL)
++        {
++          gboolean expanded = update_expanded (submenu, visible_page);
++
++          gtk_accessible_update_state (GTK_ACCESSIBLE (child),
++                                       GTK_ACCESSIBLE_STATE_EXPANDED, expanded,
++                                       -1);
++          gtk_accessible_update_state (GTK_ACCESSIBLE (gtk_widget_get_first_child (submenu)),
++                                       GTK_ACCESSIBLE_STATE_EXPANDED, expanded,
++                                       -1);
++          contains_visible |= expanded;
++        }
++    }
++
++  return contains_visible;
++}
++
++void
++gtk_menu_section_box_update_expanded (GtkStack *stack)
++{
++  GtkWidget *page = gtk_stack_get_child_by_name (stack, "main");
++
++  if (GTK_IS_MENU_SECTION_BOX (page))
++    update_expanded (page, gtk_stack_get_visible_child (stack));
++}
++
+ gboolean
+ gtk_menu_section_box_add_custom (GtkPopoverMenu *popover,
+                                  GtkWidget      *child,
+diff --git a/gtk/gtkmenusectionboxprivate.h b/gtk/gtkmenusectionboxprivate.h
+index f582cb752ba67637d59357f016a567f619d3cff6..d6a086bc10bfbdfa7498f7747ef10f1167972d49 100644
+--- a/gtk/gtkmenusectionboxprivate.h
++++ b/gtk/gtkmenusectionboxprivate.h
+@@ -22,6 +22,7 @@
+ #include <gtk/gtkmenutrackeritemprivate.h>
+ #include <gtk/gtkbox.h>
+ #include <gtk/gtkpopovermenu.h>
++#include <gtk/gtkstack.h>
+ 
+ G_BEGIN_DECLS
+ 
+@@ -44,6 +45,8 @@ void                    gtk_menu_section_box_new_toplevel               (GtkPopo
+                                                                          GMenuModel          *model,
+                                                                          GtkPopoverMenuFlags  flags);
+ 
++void                    gtk_menu_section_box_update_expanded            (GtkStack *stack);
++
+ gboolean                gtk_menu_section_box_add_custom                 (GtkPopoverMenu *popover,
+                                                                          GtkWidget      *child,
+                                                                          const char     *id);
+diff --git a/gtk/gtkmodelbutton.c b/gtk/gtkmodelbutton.c
+index 0ce112a0cbcb80e56c33343a088d94add83e4975..c0cddcb534d1284a8c763b59c3ca6a496be55b5b 100644
+--- a/gtk/gtkmodelbutton.c
++++ b/gtk/gtkmodelbutton.c
+@@ -1069,32 +1069,7 @@ switch_menu (GtkModelButton *button)
+ 
+   stack = gtk_widget_get_ancestor (GTK_WIDGET (button), GTK_TYPE_STACK);
+   if (stack != NULL)
+-    {
+-      if (button->role == GTK_BUTTON_ROLE_NORMAL)
+-        {
+-          GtkWidget *title_button = gtk_widget_get_first_child (gtk_stack_get_child_by_name (GTK_STACK (stack), button->menu_name));
+-          gtk_accessible_update_state (GTK_ACCESSIBLE (button),
+-                                       GTK_ACCESSIBLE_STATE_EXPANDED, TRUE,
+-                                       -1);
+-          gtk_accessible_update_state (GTK_ACCESSIBLE (title_button),
+-                                       GTK_ACCESSIBLE_STATE_EXPANDED, TRUE,
+-                                       -1);
+-          g_object_set_data (G_OBJECT (title_button), "-gtk-model-button-parent", button);
+-        }
+-      else if (button->role == GTK_BUTTON_ROLE_TITLE)
+-        {
+-          GtkWidget *parent_button = g_object_get_data (G_OBJECT (button), "-gtk-model-button-parent");
+-          if (parent_button)
+-            gtk_accessible_update_state (GTK_ACCESSIBLE (parent_button),
+-                                         GTK_ACCESSIBLE_STATE_EXPANDED, FALSE,
+-                                         -1);
+-          gtk_accessible_update_state (GTK_ACCESSIBLE (button),
+-                                        GTK_ACCESSIBLE_STATE_EXPANDED, FALSE,
+-                                        -1);
+-          g_object_set_data (G_OBJECT (button), "-gtk-model-button-parent", NULL);
+-        }
+-      gtk_stack_set_visible_child_name (GTK_STACK (stack), button->menu_name);
+-    }
++    gtk_stack_set_visible_child_name (GTK_STACK (stack), button->menu_name);
+ }
+ 
+ static void
+diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
+index 053acd301df8aba778b795169c83b087cc7c61a6..3dd27fb63f94df1038863dbb7e6c8b09bb97ed5b 100644
+--- a/gtk/gtkpopovermenu.c
++++ b/gtk/gtkpopovermenu.c
+@@ -277,6 +277,7 @@ visible_submenu_changed (GObject        *object,
+                          GParamSpec     *pspec,
+                          GtkPopoverMenu *popover)
+ {
++  gtk_menu_section_box_update_expanded (GTK_STACK (object));
+   g_object_notify (G_OBJECT (popover), "visible-submenu");
+ }
+ 
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index eaa014ec51cd6f93e8d59ce5f57dc7f2c32aeb4a..1618e65936ef2f258ea2ba33bb1f8533a9c3374f 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -301,6 +301,48 @@ test_leave_visible_submenu (void)
+   g_object_unref (model);
+ }
+ 
++/* Check that the entries on the way to the shown submenu
++ * are expanded, however the menu got there
++ */
++static void
++test_expanded_sliding (void)
++{
++  GMenu *model;
++  GtkWidget *popover, *entry, *nested;
++
++  model = create_model ();
++  popover = open_menu (model, GTK_POPOVER_MENU_SLIDING);
++  entry = find_button (popover, "Open");
++  gtk_test_accessible_assert_state (entry, GTK_ACCESSIBLE_STATE_EXPANDED, FALSE);
++
++  click_button (popover, "Open");
++  nested = find_button (popover, "Nested");
++  gtk_test_accessible_assert_state (entry, GTK_ACCESSIBLE_STATE_EXPANDED, TRUE);
++  gtk_test_accessible_assert_state (nested, GTK_ACCESSIBLE_STATE_EXPANDED, FALSE);
++
++  click_button (popover, "Nested");
++  gtk_test_accessible_assert_state (entry, GTK_ACCESSIBLE_STATE_EXPANDED, TRUE);
++  gtk_test_accessible_assert_state (nested, GTK_ACCESSIBLE_STATE_EXPANDED, TRUE);
++
++  g_object_set (popover, "visible-submenu", "Open", NULL);
++  gtk_test_accessible_assert_state (entry, GTK_ACCESSIBLE_STATE_EXPANDED, TRUE);
++  gtk_test_accessible_assert_state (nested, GTK_ACCESSIBLE_STATE_EXPANDED, FALSE);
++
++  g_object_set (popover, "visible-submenu", "main", NULL);
++  gtk_test_accessible_assert_state (entry, GTK_ACCESSIBLE_STATE_EXPANDED, FALSE);
++
++  g_object_set (popover, "visible-submenu", "Nested", NULL);
++  gtk_test_accessible_assert_state (entry, GTK_ACCESSIBLE_STATE_EXPANDED, TRUE);
++  gtk_test_accessible_assert_state (nested, GTK_ACCESSIBLE_STATE_EXPANDED, TRUE);
++
++  gtk_popover_popdown (GTK_POPOVER (popover));
++  gtk_test_accessible_assert_state (entry, GTK_ACCESSIBLE_STATE_EXPANDED, FALSE);
++  gtk_test_accessible_assert_state (nested, GTK_ACCESSIBLE_STATE_EXPANDED, FALSE);
++
++  close_menu (popover);
++  g_object_unref (model);
++}
++
+ /* Check that a button of a menu that something still holds
+  * a reference on no longer does anything
+  */
+@@ -586,6 +628,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/popover/menu/change-old-model", test_change_old_model);
+   g_test_add_func ("/popover/menu/iconic-markup", test_iconic_markup);
+   g_test_add_func ("/popover/menu/leave-visible-submenu", test_leave_visible_submenu);
++  g_test_add_func ("/popover/menu/expanded/sliding", test_expanded_sliding);
+   g_test_add_data_func ("/popover/menu/held-button/entry", GINT_TO_POINTER (FALSE), test_held_button);
+   g_test_add_data_func ("/popover/menu/held-button/title", GINT_TO_POINTER (TRUE), test_held_button);
+   g_test_add_data_func ("/popover/menu/remove-open-submenu/entry", &remove_entry, test_remove_open_submenu);
