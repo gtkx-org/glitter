@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matthias Clasen <mclasen@redhat.com>
+Date: Sun, 28 Jun 2026 20:53:38 -0400
+Subject: [PATCH] svg: Avoid some criticals
+
+Animations may not have an ID.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10104>
+
+The test is Glitter's.
+
+Packet: gtk-svg-state-before-first-draw
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10104
+Applied-Upstream: main, commit:7c6f836194980df510ef3d9cc3bef06a756caf6c
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index fcb68685a9b948ce0b2037df76683352078b2c25..237e44741cb11023aa150ba68ecb8dca2d669b91 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -15016,6 +15016,9 @@ shape_apply_state (GtkSvg       *self,
+             {
+               Animation *a = g_ptr_array_index (shape->animations, i - 1);
+ 
++              if (a->id == NULL || !g_str_has_prefix (a->id, "gpa:"))
++                continue;
++
+               if ((visibility == VISIBILITY_VISIBLE &&
+                    g_str_has_prefix (a->id, "gpa:transition:fade-in")) ||
+                   (visibility == VISIBILITY_HIDDEN &&
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index b73bb5366c61a607cbc428ba684d65c310978827..e2868b0a7a80170accf63cd9fc3e7d073cfc8cae 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -28,6 +28,57 @@ count_reference_error (GtkSvg       *svg,
+     (*count)++;
+ }
+ 
++static GtkSvg *
++create_svg_with_states (void)
++{
++  const char *data =
++    "<svg xmlns='http://www.w3.org/2000/svg'"
++        " xmlns:gpa='https://www.gtk.org/grappa'"
++        " gpa:version='1' width='100' height='100'>"
++      "<rect x='0' width='10' height='10' gpa:states='0'/>"
++      "<rect x='20' width='10' height='10' gpa:states='1'/>"
++      "<rect x='40' width='10' height='10' gpa:states='2'/>"
++    "</svg>";
++  GBytes *bytes;
++  GtkSvg *svg;
++
++  bytes = g_bytes_new_static (data, strlen (data));
++  svg = gtk_svg_new_from_bytes (bytes);
++  g_bytes_unref (bytes);
++
++  return svg;
++}
++
++static void
++draw_svg (GtkSvg          *svg,
++          graphene_rect_t *bounds)
++{
++  GtkSnapshot *snapshot;
++  GskRenderNode *node;
++
++  snapshot = gtk_snapshot_new ();
++  gdk_paintable_snapshot (GDK_PAINTABLE (svg), snapshot, 100, 100);
++  node = gtk_snapshot_free_to_node (snapshot);
++
++  if (node)
++    gsk_render_node_get_bounds (node, bounds);
++  else
++    *bounds = *graphene_rect_zero ();
++
++  g_clear_pointer (&node, gsk_render_node_unref);
++}
++
++static void
++assert_draws_state (GtkSvg       *svg,
++                    unsigned int  state)
++{
++  graphene_rect_t bounds;
++
++  draw_svg (svg, &bounds);
++  g_assert_cmpfloat (bounds.origin.x, ==, 20 * state);
++  g_assert_cmpfloat (bounds.size.width, ==, 10);
++}
++
+ static GtkWidget *
+ create_window (void)
+ {
+@@ -144,6 +195,32 @@ test_unresolved_animation_id (void)
+   g_assert_finalize_object (svg);
+ }
+ 
++static void
++test_state_animation_without_id (void)
++{
++  const char *data =
++    "<svg xmlns='http://www.w3.org/2000/svg'"
++        " xmlns:gpa='https://www.gtk.org/grappa'"
++        " gpa:version='1' width='100' height='100'>"
++      "<rect x='0' width='10' height='10' gpa:states='0'>"
++        "<animate attributeName='y' values='0;4' dur='1s'/>"
++      "</rect>"
++      "<rect x='20' width='10' height='10' gpa:states='1'/>"
++    "</svg>";
++  GBytes *bytes;
++  GtkSvg *svg;
++
++  bytes = g_bytes_new_static (data, strlen (data));
++  svg = gtk_svg_new_from_bytes (bytes);
++  g_bytes_unref (bytes);
++
++  assert_draws_state (svg, 0);
++  gtk_svg_set_state (svg, 1);
++  assert_draws_state (svg, 1);
++
++  g_assert_finalize_object (svg);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -153,6 +230,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/frame-clock/replaced", test_frame_clock_replaced);
+   g_test_add_func ("/svg/dispose-twice", test_dispose_twice);
+   g_test_add_func ("/svg/unresolved-animation-id", test_unresolved_animation_id);
++  g_test_add_func ("/svg/state/animation-without-id", test_state_animation_without_id);
+ 
+   return g_test_run ();
+ }

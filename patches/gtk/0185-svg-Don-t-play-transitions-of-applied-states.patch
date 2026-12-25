@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 10:21:38 +0100
+Subject: [PATCH] svg: Don't play transitions of applied states
+
+A state that is set while not playing takes effect at once, but its
+transitions were still in the timeline and played when playing
+started, so the shape faded in a second time.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3172
+Packet: gtk-svg-state-while-paused
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index 3b4b3381efccd5824003d2973d2488c746ad1ba4..45b486867f0e1a8d41617fda223b114282541eba 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -15063,6 +15063,16 @@ shape_apply_state (GtkSvg       *self,
+                   g_ptr_array_steal_index (shape->animations, i - 1);
+                   g_ptr_array_add (shape->animations, a);
+                 }
++              if ((visibility == VISIBILITY_VISIBLE &&
++                   g_str_has_prefix (a->id, "gpa:transition:delay-in")) ||
++                  (visibility == VISIBILITY_HIDDEN &&
++                   g_str_has_prefix (a->id, "gpa:transition:delay-out")))
++                {
++                  a->status = ANIMATION_STATUS_INACTIVE;
++                  a->current.begin = INDEFINITE;
++                  a->current.end = INDEFINITE;
++                  a->state_changed = TRUE;
++                }
+               if (g_str_has_prefix (a->id, "gpa:out-of-state"))
+                 {
+                   if (visibility == VISIBILITY_HIDDEN)
+@@ -25901,6 +25911,13 @@ gtk_svg_set_playing (GtkSvg   *self,
+   if (self->playing == playing)
+     return;
+ 
++  /* The change to the state is over. Don't play its transitions */
++  if (self->state_applied)
++    {
++      apply_state (self, self->state);
++      self->state_applied = FALSE;
++    }
++
+   self->playing = playing;
+ 
+   if (self->clock)
+@@ -25986,6 +26003,7 @@ gtk_svg_clear_content (GtkSvg *self)
+   self->state_change_delay = 0;
+   self->next_update = INDEFINITE;
+   self->playing = FALSE;
++  self->state_applied = FALSE;
+   self->run_mode = GTK_SVG_RUN_MODE_STOPPED;
+   self->used = 0;
+ 
+@@ -26395,6 +26413,9 @@ update_for_state (GtkSvg       *self,
+         {
+           apply_state (self, self->state);
+           gdk_paintable_invalidate_contents (GDK_PAINTABLE (self));
++
++          if (!self->playing && previous_state != self->state)
++            self->state_applied = TRUE;
+         }
+     }
+ 
+diff --git a/gtk/gtksvgprivate.h b/gtk/gtksvgprivate.h
+index 30fd916c406b84c32e194f57b606e1318e72c35e..7a8f370f1fd134eec6082060db8e8eb7f20e6cf2 100644
+--- a/gtk/gtksvgprivate.h
++++ b/gtk/gtksvgprivate.h
+@@ -75,6 +75,7 @@ struct _GtkSvg
+ 
+   double weight;
+   unsigned int initial_state;
++  gboolean state_applied;
+   unsigned int state;
+   unsigned int max_state;
+   unsigned int n_state_names;
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index d5d226e69bd48dad6d5cf7433e9e4dbdc83c5cbd..17a809bd70a7a0042ef4e3d66184203491436179 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -465,6 +465,63 @@ test_state_first_frames (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static GBytes *
++serialize_svg (GtkSvg *svg)
++{
++  GtkSnapshot *snapshot;
++  GskRenderNode *node;
++  GBytes *bytes;
++
++  snapshot = gtk_snapshot_new ();
++  gdk_paintable_snapshot (GDK_PAINTABLE (svg), snapshot, 100, 100);
++  node = gtk_snapshot_free_to_node (snapshot);
++  g_assert_nonnull (node);
++  bytes = gsk_render_node_serialize (node);
++  gsk_render_node_unref (node);
++
++  return bytes;
++}
++
++static void
++test_state_transition_while_paused (void)
++{
++  const char *data =
++    "<svg xmlns='http://www.w3.org/2000/svg'"
++        " xmlns:gpa='https://www.gtk.org/grappa'"
++        " gpa:version='1' width='100' height='100'>"
++      "<rect width='10' height='10' gpa:states='1'"
++           " gpa:transition-type='fade'"
++           " gpa:transition-duration='50ms'"
++           " gpa:transition-delay='20ms'/>"
++    "</svg>";
++  GtkWidget *window;
++  GtkSvg *svg;
++  GBytes *bytes, *expected;
++
++  window = create_window_with_frames ();
++  bytes = g_bytes_new_static (data, strlen (data));
++  svg = gtk_svg_new_from_bytes (bytes);
++  g_bytes_unref (bytes);
++  gtk_svg_set_frame_clock (svg, gtk_widget_get_frame_clock (window));
++
++  gtk_svg_set_state (svg, 1);
++  expected = serialize_svg (svg);
++
++  gtk_svg_play (svg);
++  for (unsigned int i = 0; i < 30; i++)
++    {
++      bytes = serialize_svg (svg);
++      g_assert_true (g_bytes_equal (bytes, expected));
++      g_bytes_unref (bytes);
++      g_usleep (5 * G_TIME_SPAN_MILLISECOND);
++      while (g_main_context_iteration (NULL, FALSE));
++    }
++
++  g_bytes_unref (expected);
++  g_assert_finalize_object (svg);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -484,6 +541,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/pause/indefinite", test_pause_indefinite);
+   g_test_add_func ("/svg/state/back-and-forth", test_state_back_and_forth);
+   g_test_add_func ("/svg/state/first-frames", test_state_first_frames);
++  g_test_add_func ("/svg/state/transition-while-paused", test_state_transition_while_paused);
+ 
+   return g_test_run ();
+ }

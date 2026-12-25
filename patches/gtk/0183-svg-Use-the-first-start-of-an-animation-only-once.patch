@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 10:21:38 +0100
+Subject: [PATCH] svg: Use the first start of an animation only once
+
+When an animation ended at the time it had started, or was ended
+by applying a state, it could find the load time as its start again,
+which hid the shapes of the current state.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3172
+Packet: gtk-svg-state-while-paused
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index e7a32ff64b7b80ead3ae9135eaf9f1e9554a968e..b9da5171b1e19cffcaa9dad594d122f58e8c9016 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -13327,7 +13327,7 @@ animation_init (Animation     *a,
+ 
+   a->current.begin = INDEFINITE;
+   a->current.end = INDEFINITE;
+-  a->previous.begin = 0;
++  a->previous.begin = -INDEFINITE;
+   a->previous.end = 0;
+ }
+ 
+@@ -14066,6 +14066,28 @@ find_first_time (GPtrArray *specs,
+   return first;
+ }
+ 
++/* An offset from the load time is a start only once */
++static int64_t
++animation_find_begin (Animation *a,
++                      int64_t    after)
++{
++  int64_t first = INDEFINITE;
++  int64_t slop = G_TIME_SPAN_MILLISECOND;
++
++  for (unsigned int i = 0; i < a->begin->len; i++)
++    {
++      TimeSpec *spec = g_ptr_array_index (a->begin, i);
++
++      if (spec->type == TIME_SPEC_TYPE_OFFSET && spec->time <= a->previous.begin)
++        continue;
++
++      if (after <= spec->time + slop && spec->time < first)
++        first = spec->time;
++    }
++
++  return first;
++}
++
+ static gboolean
+ animation_set_current_end (Animation *a,
+                            int64_t    time)
+@@ -14116,7 +14138,7 @@ animation_update_state (Animation *a,
+ 
+       if (a->status != ANIMATION_STATUS_RUNNING)
+         {
+-          a->current.begin = find_first_time (a->begin, current_time);
++          a->current.begin = animation_find_begin (a, current_time);
+           animation_set_current_end (a, find_first_time (a->end, a->current.begin));
+         }
+ 
+@@ -14237,7 +14259,7 @@ animation_update_for_spec (Animation *a,
+            * a post-dated start to fall into a previous activation.
+            */
+ 
+-         time = find_first_time (a->begin, a->previous.end);
++         time = animation_find_begin (a, a->previous.end);
+ 
+           if (a->current.begin != time)
+             {
+@@ -15034,6 +15056,7 @@ shape_apply_state (GtkSvg       *self,
+                 {
+                   a->status = ANIMATION_STATUS_DONE;
+                   a->previous.begin = self->current_time;
++                  a->previous.end = self->current_time;
+                   a->current.begin = INDEFINITE;
+                   a->current.end = INDEFINITE;
+                   a->state_changed = TRUE;
+@@ -15046,6 +15069,7 @@ shape_apply_state (GtkSvg       *self,
+                     {
+                       a->status = ANIMATION_STATUS_RUNNING;
+                       a->previous.begin = self->current_time;
++                      a->previous.end = self->current_time;
+                       a->current.begin = self->current_time;
+                       a->current.end = INDEFINITE;
+                     }
+@@ -15053,6 +15077,7 @@ shape_apply_state (GtkSvg       *self,
+                     {
+                       a->status = ANIMATION_STATUS_DONE;
+                       a->previous.begin = self->current_time;
++                      a->previous.end = self->current_time;
+                       a->current.begin = INDEFINITE;
+                       a->current.end = INDEFINITE;
+                     }
+@@ -15066,6 +15091,7 @@ shape_apply_state (GtkSvg       *self,
+                     {
+                       a->status = ANIMATION_STATUS_RUNNING;
+                       a->previous.begin = self->current_time;
++                      a->previous.end = self->current_time;
+                       a->current.begin = self->current_time;
+                       a->current.end = INDEFINITE;
+                     }
+@@ -15073,6 +15099,7 @@ shape_apply_state (GtkSvg       *self,
+                     {
+                       a->status = ANIMATION_STATUS_DONE;
+                       a->previous.begin = self->current_time;
++                      a->previous.end = self->current_time;
+                       a->current.begin = INDEFINITE;
+                       a->current.end = INDEFINITE;
+                     }
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index c2065caa3d3f9ae3cfbf53917ff95f6861d875e9..d9789e9caf6a9cc41039408eebc2ebe149f822c9 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -424,6 +424,24 @@ test_pause_indefinite (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_state_back_and_forth (void)
++{
++  GtkSvg *svg;
++
++  svg = create_svg_with_states ();
++
++  assert_draws_state (svg, 0);
++  gtk_svg_set_state (svg, 1);
++  assert_draws_state (svg, 1);
++  gtk_svg_set_state (svg, 0);
++  assert_draws_state (svg, 0);
++  gtk_svg_set_state (svg, 1);
++  assert_draws_state (svg, 1);
++
++  g_assert_finalize_object (svg);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -441,6 +459,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/reload/resource-invalidates", test_reload_resource_invalidates);
+   g_test_add_func ("/svg/state/while-paused", test_state_while_paused);
+   g_test_add_func ("/svg/pause/indefinite", test_pause_indefinite);
++  g_test_add_func ("/svg/state/back-and-forth", test_state_back_and_forth);
+ 
+   return g_test_run ();
+ }

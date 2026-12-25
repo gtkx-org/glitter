@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matthias Clasen <mclasen@redhat.com>
+Date: Wed, 6 May 2026 15:43:11 -0400
+Subject: [PATCH] svg: Drop unresolved animations from the timeline
+
+The parser was forgetting to remove timespecs from the timeline
+when dropping an invalid animation, in one case.
+
+Test included, with another name and without additive colors, which
+4.22 computes differently. It needs animations.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9915>
+
+Packet: gtk-svg-unresolved-animation
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9915
+Applied-Upstream: main, commit:23371bd0a8a5562085e31fc087cdd24adff8796b
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index bb4632fdad8bcd8c1059c379c7028b3e36c66fc4..4a1a0822858904e54ece5e44d86534df452c632a 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -19288,7 +19288,7 @@ gtk_svg_init_from_bytes (GtkSvg *self,
+           gtk_svg_invalid_reference (self,
+                                      "No shape with ID %s (resolving begin or end attribute)",
+                                      a->href);
+-          animation_free (a);
++          animation_drop_and_free (a);
+         }
+       else
+         {
+diff --git a/testsuite/svg/renderer/meson.build b/testsuite/svg/renderer/meson.build
+index 953b618b30f9a90e383fda6a2f23994ff7f2544a..690a4b9cd7abb81a15af6490249d7fab5959031a 100644
+--- a/testsuite/svg/renderer/meson.build
++++ b/testsuite/svg/renderer/meson.build
+@@ -132,6 +132,7 @@ test_data = [
+   'text-text-03-b.svg',
+   'text-text-10-t.svg',
+   'transform-rotate.svg',
++  'unresolved-animation.svg',
+   'use.svg',
+   'use2.svg',
+   'viewbox.svg',
+@@ -150,6 +151,7 @@ test_requires_animation = [
+   'gpa-attachment1.svg',
+   'gpa-attachment2.svg',
+   'gpa-attachment3.svg',
++  'unresolved-animation.svg',
+ ]
+ 
+ foreach testname : test_data
+diff --git a/testsuite/svg/renderer/unresolved-animation.errors b/testsuite/svg/renderer/unresolved-animation.errors
+new file mode 100644
+index 0000000000000000000000000000000000000000..af51f942af92c2a0e633a55344bf45bc996cbf66
+--- /dev/null
++++ b/testsuite/svg/renderer/unresolved-animation.errors
+@@ -0,0 +1,3 @@
++0.0: GTK_SVG_ERROR_INVALID_REFERENCE
++0.0: GTK_SVG_ERROR_FAILED_UPDATE
++0.0: GTK_SVG_ERROR_FAILED_UPDATE
+diff --git a/testsuite/svg/renderer/unresolved-animation.node b/testsuite/svg/renderer/unresolved-animation.node
+new file mode 100644
+index 0000000000000000000000000000000000000000..8da166cb8eceb8e8747f9394983b30d697b6b5fc
+--- /dev/null
++++ b/testsuite/svg/renderer/unresolved-animation.node
+@@ -0,0 +1,16 @@
++clip {
++  clip: 0 0 16 16;
++  child: transform {
++    transform: translate(8.16228, 16.3246) rotate(243.435);
++    child: fill {
++      child: color {
++        bounds: 0 0 100 100;
++        color: rgb(255,0,0);
++      }
++      path: "\
++M 0 0\
++L 100 100";
++      fill-rule: winding;
++    }
++  }
++}
+diff --git a/testsuite/svg/renderer/unresolved-animation.svg b/testsuite/svg/renderer/unresolved-animation.svg
+new file mode 100644
+index 0000000000000000000000000000000000000000..4d13333ff36b8acc8067460b35d40b47a2b04421
+--- /dev/null
++++ b/testsuite/svg/renderer/unresolved-animation.svg
+@@ -0,0 +1,38 @@
++
++<svg width="16" height="16">
++  <path d="m0 0 l100 100" id='path0' pathLength='1'/>
++  <set id='a0'
++        href='#$ath0'
++        begin='0s'
++        end='indefinite'
++        attributeName='stroke-width'
++        to='25'/>
++  <animate id='a1'
++        href='#path0'
++        begin='0s'
++        end='indefinite'
++        dur='1s'
++        repeatCount='indefinite'
++        repeatDur='indefinite'
++        fill='freeze'
++        restart='never'
++        attributeName='fill'
++        calcMode='spline'
++        values='red;green'
++        keyTimes='0;1'
++        keySplines='0 0 1 1'
++        color-interpolation='linearRGB'/>
++  <animateTransform id='a2'
++        attributeName='transform'
++        href='#path0'
++        type='translate'
++        from='0 0'
++        to='10 10'/>
++  <animateMotion id='a3'
++        href='#path0'
++        rotate='auto-reverse'
++        path='M 0 0 L 10 20 L 20 10'
++        calcMode='linear'
++        keyTimes='0;1'
++        keyPoints='0.5;0.8'/>
++</svg>

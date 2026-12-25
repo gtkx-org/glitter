@@ -1,0 +1,1661 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matthias Clasen <mclasen@redhat.com>
+Date: Sun, 31 May 2026 10:55:04 -0400
+Subject: [PATCH] svg: Redo initial state handling
+
+This is an attempt for more consistent handling of
+gtk_svg_set_state before load time is set.
+
+Update affected tests.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9998>
+
+This includes the initial_state field from main's commit 37c8e43ab1,
+and keeps notifying the state that a file sets. The test in svg.c is
+Glitter's.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3171
+Packet: gtk-svg-state-before-first-draw
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9998
+Applied-Upstream: main, commit:3d82bc65da814a699e0bbbfe2916a81fcec5c7dc
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index 237e44741cb11023aa150ba68ecb8dca2d669b91..990dfbf80ed9c4624fc10a5aac91298d35da4b5f 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -17555,11 +17555,13 @@ parse_svg_gpa_attrs (GtkSvg               *svg,
+       unsigned int state;
+ 
+       if (parse_number (state_attr, 0, 63, &v))
+-        gtk_svg_set_state (svg, (unsigned int) v);
++        svg->initial_state = (unsigned int) v;
+       else if (find_named_state (svg, state_attr, &state))
+-        gtk_svg_set_state (svg, state);
++        svg->initial_state = state;
+       else
+         gtk_svg_invalid_attribute (svg, context, "gpa:state", NULL);
++
++      gtk_svg_set_state (svg, svg->initial_state);
+     }
+ 
+   if (version_attr)
+@@ -24491,6 +24493,7 @@ gtk_svg_init (GtkSvg *self)
+ {
+   self->weight = -1;
+   self->overflow = GTK_OVERFLOW_HIDDEN;
++  self->initial_state = 0;
+   self->state = 0;
+   self->load_time = INDEFINITE;
+   self->state_change_delay = 0;
+@@ -25068,6 +25071,9 @@ update_animation_state (GtkSvg *self)
+   shape_update_animation_state (self->content, self->current_time);
+ }
+ 
++static void update_for_state (GtkSvg       *self,
++                              unsigned int  previous_state);
++
+ /*< private>
+  * gtk_svg_set_load_time:
+  * @self: an SVG paintable
+@@ -25106,10 +25112,7 @@ gtk_svg_set_load_time (GtkSvg  *self,
+ 
+   timeline_set_load_time (self->timeline, load_time);
+ 
+-  update_animation_state (self);
+-  collect_next_update (self);
+-  invalidate_for_next_update (self);
+-  schedule_next_update (self);
++  update_for_state (self, self->initial_state);
+ }
+ 
+ /*< private >
+@@ -25936,6 +25939,7 @@ gtk_svg_clear_content (GtkSvg *self)
+   self->height = 0;
+   self->current_width = 0;
+   self->current_height = 0;
++  self->initial_state = 0;
+   self->state = 0;
+   self->max_state = 0;
+   self->state_change_delay = 0;
+@@ -26334,6 +26338,33 @@ gtk_svg_get_weight (GtkSvg *self)
+   return self->weight;
+ }
+ 
++static void
++update_for_state (GtkSvg       *self,
++                  unsigned int  previous_state)
++{
++  if ((self->features & GTK_SVG_ANIMATIONS) == 0 || !self->playing)
++    {
++      if (self->gpa_version > 0)
++        {
++          apply_state (self, self->state);
++          gdk_paintable_invalidate_contents (GDK_PAINTABLE (self));
++        }
++    }
++
++  timeline_update_for_state (self->timeline,
++                             previous_state, self->state,
++                             self->current_time + self->state_change_delay);
++
++  update_animation_state (self);
++  collect_next_update (self);
++  invalidate_for_next_update (self);
++  schedule_next_update (self);
++
++#ifdef DEBUG
++  animation_state_dump (self);
++#endif
++}
++
+ /**
+  * gtk_svg_set_state:
+  * @self: an SVG paintable
+@@ -26366,41 +26397,16 @@ gtk_svg_set_state (GtkSvg       *self,
+   if (self->clock && self->playing)
+     self->current_time = MAX (self->current_time, gdk_frame_clock_get_frame_time (self->clock));
+ 
+-  if ((self->features & GTK_SVG_EXTENSIONS) == 0)
+-    {
+-      g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_STATE]);
+-      return;
+-    }
++  dbg_print ("state", "renderer state %u -> %u\n", previous_state, state);
+ 
+-  if ((self->features & GTK_SVG_ANIMATIONS) == 0 ||
+-      !self->playing)
+-    {
+-      if (self->gpa_version > 0)
+-        {
+-          apply_state (self, state);
+-          gdk_paintable_invalidate_contents (GDK_PAINTABLE (self));
+-        }
+-    }
++  if ((self->features & GTK_SVG_EXTENSIONS) == 0)
++    goto done;
+ 
+   /* Don't jiggle things while we're still loading */
+   if (self->load_time != INDEFINITE)
+-    {
+-      dbg_print ("state", "renderer state %u -> %u\n", previous_state, state);
+-
+-      timeline_update_for_state (self->timeline,
+-                                 previous_state, self->state,
+-                                 self->current_time + self->state_change_delay);
+-
+-      update_animation_state (self);
+-      collect_next_update (self);
+-      invalidate_for_next_update (self);
+-      schedule_next_update (self);
+-
+-#ifdef DEBUG
+-      animation_state_dump (self);
+-#endif
+-    }
++    update_for_state (self, previous_state);
+ 
++done:
+   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_STATE]);
+ }
+ 
+diff --git a/gtk/gtksvgprivate.h b/gtk/gtksvgprivate.h
+index 640303a8b06e9e31ce140b351cca2700dbeadffd..30fd916c406b84c32e194f57b606e1318e72c35e 100644
+--- a/gtk/gtksvgprivate.h
++++ b/gtk/gtksvgprivate.h
+@@ -74,6 +74,7 @@ struct _GtkSvg
+   double width, height; /* Intrinsic size */
+ 
+   double weight;
++  unsigned int initial_state;
+   unsigned int state;
+   unsigned int max_state;
+   unsigned int n_state_names;
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index e2868b0a7a80170accf63cd9fc3e7d073cfc8cae..357f3a0e2557933cfd228b19540f530a1267a1d2 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -221,6 +221,23 @@ test_state_animation_without_id (void)
+   g_assert_finalize_object (svg);
+ }
+ 
++static void
++test_state_before_first_draw (void)
++{
++  GtkSvg *svg;
++
++  svg = create_svg_with_states ();
++  gtk_svg_set_state (svg, 1);
++  assert_draws_state (svg, 1);
++  g_assert_finalize_object (svg);
++
++  svg = create_svg_with_states ();
++  gtk_svg_set_state (svg, 1);
++  gtk_svg_set_state (svg, 0);
++  assert_draws_state (svg, 0);
++  g_assert_finalize_object (svg);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -231,6 +248,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/dispose-twice", test_dispose_twice);
+   g_test_add_func ("/svg/unresolved-animation-id", test_unresolved_animation_id);
+   g_test_add_func ("/svg/state/animation-without-id", test_state_animation_without_id);
++  g_test_add_func ("/svg/state/before-first-draw", test_state_before_first_draw);
+ 
+   return g_test_run ();
+ }
+diff --git a/testsuite/svg/animation/gpa-attachment-0.svg b/testsuite/svg/animation/gpa-attachment-0.svg
+index 323b1d31df3bf26158c66df50d23bdfa7da86f29..05bbe368cf800e603fd6e7a4242b48942010537c 100644
+--- a/testsuite/svg/animation/gpa-attachment-0.svg
++++ b/testsuite/svg/animation/gpa-attachment-0.svg
+@@ -17,6 +17,7 @@
+           visibility='hidden'
+           font-weight='400'
+           stroke='rgb(0,0,0)'
++          stroke-dasharray='0 2'
+           pathLength='1'
+           d='M 10 10 L 90 90'
+           gpa:states='0'>
+@@ -30,27 +31,27 @@
+             gpa:computed-simple-duration='indefinite'
+             gpa:current-start-time='0ms'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+diff --git a/testsuite/svg/animation/gpa-attachment-1.svg b/testsuite/svg/animation/gpa-attachment-1.svg
+index ab481f3b36f46efde8fc94641fae98e1369de54f..a0e2653c5c05f86f3f25ce84b2a7db764c86a1a6 100644
+--- a/testsuite/svg/animation/gpa-attachment-1.svg
++++ b/testsuite/svg/animation/gpa-attachment-1.svg
+@@ -29,33 +29,33 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='done'
+-            gpa:current-start-time='1000ms'
+-            gpa:current-end-time='2000ms'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'
++            gpa:current-start-time='1000ms'
++            gpa:current-end-time='2000ms'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/gpa-attachment-2.svg b/testsuite/svg/animation/gpa-attachment-2.svg
+index 7f35abb9067cdad6748fa74e6e7738ac1e3e8ab5..245795a62d95504d85a5af90f9eb7d2a871bf8da 100644
+--- a/testsuite/svg/animation/gpa-attachment-2.svg
++++ b/testsuite/svg/animation/gpa-attachment-2.svg
+@@ -29,33 +29,33 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='running'
+-            gpa:current-start-time='1000ms'
+-            gpa:current-end-time='2000ms'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='running'
++            gpa:current-start-time='1000ms'
++            gpa:current-end-time='2000ms'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/gpa-attachment-3.svg b/testsuite/svg/animation/gpa-attachment-3.svg
+index 3499d342a14d1f67448efde2ccd5648571c42b81..a1d5355096801083a38d6baa292acb9f1d1cf30e 100644
+--- a/testsuite/svg/animation/gpa-attachment-3.svg
++++ b/testsuite/svg/animation/gpa-attachment-3.svg
+@@ -29,33 +29,33 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='running'
+-            gpa:current-start-time='1000ms'
+-            gpa:current-end-time='2000ms'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='running'
++            gpa:current-start-time='1000ms'
++            gpa:current-end-time='2000ms'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/gpa-attachment2-0.svg b/testsuite/svg/animation/gpa-attachment2-0.svg
+index ee01ed077ef5e0ac4b5efb108e5e4cc9ada3a404..783eca0461fd15c39b5c373379bb221016dde089 100644
+--- a/testsuite/svg/animation/gpa-attachment2-0.svg
++++ b/testsuite/svg/animation/gpa-attachment2-0.svg
+@@ -17,6 +17,7 @@
+           visibility='hidden'
+           font-weight='400'
+           stroke='rgb(0,0,0)'
++          stroke-dasharray='0 2'
+           pathLength='1'
+           d='M 10 10 L 90 90'
+           gpa:states='0'>
+@@ -30,27 +31,27 @@
+             gpa:computed-simple-duration='indefinite'
+             gpa:current-start-time='0ms'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+diff --git a/testsuite/svg/animation/gpa-attachment2-1.svg b/testsuite/svg/animation/gpa-attachment2-1.svg
+index 56697eac9487db6adbc555e5fe61a1eace0445b4..7f14a0fe70c591066050e9ec92a6576f5a930c61 100644
+--- a/testsuite/svg/animation/gpa-attachment2-1.svg
++++ b/testsuite/svg/animation/gpa-attachment2-1.svg
+@@ -29,33 +29,33 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='done'
+-            gpa:current-start-time='1000ms'
+-            gpa:current-end-time='2000ms'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'
++            gpa:current-start-time='1000ms'
++            gpa:current-end-time='2000ms'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/gpa-attachment2-2.svg b/testsuite/svg/animation/gpa-attachment2-2.svg
+index e5877d4b58dfee006aea6705e613dc977789c4e6..ac4feb63ca72390229669bafb2a3564d164874e0 100644
+--- a/testsuite/svg/animation/gpa-attachment2-2.svg
++++ b/testsuite/svg/animation/gpa-attachment2-2.svg
+@@ -29,33 +29,33 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='running'
+-            gpa:current-start-time='1000ms'
+-            gpa:current-end-time='2000ms'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='running'
++            gpa:current-start-time='1000ms'
++            gpa:current-end-time='2000ms'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/gpa-attachment2-3.svg b/testsuite/svg/animation/gpa-attachment2-3.svg
+index 06a02724ce024cfb1f1e9c6f787b82b3e321f36e..a51a3c0412bf4502b498d48fed85e1da4491bc5f 100644
+--- a/testsuite/svg/animation/gpa-attachment2-3.svg
++++ b/testsuite/svg/animation/gpa-attachment2-3.svg
+@@ -29,33 +29,33 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='running'
+-            gpa:current-start-time='1000ms'
+-            gpa:current-end-time='2000ms'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='running'
++            gpa:current-start-time='1000ms'
++            gpa:current-end-time='2000ms'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/gpa-attachment3-0.svg b/testsuite/svg/animation/gpa-attachment3-0.svg
+index 7d4c49a618f896f5cde97c9ba6c88dcff9929318..d0fcb4bb9355f979c48d3c3f1b1db52d39850b43 100644
+--- a/testsuite/svg/animation/gpa-attachment3-0.svg
++++ b/testsuite/svg/animation/gpa-attachment3-0.svg
+@@ -17,6 +17,8 @@
+           visibility='hidden'
+           font-weight='400'
+           stroke='rgb(0,0,0)'
++          stroke-dasharray='0 2'
++          stroke-dashoffset='-1'
+           pathLength='1'
+           d='M 10 10 L 90 90'
+           gpa:states='0'>
+@@ -29,19 +31,6 @@
+             gpa:status='running'
+             gpa:computed-simple-duration='indefinite'
+             gpa:current-start-time='0ms'/>
+-    <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line'
+-            attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+-            dur='1000ms'
+-            repeatDur='1000ms'
+-            fill='freeze'
+-            from='0 2'
+-            to='1 0'
+-            keySplines='0 0 1 1'
+-            keyTimes='0; 1'
+-            calcMode='spline'
+-            gpa:status='inactive'/>
+     <animate
+             id='gpa:transition:fade-out:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+@@ -54,16 +43,16 @@
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dashoffset:line'
+-            attributeName='stroke-dashoffset'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line'
++            attributeName='stroke-dasharray'
+             begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='-1'
+-            to='0'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+@@ -80,6 +69,19 @@
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
++            gpa:status='done'/>
++    <animate
++            id='gpa:transition:fade-in:0:stroke-dashoffset:line'
++            attributeName='stroke-dashoffset'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            dur='1000ms'
++            repeatDur='1000ms'
++            fill='freeze'
++            from='-1'
++            to='0'
++            keySplines='0 0 1 1'
++            keyTimes='0; 1'
++            calcMode='spline'
+             gpa:status='inactive'/>
+     <set
+             id='gpa:path-length'
+diff --git a/testsuite/svg/animation/gpa-attachment3-1.svg b/testsuite/svg/animation/gpa-attachment3-1.svg
+index b8940ef60c84c10e1821ff63434bfc9667503b0e..1ea2520e5dcfb88278fcc99f0c38f1aec52a96e5 100644
+--- a/testsuite/svg/animation/gpa-attachment3-1.svg
++++ b/testsuite/svg/animation/gpa-attachment3-1.svg
+@@ -28,6 +28,19 @@
+             to='hidden'
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
++    <animate
++            id='gpa:transition:fade-out:0:stroke-dasharray:line'
++            attributeName='stroke-dasharray'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
++            dur='1000ms'
++            repeatDur='1000ms'
++            fill='freeze'
++            from='1 0'
++            to='0 2'
++            keySplines='0 0 1 1'
++            keyTimes='0; 1'
++            calcMode='spline'
++            gpa:status='done'/>
+     <animate
+             id='gpa:transition:fade-in:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+@@ -44,18 +57,18 @@
+             gpa:current-start-time='3000ms'
+             gpa:current-end-time='4000ms'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line'
+-            attributeName='stroke-dasharray'
++            id='gpa:transition:fade-out:0:stroke-dashoffset:line'
++            attributeName='stroke-dashoffset'
+             begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0'
++            to='-1'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <animate
+             id='gpa:transition:fade-in:0:stroke-dashoffset:line'
+             attributeName='stroke-dashoffset'
+@@ -71,19 +84,6 @@
+             gpa:status='done'
+             gpa:current-start-time='3000ms'
+             gpa:current-end-time='4000ms'/>
+-    <animate
+-            id='gpa:transition:fade-out:0:stroke-dashoffset:line'
+-            attributeName='stroke-dashoffset'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+-            dur='1000ms'
+-            repeatDur='1000ms'
+-            fill='freeze'
+-            from='0'
+-            to='-1'
+-            keySplines='0 0 1 1'
+-            keyTimes='0; 1'
+-            calcMode='spline'
+-            gpa:status='inactive'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/gpa-attachment3-2.svg b/testsuite/svg/animation/gpa-attachment3-2.svg
+index e05cdf5bc4090106f30d60b910c050d67289c6a5..8104f3655d83cef4683452066ed9da7c9a8a121a 100644
+--- a/testsuite/svg/animation/gpa-attachment3-2.svg
++++ b/testsuite/svg/animation/gpa-attachment3-2.svg
+@@ -29,6 +29,19 @@
+             to='hidden'
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
++    <animate
++            id='gpa:transition:fade-out:0:stroke-dasharray:line'
++            attributeName='stroke-dasharray'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
++            dur='1000ms'
++            repeatDur='1000ms'
++            fill='freeze'
++            from='1 0'
++            to='0 2'
++            keySplines='0 0 1 1'
++            keyTimes='0; 1'
++            calcMode='spline'
++            gpa:status='done'/>
+     <animate
+             id='gpa:transition:fade-in:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+@@ -45,18 +58,18 @@
+             gpa:current-start-time='3000ms'
+             gpa:current-end-time='4000ms'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line'
+-            attributeName='stroke-dasharray'
++            id='gpa:transition:fade-out:0:stroke-dashoffset:line'
++            attributeName='stroke-dashoffset'
+             begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0'
++            to='-1'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <animate
+             id='gpa:transition:fade-in:0:stroke-dashoffset:line'
+             attributeName='stroke-dashoffset'
+@@ -72,19 +85,6 @@
+             gpa:status='running'
+             gpa:current-start-time='3000ms'
+             gpa:current-end-time='4000ms'/>
+-    <animate
+-            id='gpa:transition:fade-out:0:stroke-dashoffset:line'
+-            attributeName='stroke-dashoffset'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+-            dur='1000ms'
+-            repeatDur='1000ms'
+-            fill='freeze'
+-            from='0'
+-            to='-1'
+-            keySplines='0 0 1 1'
+-            keyTimes='0; 1'
+-            calcMode='spline'
+-            gpa:status='inactive'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/gpa-attachment3-3.svg b/testsuite/svg/animation/gpa-attachment3-3.svg
+index 4bbb40bb879ed003036ec7adfd29024152e1fbea..bcdd8974cea30f0826cc03ad793f6eaa2fa9a28f 100644
+--- a/testsuite/svg/animation/gpa-attachment3-3.svg
++++ b/testsuite/svg/animation/gpa-attachment3-3.svg
+@@ -29,6 +29,19 @@
+             to='hidden'
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
++    <animate
++            id='gpa:transition:fade-out:0:stroke-dasharray:line'
++            attributeName='stroke-dasharray'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
++            dur='1000ms'
++            repeatDur='1000ms'
++            fill='freeze'
++            from='1 0'
++            to='0 2'
++            keySplines='0 0 1 1'
++            keyTimes='0; 1'
++            calcMode='spline'
++            gpa:status='done'/>
+     <animate
+             id='gpa:transition:fade-in:0:stroke-dasharray:line'
+             attributeName='stroke-dasharray'
+@@ -45,18 +58,18 @@
+             gpa:current-start-time='3000ms'
+             gpa:current-end-time='4000ms'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line'
+-            attributeName='stroke-dasharray'
++            id='gpa:transition:fade-out:0:stroke-dashoffset:line'
++            attributeName='stroke-dashoffset'
+             begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+             dur='1000ms'
+             repeatDur='1000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0'
++            to='-1'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <animate
+             id='gpa:transition:fade-in:0:stroke-dashoffset:line'
+             attributeName='stroke-dashoffset'
+@@ -72,19 +85,6 @@
+             gpa:status='running'
+             gpa:current-start-time='3000ms'
+             gpa:current-end-time='4000ms'/>
+-    <animate
+-            id='gpa:transition:fade-out:0:stroke-dashoffset:line'
+-            attributeName='stroke-dashoffset'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -1000ms'
+-            dur='1000ms'
+-            repeatDur='1000ms'
+-            fill='freeze'
+-            from='0'
+-            to='-1'
+-            keySplines='0 0 1 1'
+-            keyTimes='0; 1'
+-            calcMode='spline'
+-            gpa:status='inactive'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/gpa-transitions-0.svg b/testsuite/svg/animation/gpa-transitions-0.svg
+index 9ad03a493a5c30a766229c0eefb0bfe7438ae711..46cf4326c2d12db8eb15130e896be513c72da1c8 100644
+--- a/testsuite/svg/animation/gpa-transitions-0.svg
++++ b/testsuite/svg/animation/gpa-transitions-0.svg
+@@ -15,6 +15,7 @@
+           id='red'
+           font-size='13.333'
+           visibility='hidden'
++          opacity='0'
+           font-weight='400'
+           fill='rgb(255,0,0)'
+           cx='0'
+@@ -31,27 +32,27 @@
+             gpa:computed-simple-duration='indefinite'
+             gpa:current-start-time='0ms'/>
+     <animate
+-            id='gpa:transition:fade-in:0:opacity:red'
++            id='gpa:transition:fade-out:0:opacity:red'
+             attributeName='opacity'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='0'
+-            to='1'
++            from='1'
++            to='0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:opacity:red'
++            id='gpa:transition:fade-in:0:opacity:red'
+             attributeName='opacity'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='1'
+-            to='0'
++            from='0'
++            to='1'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+diff --git a/testsuite/svg/animation/gpa-transitions-1.svg b/testsuite/svg/animation/gpa-transitions-1.svg
+index 92fe09427e5eab942acb4dd7482805c305f89923..33cee5c0100ed3d4a8fce51edf638eb79f661696 100644
+--- a/testsuite/svg/animation/gpa-transitions-1.svg
++++ b/testsuite/svg/animation/gpa-transitions-1.svg
+@@ -30,32 +30,32 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:opacity:red'
++            id='gpa:transition:fade-out:0:opacity:red'
+             attributeName='opacity'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='0'
+-            to='1'
++            from='1'
++            to='0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='running'
+-            gpa:current-start-time='2000ms'
+-            gpa:current-end-time='4000ms'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:opacity:red'
++            id='gpa:transition:fade-in:0:opacity:red'
+             attributeName='opacity'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='1'
+-            to='0'
++            from='0'
++            to='1'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='running'
++            gpa:current-start-time='2000ms'
++            gpa:current-end-time='4000ms'/>
+   </circle>
+ </svg>
+diff --git a/testsuite/svg/animation/gpa-transitions-2.svg b/testsuite/svg/animation/gpa-transitions-2.svg
+index bea6938336dc2ae7f7c00c1c8b6848ca873eb3e2..eb25f8b6a931c8eaecbcc58a17b9b1262717dd1e 100644
+--- a/testsuite/svg/animation/gpa-transitions-2.svg
++++ b/testsuite/svg/animation/gpa-transitions-2.svg
+@@ -30,32 +30,32 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:opacity:red'
++            id='gpa:transition:fade-out:0:opacity:red'
+             attributeName='opacity'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='0'
+-            to='1'
++            from='1'
++            to='0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='running'
+-            gpa:current-start-time='2000ms'
+-            gpa:current-end-time='4000ms'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:opacity:red'
++            id='gpa:transition:fade-in:0:opacity:red'
+             attributeName='opacity'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='1'
+-            to='0'
++            from='0'
++            to='1'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='running'
++            gpa:current-start-time='2000ms'
++            gpa:current-end-time='4000ms'/>
+   </circle>
+ </svg>
+diff --git a/testsuite/svg/animation/gpa-transitions-3.svg b/testsuite/svg/animation/gpa-transitions-3.svg
+index cf0a613905908c0888d513498748859ee71a6e77..50711e667efc0c48a7ee7b216e68280a495934e1 100644
+--- a/testsuite/svg/animation/gpa-transitions-3.svg
++++ b/testsuite/svg/animation/gpa-transitions-3.svg
+@@ -29,30 +29,30 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:opacity:red'
++            id='gpa:transition:fade-out:0:opacity:red'
+             attributeName='opacity'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='0'
+-            to='1'
++            from='1'
++            to='0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+             gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:opacity:red'
++            id='gpa:transition:fade-in:0:opacity:red'
+             attributeName='opacity'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='1'
+-            to='0'
++            from='0'
++            to='1'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+   </circle>
+ </svg>
+diff --git a/testsuite/svg/animation/gpa-transitions2-0.svg b/testsuite/svg/animation/gpa-transitions2-0.svg
+index 988ddc1569f5bf6e34e14294aefee621f78fe338..a71f5870532682caf295e8041ac47a5c099c11de 100644
+--- a/testsuite/svg/animation/gpa-transitions2-0.svg
++++ b/testsuite/svg/animation/gpa-transitions2-0.svg
+@@ -18,6 +18,7 @@
+           font-weight='400'
+           fill='none'
+           stroke='rgb(255,0,0)'
++          stroke-dasharray='0 2'
+           pathLength='1'
+           cx='0'
+           cy='5'
+@@ -34,27 +35,27 @@
+             gpa:computed-simple-duration='indefinite'
+             gpa:current-start-time='0ms'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:red'
++            id='gpa:transition:fade-out:0:stroke-dasharray:red'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:red'
++            id='gpa:transition:fade-in:0:stroke-dasharray:red'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+diff --git a/testsuite/svg/animation/gpa-transitions2-1.svg b/testsuite/svg/animation/gpa-transitions2-1.svg
+index 2d0ccaf6935365694c1a253877822dc5924c3c55..f20e23d6d05c183c420f07283f316e7497c2b455 100644
+--- a/testsuite/svg/animation/gpa-transitions2-1.svg
++++ b/testsuite/svg/animation/gpa-transitions2-1.svg
+@@ -33,33 +33,33 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:red'
++            id='gpa:transition:fade-out:0:stroke-dasharray:red'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='running'
+-            gpa:current-start-time='2000ms'
+-            gpa:current-end-time='4000ms'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:red'
++            id='gpa:transition:fade-in:0:stroke-dasharray:red'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='running'
++            gpa:current-start-time='2000ms'
++            gpa:current-end-time='4000ms'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/gpa-transitions2-2.svg b/testsuite/svg/animation/gpa-transitions2-2.svg
+index ea8a709346286bcb5518551cb33eedf3c72c9258..53c530335ca0e4c436aaa8a512acf58ec8896f39 100644
+--- a/testsuite/svg/animation/gpa-transitions2-2.svg
++++ b/testsuite/svg/animation/gpa-transitions2-2.svg
+@@ -33,33 +33,33 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:red'
++            id='gpa:transition:fade-out:0:stroke-dasharray:red'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='running'
+-            gpa:current-start-time='2000ms'
+-            gpa:current-end-time='4000ms'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:red'
++            id='gpa:transition:fade-in:0:stroke-dasharray:red'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='running'
++            gpa:current-start-time='2000ms'
++            gpa:current-end-time='4000ms'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/gpa-transitions2-3.svg b/testsuite/svg/animation/gpa-transitions2-3.svg
+index 1e3495ef03650e982c7d1e2291b67d39b592ea2b..2a4b548028106c2a56f3e2edbabc29f64bc85e60 100644
+--- a/testsuite/svg/animation/gpa-transitions2-3.svg
++++ b/testsuite/svg/animation/gpa-transitions2-3.svg
+@@ -33,31 +33,31 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:red'
++            id='gpa:transition:fade-out:0:stroke-dasharray:red'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+             gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:red'
++            id='gpa:transition:fade-in:0:stroke-dasharray:red'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -2000ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='2000ms'
+             repeatDur='2000ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/negative-delay-1.svg b/testsuite/svg/animation/negative-delay-1.svg
+index 2f3e87cfd6c5aec7a025ea72cf5c5b882e131f45..872ba9827088fe342e78cc9f390168d1fc6c00da 100644
+--- a/testsuite/svg/animation/negative-delay-1.svg
++++ b/testsuite/svg/animation/negative-delay-1.svg
+@@ -19,6 +19,7 @@
+           stroke-width='2'
+           stroke-linecap='round'
+           stroke-linejoin='round'
++          stroke-dasharray='1 0'
+           pathLength='1'
+           d='M 0 0 L 100 100'
+           class='transparent-fill'
+@@ -29,7 +30,7 @@
+             begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) 250ms'
+             end='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0) -250ms'
+             to='hidden'
+-            gpa:status='inactive'
++            gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+             id='gpa:transition:fade-in:0:stroke-dasharray:line1'
+@@ -43,7 +44,7 @@
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <animate
+             id='gpa:transition:fade-out:0:stroke-dasharray:line1'
+             attributeName='stroke-dasharray'
+@@ -64,7 +65,7 @@
+             dur='-250ms'
+             repeatDur='-250ms'
+             to='0.5'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <set
+             id='gpa:transition:fade-out-delay:stroke-dashoffset:line1'
+             attributeName='stroke-dashoffset'
+@@ -93,6 +94,7 @@
+           stroke-width='2'
+           stroke-linecap='round'
+           stroke-linejoin='round'
++          stroke-dasharray='0 2'
+           pathLength='1'
+           d='M 100 0 L 0 100'
+           class='transparent-fill'
+@@ -107,43 +109,43 @@
+             gpa:computed-simple-duration='indefinite'
+             gpa:current-start-time='0ms'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line2'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line2'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 1) -250ms'
++            begin='gpa:states(1, 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -250ms'
+             dur='500ms'
+             repeatDur='500ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line2'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line2'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1, 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -250ms'
++            begin='gpa:states(0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 1) -250ms'
+             dur='500ms'
+             repeatDur='500ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+             gpa:status='inactive'/>
+     <set
+-            id='gpa:transition:fade-in-delay:stroke-dashoffset:line2'
++            id='gpa:transition:fade-out-delay:stroke-dashoffset:line2'
+             attributeName='stroke-dashoffset'
+-            begin='gpa:states(0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 1)'
++            begin='gpa:states(1, 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) 250ms'
+             dur='-250ms'
+             repeatDur='-250ms'
+             to='0.5'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <set
+-            id='gpa:transition:fade-out-delay:stroke-dashoffset:line2'
++            id='gpa:transition:fade-in-delay:stroke-dashoffset:line2'
+             attributeName='stroke-dashoffset'
+-            begin='gpa:states(1, 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) 250ms'
++            begin='gpa:states(0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 1)'
+             dur='-250ms'
+             repeatDur='-250ms'
+             to='0.5'
+diff --git a/testsuite/svg/animation/negative-delay-2.svg b/testsuite/svg/animation/negative-delay-2.svg
+index 195ea45a02a6bda2ba99004e5828e4bbd8319aea..5f950e00b0dda85db3335a7ff7672c754a62be50 100644
+--- a/testsuite/svg/animation/negative-delay-2.svg
++++ b/testsuite/svg/animation/negative-delay-2.svg
+@@ -35,51 +35,51 @@
+             gpa:computed-simple-duration='indefinite'
+             gpa:current-start-time='500ms'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line1'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line1'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -250ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0) -250ms'
+             dur='500ms'
+             repeatDur='500ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='running'
+-            gpa:current-start-time='0ms'
+-            gpa:current-end-time='500ms'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line1'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line1'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0) -250ms'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -250ms'
+             dur='500ms'
+             repeatDur='500ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='running'
++            gpa:current-start-time='0ms'
++            gpa:current-end-time='500ms'/>
+     <set
+-            id='gpa:transition:fade-out-delay:stroke-dashoffset:line1'
++            id='gpa:transition:fade-in-delay:stroke-dashoffset:line1'
+             attributeName='stroke-dashoffset'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) 250ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='-250ms'
+             repeatDur='-250ms'
+             to='0.5'
+-            gpa:status='done'
+-            gpa:current-start-time='500ms'
+-            gpa:current-end-time='250ms'/>
++            gpa:status='done'/>
+     <set
+-            id='gpa:transition:fade-in-delay:stroke-dashoffset:line1'
++            id='gpa:transition:fade-out-delay:stroke-dashoffset:line1'
+             attributeName='stroke-dashoffset'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) 250ms'
+             dur='-250ms'
+             repeatDur='-250ms'
+             to='0.5'
+-            gpa:status='inactive'/>
++            gpa:status='done'
++            gpa:current-start-time='500ms'
++            gpa:current-end-time='250ms'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+@@ -113,51 +113,51 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line2'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line2'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 1) -250ms'
++            begin='gpa:states(1, 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -250ms'
+             dur='500ms'
+             repeatDur='500ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='running'
+-            gpa:current-start-time='0ms'
+-            gpa:current-end-time='500ms'/>
++            gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line2'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line2'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1, 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -250ms'
++            begin='gpa:states(0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 1) -250ms'
+             dur='500ms'
+             repeatDur='500ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='running'
++            gpa:current-start-time='0ms'
++            gpa:current-end-time='500ms'/>
+     <set
+-            id='gpa:transition:fade-in-delay:stroke-dashoffset:line2'
++            id='gpa:transition:fade-out-delay:stroke-dashoffset:line2'
+             attributeName='stroke-dashoffset'
+-            begin='gpa:states(0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 1)'
++            begin='gpa:states(1, 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) 250ms'
+             dur='-250ms'
+             repeatDur='-250ms'
+             to='0.5'
+-            gpa:status='done'
+-            gpa:current-start-time='250ms'
+-            gpa:current-end-time='0ms'/>
++            gpa:status='done'/>
+     <set
+-            id='gpa:transition:fade-out-delay:stroke-dashoffset:line2'
++            id='gpa:transition:fade-in-delay:stroke-dashoffset:line2'
+             attributeName='stroke-dashoffset'
+-            begin='gpa:states(1, 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) 250ms'
++            begin='gpa:states(0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 1)'
+             dur='-250ms'
+             repeatDur='-250ms'
+             to='0.5'
+-            gpa:status='inactive'/>
++            gpa:status='done'
++            gpa:current-start-time='250ms'
++            gpa:current-end-time='0ms'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+diff --git a/testsuite/svg/animation/negative-delay-3.svg b/testsuite/svg/animation/negative-delay-3.svg
+index 17fed5e0e528d5009ab4126f85d1d71a861f13d5..11475d57ac7a46df81c8880816e18745d6dc08cf 100644
+--- a/testsuite/svg/animation/negative-delay-3.svg
++++ b/testsuite/svg/animation/negative-delay-3.svg
+@@ -35,49 +35,49 @@
+             gpa:computed-simple-duration='indefinite'
+             gpa:current-start-time='500ms'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line1'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line1'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -250ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0) -250ms'
+             dur='500ms'
+             repeatDur='500ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+             gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line1'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line1'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0) -250ms'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -250ms'
+             dur='500ms'
+             repeatDur='500ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <set
+-            id='gpa:transition:fade-out-delay:stroke-dashoffset:line1'
++            id='gpa:transition:fade-in-delay:stroke-dashoffset:line1'
+             attributeName='stroke-dashoffset'
+-            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) 250ms'
++            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
+             dur='-250ms'
+             repeatDur='-250ms'
+             to='0.5'
+-            gpa:status='done'
+-            gpa:current-start-time='500ms'
+-            gpa:current-end-time='250ms'/>
++            gpa:status='done'/>
+     <set
+-            id='gpa:transition:fade-in-delay:stroke-dashoffset:line1'
++            id='gpa:transition:fade-out-delay:stroke-dashoffset:line1'
+             attributeName='stroke-dashoffset'
+-            begin='gpa:states(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 0)'
++            begin='gpa:states(0, 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) 250ms'
+             dur='-250ms'
+             repeatDur='-250ms'
+             to='0.5'
+-            gpa:status='inactive'/>
++            gpa:status='done'
++            gpa:current-start-time='500ms'
++            gpa:current-end-time='250ms'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'
+@@ -111,49 +111,49 @@
+             gpa:status='done'
+             gpa:computed-simple-duration='indefinite'/>
+     <animate
+-            id='gpa:transition:fade-in:0:stroke-dasharray:line2'
++            id='gpa:transition:fade-out:0:stroke-dasharray:line2'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 1) -250ms'
++            begin='gpa:states(1, 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -250ms'
+             dur='500ms'
+             repeatDur='500ms'
+             fill='freeze'
+-            from='0 2'
+-            to='1 0'
++            from='1 0'
++            to='0 2'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+             gpa:status='done'/>
+     <animate
+-            id='gpa:transition:fade-out:0:stroke-dasharray:line2'
++            id='gpa:transition:fade-in:0:stroke-dasharray:line2'
+             attributeName='stroke-dasharray'
+-            begin='gpa:states(1, 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) -250ms'
++            begin='gpa:states(0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 1) -250ms'
+             dur='500ms'
+             repeatDur='500ms'
+             fill='freeze'
+-            from='1 0'
+-            to='0 2'
++            from='0 2'
++            to='1 0'
+             keySplines='0 0 1 1'
+             keyTimes='0; 1'
+             calcMode='spline'
+-            gpa:status='inactive'/>
++            gpa:status='done'/>
+     <set
+-            id='gpa:transition:fade-in-delay:stroke-dashoffset:line2'
++            id='gpa:transition:fade-out-delay:stroke-dashoffset:line2'
+             attributeName='stroke-dashoffset'
+-            begin='gpa:states(0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 1)'
++            begin='gpa:states(1, 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) 250ms'
+             dur='-250ms'
+             repeatDur='-250ms'
+             to='0.5'
+-            gpa:status='done'
+-            gpa:current-start-time='250ms'
+-            gpa:current-end-time='0ms'/>
++            gpa:status='done'/>
+     <set
+-            id='gpa:transition:fade-out-delay:stroke-dashoffset:line2'
++            id='gpa:transition:fade-in-delay:stroke-dashoffset:line2'
+             attributeName='stroke-dashoffset'
+-            begin='gpa:states(1, 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63) 250ms'
++            begin='gpa:states(0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63, 1)'
+             dur='-250ms'
+             repeatDur='-250ms'
+             to='0.5'
+-            gpa:status='inactive'/>
++            gpa:status='done'
++            gpa:current-start-time='250ms'
++            gpa:current-end-time='0ms'/>
+     <set
+             id='gpa:path-length'
+             attributeName='pathLength'

@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matthias Clasen <mclasen@redhat.com>
+Date: Sat, 25 Jul 2026 00:28:34 -0400
+Subject: [PATCH] svg: Fully clear state when reloading
+
+We were forgetting to reset various fields, and crucially,
+did not disconnect frame clock signals.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10160>
+
+The test is Glitter's.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3170
+Packet: gtk-svg-reload
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10160
+Applied-Upstream: main, commit:c841941e81fd0c24d2c39a8da11f102005d2301d
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index 6fba2799622f2c160275978e1b18b61a63031553..117947011de0e90dce212d4ce013b6b05e827c48 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -25924,6 +25924,8 @@ gtk_svg_set_playing (GtkSvg   *self,
+ void
+ gtk_svg_clear_content (GtkSvg *self)
+ {
++  frame_clock_disconnect (self);
++
+   g_clear_pointer (&self->timeline, timeline_free);
+   g_clear_pointer (&self->content, shape_free);
+   g_clear_pointer (&self->images, g_hash_table_unref);
+@@ -25942,7 +25944,11 @@ gtk_svg_clear_content (GtkSvg *self)
+   self->initial_state = 0;
+   self->state = 0;
+   self->max_state = 0;
++  self->load_time = INDEFINITE;
+   self->state_change_delay = 0;
++  self->next_update = INDEFINITE;
++  self->playing = FALSE;
++  self->run_mode = GTK_SVG_RUN_MODE_STOPPED;
+   self->used = 0;
+ 
+   self->gpa_version = 0;
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index 87def53d6217accab81e9ac1c79c44f424a79df5..fd8990a39571c377d8fcae9afd8a5c7436934656 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -79,6 +79,19 @@ assert_draws_state (GtkSvg       *svg,
+   g_assert_cmpfloat (bounds.size.width, ==, 10);
+ }
+ 
++static GBytes *
++create_svg_data_with_set (void)
++{
++  const char *data =
++    "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>"
++      "<rect width='10' height='10'>"
++        "<set attributeName='x' to='20' begin='0s'/>"
++      "</rect>"
++    "</svg>";
++
++  return g_bytes_new_static (data, strlen (data));
++}
++
+ static GtkWidget *
+ create_window (void)
+ {
+@@ -254,6 +267,33 @@ test_state_without_clock (void)
+   g_assert_finalize_object (svg);
+ }
+ 
++static void
++test_reload_plays (void)
++{
++  GtkWidget *window;
++  graphene_rect_t bounds;
++  GBytes *bytes;
++  GtkSvg *svg;
++
++  window = create_window ();
++  bytes = create_svg_data_with_set ();
++  svg = gtk_svg_new_from_bytes (bytes);
++  gtk_svg_set_frame_clock (svg, gtk_widget_get_frame_clock (window));
++
++  gtk_svg_play (svg);
++  draw_svg (svg, &bounds);
++  g_assert_cmpfloat (bounds.origin.x, ==, 20);
++
++  gtk_svg_load_from_bytes (svg, bytes);
++  gtk_svg_play (svg);
++  draw_svg (svg, &bounds);
++  g_assert_cmpfloat (bounds.origin.x, ==, 20);
++
++  g_bytes_unref (bytes);
++  g_assert_finalize_object (svg);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -266,6 +306,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/state/animation-without-id", test_state_animation_without_id);
+   g_test_add_func ("/svg/state/before-first-draw", test_state_before_first_draw);
+   g_test_add_func ("/svg/state/without-clock", test_state_without_clock);
++  g_test_add_func ("/svg/reload/plays", test_reload_plays);
+ 
+   return g_test_run ();
+ }

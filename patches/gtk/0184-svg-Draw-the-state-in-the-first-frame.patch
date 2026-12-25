@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 10:21:38 +0100
+Subject: [PATCH] svg: Draw the state in the first frame
+
+When the state was set before playing, the animations that hide the
+shapes of other states were still inactive when the state change
+ended them, and ran for the first frame.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3171
+Packet: gtk-svg-state-before-first-draw
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index b9da5171b1e19cffcaa9dad594d122f58e8c9016..3b4b3381efccd5824003d2973d2488c746ad1ba4 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -25147,6 +25147,7 @@ gtk_svg_set_load_time (GtkSvg  *self,
+ 
+   timeline_set_load_time (self->timeline, load_time);
+ 
++  update_animation_state (self);
+   update_for_state (self, self->initial_state);
+ }
+ 
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index d9789e9caf6a9cc41039408eebc2ebe149f822c9..d5d226e69bd48dad6d5cf7433e9e4dbdc83c5cbd 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -442,6 +442,29 @@ test_state_back_and_forth (void)
+   g_assert_finalize_object (svg);
+ }
+ 
++static void
++test_state_first_frames (void)
++{
++  GtkWidget *window;
++  GtkSvg *svg;
++
++  window = create_window_with_frames ();
++  svg = create_svg_with_states ();
++  gtk_svg_set_state (svg, 1);
++  gtk_svg_set_frame_clock (svg, gtk_widget_get_frame_clock (window));
++
++  gtk_svg_play (svg);
++  for (unsigned int i = 0; i < 10; i++)
++    {
++      assert_draws_state (svg, 1);
++      g_usleep (5 * G_TIME_SPAN_MILLISECOND);
++      while (g_main_context_iteration (NULL, FALSE));
++    }
++
++  g_assert_finalize_object (svg);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -460,6 +483,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/state/while-paused", test_state_while_paused);
+   g_test_add_func ("/svg/pause/indefinite", test_pause_indefinite);
+   g_test_add_func ("/svg/state/back-and-forth", test_state_back_and_forth);
++  g_test_add_func ("/svg/state/first-frames", test_state_first_frames);
+ 
+   return g_test_run ();
+ }
