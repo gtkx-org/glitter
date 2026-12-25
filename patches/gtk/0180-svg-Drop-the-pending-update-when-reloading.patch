@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 09:54:57 +0100
+Subject: [PATCH] svg: Drop the pending update when reloading
+
+An update that was scheduled for the previous content has no
+meaning for the new one, which has not been drawn yet.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3170
+Packet: gtk-svg-reload
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index 117947011de0e90dce212d4ce013b6b05e827c48..beb6dbfd0c01f5c97f1904a6ec5beaa1dd3af9df 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -25925,6 +25925,8 @@ void
+ gtk_svg_clear_content (GtkSvg *self)
+ {
+   frame_clock_disconnect (self);
++  g_clear_handle_id (&self->pending_advance, g_source_remove);
++  self->advance_after_snapshot = FALSE;
+ 
+   g_clear_pointer (&self->timeline, timeline_free);
+   g_clear_pointer (&self->content, shape_free);
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index fd8990a39571c377d8fcae9afd8a5c7436934656..ba636994da696cd952fd88889368099bb73ba56b 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -294,6 +294,32 @@ test_reload_plays (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_reload_pending_update (void)
++{
++  GtkWidget *window;
++  graphene_rect_t bounds;
++  GBytes *bytes;
++  GtkSvg *svg;
++
++  window = create_window ();
++  bytes = create_svg_data_with_set ();
++  svg = gtk_svg_new_from_bytes (bytes);
++  gtk_svg_set_frame_clock (svg, gtk_widget_get_frame_clock (window));
++
++  /* The first draw schedules an update */
++  gtk_svg_play (svg);
++  gtk_svg_pause (svg);
++  draw_svg (svg, &bounds);
++
++  gtk_svg_load_from_bytes (svg, bytes);
++  while (g_main_context_iteration (NULL, FALSE));
++
++  g_bytes_unref (bytes);
++  g_assert_finalize_object (svg);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -307,6 +333,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/state/before-first-draw", test_state_before_first_draw);
+   g_test_add_func ("/svg/state/without-clock", test_state_without_clock);
+   g_test_add_func ("/svg/reload/plays", test_reload_plays);
++  g_test_add_func ("/svg/reload/pending-update", test_reload_pending_update);
+ 
+   return g_test_run ();
+ }

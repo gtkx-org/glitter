@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 09:49:50 +0100
+Subject: [PATCH] svg: Forget the id of unresolved animations
+
+An animation whose shape doesn't exist is dropped at the end of
+parsing, but other animations could still refer to it by its id.
+Report such references as invalid.
+
+Packet: gtk-svg-unresolved-animation
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index 4a1a0822858904e54ece5e44d86534df452c632a..fcb68685a9b948ce0b2037df76683352078b2c25 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -19288,6 +19288,8 @@ gtk_svg_init_from_bytes (GtkSvg *self,
+           gtk_svg_invalid_reference (self,
+                                      "No shape with ID %s (resolving begin or end attribute)",
+                                      a->href);
++          if (a->id)
++            g_hash_table_remove (data.animations, a->id);
+           animation_drop_and_free (a);
+         }
+       else
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index 16d2e9e850abaf0ea7c4286b40031b42cbc46300..b73bb5366c61a607cbc428ba684d65c310978827 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -19,6 +19,15 @@ create_animated_svg (void)
+   return svg;
+ }
+ 
++static void
++count_reference_error (GtkSvg       *svg,
++                       const GError *error,
++                       unsigned int *count)
++{
++  if (g_error_matches (error, GTK_SVG_ERROR, GTK_SVG_ERROR_INVALID_REFERENCE))
++    (*count)++;
++}
++
+ static GtkWidget *
+ create_window (void)
+ {
+@@ -107,6 +116,34 @@ test_dispose_twice (void)
+   g_assert_finalize_object (svg);
+ }
+ 
++static void
++test_unresolved_animation_id (void)
++{
++  const char *data =
++    "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
++      "<rect width='16' height='16'>"
++        "<animate id='a' attributeName='x' values='0;4' dur='1s'/>"
++        "<animate attributeName='y' values='0;4' dur='1s' begin='a.end'/>"
++      "</rect>"
++      "<animate id='a' href='#unknown' attributeName='x' values='0;4' dur='1s'/>"
++    "</svg>";
++  unsigned int errors = 0;
++  GBytes *bytes;
++  GtkSvg *svg;
++
++  svg = gtk_svg_new ();
++  g_signal_connect (svg, "error", G_CALLBACK (count_reference_error), &errors);
++
++  bytes = g_bytes_new_static (data, strlen (data));
++  gtk_svg_load_from_bytes (svg, bytes);
++  g_bytes_unref (bytes);
++
++  /* One for the shape, one for the animation */
++  g_assert_cmpuint (errors, ==, 2);
++
++  g_assert_finalize_object (svg);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -115,6 +152,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/frame-clock/destroyed", test_frame_clock_destroyed);
+   g_test_add_func ("/svg/frame-clock/replaced", test_frame_clock_replaced);
+   g_test_add_func ("/svg/dispose-twice", test_dispose_twice);
++  g_test_add_func ("/svg/unresolved-animation-id", test_unresolved_animation_id);
+ 
+   return g_test_run ();
+ }

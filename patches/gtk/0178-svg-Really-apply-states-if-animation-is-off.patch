@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matthias Clasen <mclasen@redhat.com>
+Date: Mon, 24 Aug 2026 16:51:01 -0400
+Subject: [PATCH] svg: Really apply states if animation is off
+
+We were trying to do this, but there's more ways for animations
+to be off than we were accounting for: without a clock, nothing
+moves either.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10278>
+
+The test is Glitter's.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3171
+Packet: gtk-svg-state-before-first-draw
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10278
+Applied-Upstream: main, commit:a4f689147e788d8d247f62463a5383a7e6d56c07
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index 990dfbf80ed9c4624fc10a5aac91298d35da4b5f..6fba2799622f2c160275978e1b18b61a63031553 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -15010,7 +15010,7 @@ shape_apply_state (GtkSvg       *self,
+           svg_value_unref (value);
+         }
+ 
+-      if (!self->playing && shape->animations)
++      if ((!self->playing || !self->clock) && shape->animations)
+         {
+           for (unsigned int i = shape->animations->len; i > 0; i--)
+             {
+@@ -26342,7 +26342,7 @@ static void
+ update_for_state (GtkSvg       *self,
+                   unsigned int  previous_state)
+ {
+-  if ((self->features & GTK_SVG_ANIMATIONS) == 0 || !self->playing)
++  if ((self->features & GTK_SVG_ANIMATIONS) == 0 || !self->playing || !self->clock)
+     {
+       if (self->gpa_version > 0)
+         {
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index 357f3a0e2557933cfd228b19540f530a1267a1d2..87def53d6217accab81e9ac1c79c44f424a79df5 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -238,6 +238,22 @@ test_state_before_first_draw (void)
+   g_assert_finalize_object (svg);
+ }
+ 
++static void
++test_state_without_clock (void)
++{
++  GtkSvg *svg;
++
++  svg = create_svg_with_states ();
++  gtk_svg_play (svg);
++
++  gtk_svg_set_state (svg, 1);
++  assert_draws_state (svg, 1);
++  gtk_svg_set_state (svg, 2);
++  assert_draws_state (svg, 2);
++
++  g_assert_finalize_object (svg);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -249,6 +265,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/unresolved-animation-id", test_unresolved_animation_id);
+   g_test_add_func ("/svg/state/animation-without-id", test_state_animation_without_id);
+   g_test_add_func ("/svg/state/before-first-draw", test_state_before_first_draw);
++  g_test_add_func ("/svg/state/without-clock", test_state_without_clock);
+ 
+   return g_test_run ();
+ }

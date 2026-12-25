@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 10:21:38 +0100
+Subject: [PATCH] svg: Invalidate after loading a resource
+
+Loading bytes already did this. Without it, a widget kept showing
+the previous content.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3170
+Packet: gtk-svg-reload
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index beb6dbfd0c01f5c97f1904a6ec5beaa1dd3af9df..b860f6865829e59152185fbea02edf0aba122305 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -26235,6 +26235,9 @@ gtk_svg_load_from_resource (GtkSvg     *self,
+   if (path)
+     gtk_svg_init_from_resource (self, path);
+ 
++  gdk_paintable_invalidate_size (GDK_PAINTABLE (self));
++  gdk_paintable_invalidate_contents (GDK_PAINTABLE (self));
++
+   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_RESOURCE]);
+ }
+ 
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index ba636994da696cd952fd88889368099bb73ba56b..a16c7cff055f20059a60af9f6272f2246f1378f5 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -320,6 +320,31 @@ test_reload_pending_update (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++count_signal (GObject      *object,
++              unsigned int *count)
++{
++  (*count)++;
++}
++
++static void
++test_reload_resource_invalidates (void)
++{
++  GtkSvg *svg;
++  unsigned int size = 0;
++  unsigned int contents = 0;
++
++  svg = gtk_svg_new ();
++  g_signal_connect (svg, "invalidate-size", G_CALLBACK (count_signal), &size);
++  g_signal_connect (svg, "invalidate-contents", G_CALLBACK (count_signal), &contents);
++
++  gtk_svg_load_from_resource (svg, "/org/gtk/libgtk/icons/application-x-executable-symbolic.svg");
++  g_assert_cmpuint (size, >, 0);
++  g_assert_cmpuint (contents, >, 0);
++
++  g_assert_finalize_object (svg);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -334,6 +359,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/state/without-clock", test_state_without_clock);
+   g_test_add_func ("/svg/reload/plays", test_reload_plays);
+   g_test_add_func ("/svg/reload/pending-update", test_reload_pending_update);
++  g_test_add_func ("/svg/reload/resource-invalidates", test_reload_resource_invalidates);
+ 
+   return g_test_run ();
+ }

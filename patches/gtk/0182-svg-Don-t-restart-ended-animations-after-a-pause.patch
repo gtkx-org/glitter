@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 10:21:38 +0100
+Subject: [PATCH] svg: Don't restart ended animations after a pause
+
+Forwarding the times of the timeline when playing resumes made
+animations look for a new start, and an animation that a state
+change had ended while paused found its old one again. A pause
+moves all times alike, so just forward them. Indefinite times stay
+as they are, also those with an offset.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3172
+Packet: gtk-svg-state-while-paused
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index b860f6865829e59152185fbea02edf0aba122305..e7a32ff64b7b80ead3ae9135eaf9f1e9554a968e 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -12976,8 +12976,9 @@ static void
+ time_spec_update_for_pause (TimeSpec *spec,
+                             int64_t   duration)
+ {
++  /* The times of animations are forwarded separately */
+   if (spec->time != INDEFINITE)
+-    time_spec_set_time (spec, spec->time + duration);
++    spec->time += duration;
+ }
+ 
+ static void
+@@ -14160,10 +14161,17 @@ time_spec_update_for_base (TimeSpec  *spec,
+ {
+   if (spec->type == TIME_SPEC_TYPE_SYNC && spec->sync.base == base)
+     {
++      int64_t time;
++
+       if (spec->sync.side == TIME_SPEC_SIDE_BEGIN)
+-        time_spec_set_time (spec, base->current.begin + spec->offset);
++        time = base->current.begin;
+       else
+-        time_spec_set_time (spec, base->current.end + spec->offset);
++        time = base->current.end;
++
++      if (time != INDEFINITE)
++        time += spec->offset;
++
++      time_spec_set_time (spec, time);
+     }
+ }
+ 
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index a16c7cff055f20059a60af9f6272f2246f1378f5..c2065caa3d3f9ae3cfbf53917ff95f6861d875e9 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -345,6 +345,85 @@ test_reload_resource_invalidates (void)
+   g_assert_finalize_object (svg);
+ }
+ 
++static GtkWidget *
++create_window_with_frames (void)
++{
++  GtkWidget *window;
++  GdkFrameClock *clock;
++
++  window = create_window ();
++  gtk_window_present (GTK_WINDOW (window));
++  clock = gtk_widget_get_frame_clock (window);
++  while (gdk_frame_clock_get_frame_counter (clock) < 1)
++    g_main_context_iteration (NULL, TRUE);
++
++  return window;
++}
++
++static void
++test_state_while_paused (void)
++{
++  GtkWidget *window;
++  GtkSvg *svg;
++
++  window = create_window ();
++  svg = create_svg_with_states ();
++  gtk_svg_set_frame_clock (svg, gtk_widget_get_frame_clock (window));
++
++  gtk_svg_play (svg);
++  assert_draws_state (svg, 0);
++  gtk_svg_pause (svg);
++  gtk_svg_set_state (svg, 1);
++  assert_draws_state (svg, 1);
++
++  gtk_svg_play (svg);
++  assert_draws_state (svg, 1);
++  while (g_main_context_iteration (NULL, FALSE));
++  assert_draws_state (svg, 1);
++
++  g_assert_finalize_object (svg);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_pause_indefinite (void)
++{
++  const char *data =
++    "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>"
++      "<rect width='10' height='10'>"
++        "<animate id='a' attributeName='y' values='0;0' dur='1s' repeatCount='indefinite'/>"
++        "<set attributeName='x' to='20' begin='a.end-0.01s'/>"
++      "</rect>"
++    "</svg>";
++  GtkWidget *window;
++  graphene_rect_t bounds;
++  GBytes *bytes;
++  GtkSvg *svg;
++
++  window = create_window_with_frames ();
++  bytes = g_bytes_new_static (data, strlen (data));
++  svg = gtk_svg_new_from_bytes (bytes);
++  g_bytes_unref (bytes);
++  gtk_svg_set_frame_clock (svg, gtk_widget_get_frame_clock (window));
++
++  gtk_svg_play (svg);
++  draw_svg (svg, &bounds);
++  gtk_svg_pause (svg);
++  g_usleep (50 * G_TIME_SPAN_MILLISECOND);
++  gtk_svg_play (svg);
++
++  for (unsigned int i = 0; i < 10; i++)
++    {
++      draw_svg (svg, &bounds);
++      g_assert_cmpfloat (bounds.origin.x, ==, 0);
++      g_usleep (5 * G_TIME_SPAN_MILLISECOND);
++      while (g_main_context_iteration (NULL, FALSE));
++    }
++
++  g_assert_finalize_object (svg);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -360,6 +439,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/reload/plays", test_reload_plays);
+   g_test_add_func ("/svg/reload/pending-update", test_reload_pending_update);
+   g_test_add_func ("/svg/reload/resource-invalidates", test_reload_resource_invalidates);
++  g_test_add_func ("/svg/state/while-paused", test_state_while_paused);
++  g_test_add_func ("/svg/pause/indefinite", test_pause_indefinite);
+ 
+   return g_test_run ();
+ }
