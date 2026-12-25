@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sergey Bugaev <bugaevc@gmail.com>
+Date: Mon, 31 Aug 2026 16:07:44 +0300
+Subject: [PATCH] sizerequest: Improve support for negative margins
+
+We can have a negative margin, but not a negative size request. Clamp to
+zero after adjusting for margins, not before it.
+
+Signed-off-by: Sergey Bugaev <bugaevc@gmail.com>
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10313>
+
+The test is Glitter's: the tabs of a notebook that lost its last page
+have a negative margin and no content, and logged a warning.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3131
+Packet: gtk-notebook-empty-tabs
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10313
+Applied-Upstream: main, commit:06ddf714eb766d58c57729a2c6f08c4b5d5cb222
+
+diff --git a/gtk/gtksizerequest.c b/gtk/gtksizerequest.c
+index 6043b180a0246b7515778595ea331bc48faae163..f2da279435f67c74c387f9a23803ef5c989df06b 100644
+--- a/gtk/gtksizerequest.c
++++ b/gtk/gtksizerequest.c
+@@ -294,38 +294,36 @@ gtk_widget_query_size_for_orientation (GtkWidget        *widget,
+             }
+         }
+ 
+-      min_size = MAX (0, MAX (reported_min_size, css_min_size)) + css_extra_size;
+-      nat_size = MAX (0, MAX (reported_nat_size, css_min_size)) + css_extra_size;
++      min_size = MAX (0, MAX (reported_min_size, css_min_size) + css_extra_size);
++      nat_size = MAX (0, MAX (reported_nat_size, css_min_size) + css_extra_size);
+ 
+-      if (G_UNLIKELY (min_size > nat_size))
++      if (G_UNLIKELY (reported_min_size > reported_nat_size))
+         {
+           if (orientation == GTK_ORIENTATION_HORIZONTAL)
+             {
+               g_warning ("%s %p (%s) reported min width %d and natural width %d in measure() with for_size=%d; natural size must be >= min size",
+                          G_OBJECT_TYPE_NAME (widget), widget,
+                          g_quark_to_string (gtk_css_node_get_name (gtk_widget_get_css_node (widget))),
+-                         min_size, nat_size, for_size);
++                         reported_min_size, reported_nat_size, for_size);
+             }
+           else
+             {
+               g_warning ("%s %p (%s) reported min height %d and natural height %d in measure() with for_size=%d; natural size must be >= min size",
+                          G_OBJECT_TYPE_NAME (widget), widget,
+                          g_quark_to_string (gtk_css_node_get_name (gtk_widget_get_css_node (widget))),
+-                         min_size, nat_size, for_size);
++                         reported_min_size, reported_nat_size, for_size);
+ 
+             }
+ 
+           nat_size = min_size;
+         }
+-      else if (G_UNLIKELY (min_size < 0))
++      else if (G_UNLIKELY (reported_min_size < 0))
+         {
+           g_warning ("%s %p (%s) reported min %s %d, but sizes must be >= 0",
+                      G_OBJECT_TYPE_NAME (widget), widget,
+                      g_quark_to_string (gtk_css_node_get_name (gtk_widget_get_css_node (widget))),
+                      orientation == GTK_ORIENTATION_HORIZONTAL ? "width" : "height",
+-                     min_size);
+-          min_size = 0;
+-          nat_size = MAX (0, min_size);
++                     reported_min_size);
+         }
+ 
+       adjusted_min     = min_size;
+diff --git a/testsuite/gtk/notebook.c b/testsuite/gtk/notebook.c
+index 88cff3068d0b35e1e3bc1b01ec710e68e62a919c..9c045c3fe8b3d7ba02c2828658ded0524c4e8dbe 100644
+--- a/testsuite/gtk/notebook.c
++++ b/testsuite/gtk/notebook.c
+@@ -211,12 +211,45 @@ test_drop_keeps_texts (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_empty_tabs_size (gconstpointer data)
++{
++  GtkWidget *window, *notebook;
++
++  notebook = gtk_notebook_new ();
++  gtk_notebook_set_tab_pos (GTK_NOTEBOOK (notebook), GPOINTER_TO_INT (data));
++  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), gtk_label_new ("page"), NULL);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), notebook);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  gtk_notebook_remove_page (GTK_NOTEBOOK (notebook), 0);
++  gtk_test_widget_wait_for_draw (window);
++
++  for (GtkOrientation orientation = GTK_ORIENTATION_HORIZONTAL; orientation <= GTK_ORIENTATION_VERTICAL; orientation++)
++    {
++      int min, nat;
++
++      gtk_widget_measure (notebook, orientation, -1, &min, &nat, NULL, NULL);
++      g_assert_cmpint (min, >=, 0);
++      g_assert_cmpint (nat, >=, min);
++    }
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+   gtk_test_init (&argc, &argv);
+ 
+   g_test_add_func ("/notebook/drop-keeps-texts", test_drop_keeps_texts);
++  g_test_add_data_func ("/notebook/empty-tabs-size/top", GINT_TO_POINTER (GTK_POS_TOP), test_empty_tabs_size);
++  g_test_add_data_func ("/notebook/empty-tabs-size/bottom", GINT_TO_POINTER (GTK_POS_BOTTOM), test_empty_tabs_size);
++  g_test_add_data_func ("/notebook/empty-tabs-size/left", GINT_TO_POINTER (GTK_POS_LEFT), test_empty_tabs_size);
++  g_test_add_data_func ("/notebook/empty-tabs-size/right", GINT_TO_POINTER (GTK_POS_RIGHT), test_empty_tabs_size);
+ 
+   return g_test_run ();
+ }
