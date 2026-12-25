@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 23:23:14 +0100
+Subject: [PATCH] filechooserwidget: Leave a removed filter to the application
+
+Removing a filter takes it from the list, and the application can go on
+using it. When the last filter is removed, no filter is the current one.
+
+Packet: gtk-file-chooser-removed-filter
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilechooserwidget.c b/gtk/gtkfilechooserwidget.c
+index d684fef3bb223892ae3c0bd75466bd614eed8c54..953cab9c5833fa3b687e61429dbcfe80a3808dc6 100644
+--- a/gtk/gtkfilechooserwidget.c
++++ b/gtk/gtkfilechooserwidget.c
+@@ -4895,14 +4895,12 @@ gtk_file_chooser_widget_remove_filter (GtkFileChooser *chooser,
+         {
+           GtkFileFilter *f = g_list_model_get_item (G_LIST_MODEL (impl->filters), 0);
+           set_current_filter (impl, f);
+-          g_object_unref (f);
++          g_clear_object (&f);
+         }
+       else
+         set_current_filter (impl, NULL);
+     }
+ 
+-  g_object_unref (filter);
+-
+   update_show_filters (impl);
+ 
+   g_object_notify (G_OBJECT (chooser), "filters");
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 8f4396bd554f89f1ec3cdb692848f6f64472488a..67c1af5f3f6080ee2a91707e6f717810b35a15ea 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -662,6 +662,31 @@ test_file_chooser_unset_filter (void)
+   g_object_unref (native);
+ }
+ 
++static void
++test_file_chooser_remove_filter (void)
++{
++  GtkFileChooserNative *native;
++  GtkFileChooser *chooser;
++  GtkFileFilter *filter;
++  gpointer kept;
++
++  native = gtk_file_chooser_native_new ("Open", NULL, GTK_FILE_CHOOSER_ACTION_OPEN, NULL, NULL);
++  chooser = GTK_FILE_CHOOSER (native);
++  filter = gtk_file_filter_new ();
++  kept = filter;
++  g_object_add_weak_pointer (G_OBJECT (filter), &kept);
++
++  gtk_file_chooser_add_filter (chooser, filter);
++  g_assert_true (gtk_file_chooser_get_filter (chooser) == filter);
++
++  gtk_file_chooser_remove_filter (chooser, filter);
++  g_assert_null (gtk_file_chooser_get_filter (chooser));
++  g_assert_nonnull (kept);
++
++  g_object_unref (native);
++  g_assert_finalize_object (filter);
++}
++
+ G_GNUC_END_IGNORE_DEPRECATIONS
+ 
+ int
+@@ -686,6 +711,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/notebook/reshow-tabs", test_notebook_reshow_tabs);
+   g_test_add_func ("/regression/dragicon/empty", test_drag_icon_empty);
+   g_test_add_func ("/regression/filechooser/unset-filter", test_file_chooser_unset_filter);
++  g_test_add_func ("/regression/filechooser/remove-filter", test_file_chooser_remove_filter);
+   g_test_add_func ("/regression/fixed/child-transform", test_fixed_child_transform);
+   g_test_add_func ("/regression/headerbar/set-after-dispose", test_header_bar_set_after_dispose);
+   g_test_add_func ("/regression/expander/set-after-dispose", test_expander_set_after_dispose);

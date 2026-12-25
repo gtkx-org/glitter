@@ -1,0 +1,199 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 23:40:35 +0100
+Subject: [PATCH] filechooserwidget: Give every new filter to the name entry
+
+The entry completes names with the filter it got last, and it only got
+one when the selected position in the list of filters changed. Give it
+the current filter whenever that changes, also when a filter is removed
+or unset, and let it hold the filter.
+
+Packet: gtk-file-chooser-removed-filter
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilechooserentry.c b/gtk/gtkfilechooserentry.c
+index bb21c450dfc433f3632ab9f50c7c775682b6876c..fc3b1ebe5c8f65e20d957204b767e6ef6db13477 100644
+--- a/gtk/gtkfilechooserentry.c
++++ b/gtk/gtkfilechooserentry.c
+@@ -310,6 +310,7 @@ gtk_file_chooser_entry_dispose (GObject *object)
+   GtkFileChooserEntry *chooser_entry = GTK_FILE_CHOOSER_ENTRY (object);
+ 
+   set_completion_folder (chooser_entry, NULL, NULL);
++  g_clear_object (&chooser_entry->current_filter);
+ 
+   G_OBJECT_CLASS (_gtk_file_chooser_entry_parent_class)->dispose (object);
+ }
+@@ -1032,7 +1033,7 @@ void
+ _gtk_file_chooser_entry_set_file_filter (GtkFileChooserEntry *chooser_entry,
+                                          GtkFileFilter       *filter)
+ {
+-  chooser_entry->current_filter = filter;
++  g_set_object (&chooser_entry->current_filter, filter);
+ }
+ 
+ void
+diff --git a/gtk/gtkfilechooserwidget.c b/gtk/gtkfilechooserwidget.c
+index 953cab9c5833fa3b687e61429dbcfe80a3808dc6..15d7cec9a974b168c7786e7c771e2bfb257396d7 100644
+--- a/gtk/gtkfilechooserwidget.c
++++ b/gtk/gtkfilechooserwidget.c
+@@ -3139,6 +3139,7 @@ gtk_file_chooser_widget_dispose (GObject *object)
+     }
+ 
+   gtk_widget_dispose_template (GTK_WIDGET (impl), GTK_TYPE_FILE_CHOOSER_WIDGET);
++  impl->location_entry = NULL;
+ 
+   G_OBJECT_CLASS (gtk_file_chooser_widget_parent_class)->dispose (object);
+ }
+@@ -6097,6 +6098,11 @@ set_current_filter (GtkFileChooserWidget *impl,
+       gtk_drop_down_set_selected (GTK_DROP_DOWN (impl->filter_combo), filter_index);
+ 
+       set_model_filter (impl, impl->current_filter);
++
++      if (impl->location_entry != NULL)
++        _gtk_file_chooser_entry_set_file_filter (GTK_FILE_CHOOSER_ENTRY (impl->location_entry),
++                                                 impl->current_filter);
++
+       g_object_notify (G_OBJECT (impl), "filter");
+     }
+ }
+@@ -6106,15 +6112,7 @@ filter_combo_changed (GtkDropDown          *dropdown,
+                       GParamSpec           *pspec,
+                       GtkFileChooserWidget *impl)
+ {
+-  GtkFileFilter *new_filter;
+-
+-  new_filter = gtk_drop_down_get_selected_item (dropdown);
+-
+-  set_current_filter (impl, new_filter);
+-
+-  if (impl->location_entry != NULL)
+-    _gtk_file_chooser_entry_set_file_filter (GTK_FILE_CHOOSER_ENTRY (impl->location_entry),
+-                                             new_filter);
++  set_current_filter (impl, gtk_drop_down_get_selected_item (dropdown));
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 67c1af5f3f6080ee2a91707e6f717810b35a15ea..7258debfebc6cc7920982d4ec592c118fd5788b0 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -687,6 +687,110 @@ test_file_chooser_remove_filter (void)
+   g_assert_finalize_object (filter);
+ }
+ 
++static GtkWidget *
++find_name_entry (GtkWidget *widget)
++{
++  GtkWidget *child, *entry = NULL;
++
++  if (g_str_equal (G_OBJECT_TYPE_NAME (widget), "GtkFileChooserEntry"))
++    return widget;
++
++  for (child = gtk_widget_get_first_child (widget);
++       child != NULL && entry == NULL;
++       child = gtk_widget_get_next_sibling (child))
++    entry = find_name_entry (child);
++
++  return entry;
++}
++
++static void
++add_pattern_filter (GtkFileChooser *chooser,
++                    const char     *pattern)
++{
++  GtkFileFilter *filter = gtk_file_filter_new ();
++
++  gtk_file_filter_add_pattern (filter, pattern);
++  gtk_file_chooser_add_filter (chooser, filter);
++  g_object_unref (filter);
++}
++
++static void
++assert_completion (GtkEntry   *entry,
++                   const char *expected)
++{
++  GtkEntryCompletion *completion;
++  char *prefix;
++
++  gtk_editable_set_text (GTK_EDITABLE (entry), "sam");
++
++  completion = gtk_entry_get_completion (entry);
++  while (completion == NULL ||
++         gtk_entry_completion_get_model (completion) == NULL ||
++         gtk_tree_model_iter_n_children (gtk_entry_completion_get_model (completion), NULL) < 2)
++    {
++      g_main_context_iteration (NULL, TRUE);
++      completion = gtk_entry_get_completion (entry);
++    }
++
++  gtk_entry_completion_complete (completion);
++  prefix = gtk_entry_completion_compute_prefix (completion, "sam");
++  g_assert_cmpstr (prefix, ==, expected);
++  g_free (prefix);
++}
++
++static void
++test_file_chooser_entry_filter (void)
++{
++  const char *names[] = { "same.png", "same.txt" };
++  GtkWidget *dialog;
++  GtkFileChooser *chooser;
++  GtkFileFilter *filter;
++  GtkEntry *entry;
++  GFile *folder;
++  char *path;
++
++  path = g_dir_make_tmp ("filter-XXXXXX", NULL);
++  folder = g_file_new_for_path (path);
++  for (gsize i = 0; i < G_N_ELEMENTS (names); i++)
++    {
++      char *file = g_build_filename (path, names[i], NULL);
++
++      g_assert_true (g_file_set_contents (file, "", 0, NULL));
++      g_free (file);
++    }
++
++  dialog = gtk_file_chooser_dialog_new ("Save", NULL, GTK_FILE_CHOOSER_ACTION_SAVE, NULL, NULL);
++  chooser = GTK_FILE_CHOOSER (dialog);
++  gtk_file_chooser_set_current_folder (chooser, folder, NULL);
++  add_pattern_filter (chooser, "*.png");
++  add_pattern_filter (chooser, "*.txt");
++  gtk_window_present (GTK_WINDOW (dialog));
++
++  entry = GTK_ENTRY (find_name_entry (dialog));
++  assert_completion (entry, "same.png");
++
++  filter = g_object_ref (gtk_file_chooser_get_filter (chooser));
++  gtk_file_chooser_remove_filter (chooser, filter);
++  assert_completion (entry, "same.txt");
++
++  gtk_file_chooser_set_filter (chooser, NULL);
++  assert_completion (entry, "same.");
++
++  gtk_window_destroy (GTK_WINDOW (dialog));
++  g_object_unref (filter);
++
++  for (gsize i = 0; i < G_N_ELEMENTS (names); i++)
++    {
++      GFile *file = g_file_get_child (folder, names[i]);
++
++      g_assert_true (g_file_delete (file, NULL, NULL));
++      g_object_unref (file);
++    }
++  g_assert_true (g_file_delete (folder, NULL, NULL));
++  g_object_unref (folder);
++  g_free (path);
++}
++
+ G_GNUC_END_IGNORE_DEPRECATIONS
+ 
+ int
+@@ -712,6 +816,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/dragicon/empty", test_drag_icon_empty);
+   g_test_add_func ("/regression/filechooser/unset-filter", test_file_chooser_unset_filter);
+   g_test_add_func ("/regression/filechooser/remove-filter", test_file_chooser_remove_filter);
++  g_test_add_func ("/regression/filechooser/entry-filter", test_file_chooser_entry_filter);
+   g_test_add_func ("/regression/fixed/child-transform", test_fixed_child_transform);
+   g_test_add_func ("/regression/headerbar/set-after-dispose", test_header_bar_set_after_dispose);
+   g_test_add_func ("/regression/expander/set-after-dispose", test_expander_set_after_dispose);

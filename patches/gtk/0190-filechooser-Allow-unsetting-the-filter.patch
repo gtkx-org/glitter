@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 23:22:57 +0100
+Subject: [PATCH] filechooser: Allow unsetting the filter
+
+NULL is the default of the property, and the file chooser widget shows
+all files without a filter. GtkFileChooserNative sets its property
+through this function.
+
+Packet: gtk-file-chooser-unset-filter
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkfilechooser.c b/gtk/deprecated/gtkfilechooser.c
+index c54cc8790f0da83d9d827e3f1872d0445f7d9768..4fde500b313a945b7c2d4f261e9a55fac446a5ed 100644
+--- a/gtk/deprecated/gtkfilechooser.c
++++ b/gtk/deprecated/gtkfilechooser.c
+@@ -689,7 +689,7 @@ gtk_file_chooser_get_filters (GtkFileChooser *chooser)
+ /**
+  * gtk_file_chooser_set_filter:
+  * @chooser: a `GtkFileChooser`
+- * @filter: a `GtkFileFilter`
++ * @filter: (nullable): a `GtkFileFilter`, or `NULL` to show all files
+  *
+  * Sets the current filter.
+  *
+@@ -708,7 +708,7 @@ gtk_file_chooser_set_filter (GtkFileChooser *chooser,
+                              GtkFileFilter  *filter)
+ {
+   g_return_if_fail (GTK_IS_FILE_CHOOSER (chooser));
+-  g_return_if_fail (GTK_IS_FILE_FILTER (filter));
++  g_return_if_fail (filter == NULL || GTK_IS_FILE_FILTER (filter));
+ 
+   g_object_set (chooser, "filter", filter, NULL);
+ }
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 99f8c4891c53293562f9aaa62cab76f0ca562869..8f4396bd554f89f1ec3cdb692848f6f64472488a 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -639,6 +639,31 @@ test_fixed_child_transform (void)
+   g_object_unref (fixed);
+ }
+ 
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++
++static void
++test_file_chooser_unset_filter (void)
++{
++  GtkFileChooserNative *native;
++  GtkFileChooser *chooser;
++  GtkFileFilter *filter;
++
++  native = gtk_file_chooser_native_new ("Open", NULL, GTK_FILE_CHOOSER_ACTION_OPEN, NULL, NULL);
++  chooser = GTK_FILE_CHOOSER (native);
++  filter = gtk_file_filter_new ();
++
++  gtk_file_chooser_set_filter (chooser, filter);
++  g_assert_true (gtk_file_chooser_get_filter (chooser) == filter);
++
++  gtk_file_chooser_set_filter (chooser, NULL);
++  g_assert_null (gtk_file_chooser_get_filter (chooser));
++
++  g_object_unref (filter);
++  g_object_unref (native);
++}
++
++G_GNUC_END_IGNORE_DEPRECATIONS
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -660,6 +685,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/shortcutswindow/replaced-child", test_shortcuts_window_replaced_child);
+   g_test_add_func ("/regression/notebook/reshow-tabs", test_notebook_reshow_tabs);
+   g_test_add_func ("/regression/dragicon/empty", test_drag_icon_empty);
++  g_test_add_func ("/regression/filechooser/unset-filter", test_file_chooser_unset_filter);
+   g_test_add_func ("/regression/fixed/child-transform", test_fixed_child_transform);
+   g_test_add_func ("/regression/headerbar/set-after-dispose", test_header_bar_set_after_dispose);
+   g_test_add_func ("/regression/expander/set-after-dispose", test_expander_set_after_dispose);

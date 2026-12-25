@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 23:23:33 +0100
+Subject: [PATCH] filechoosernative: Send the filter that the chooser has now
+
+The portal got the filter that was last set or asked for, which may have
+been removed from the chooser since. Ask for it when the dialog is shown,
+as the backends for Windows and macOS do.
+
+Packet: gtk-file-chooser-removed-filter
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilechoosernativeportal.c b/gtk/gtkfilechoosernativeportal.c
+index 636be9aa7f706a5b8ef73c01c9a5e2f04de4c807..b340f8ab6d0cd252466fd86347e89c8a5252e869 100644
+--- a/gtk/gtkfilechoosernativeportal.c
++++ b/gtk/gtkfilechoosernativeportal.c
+@@ -365,6 +365,8 @@ show_portal_file_chooser (GtkFileChooserNative *self,
+   const char *title;
+   char *token;
+ 
++  self->current_filter = gtk_file_chooser_get_filter (GTK_FILE_CHOOSER (self));
++
+   message = g_dbus_message_new_method_call (PORTAL_BUS_NAME,
+                                             PORTAL_OBJECT_PATH,
+                                             PORTAL_FILECHOOSER_INTERFACE,

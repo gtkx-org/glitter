@@ -1,0 +1,693 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 25 Dec 2026 23:28:03 +0100
+Subject: [PATCH] textbuffer: Record paintables in the undo history
+
+Inserting a paintable was not recorded, so the steps before it kept their
+offsets, and undoing them changed other text. A deleted paintable came
+back as an unknown character. Record both, so that undo and redo remove
+the paintable and bring it back.
+
+A child anchor can't be brought back, since its widgets are removed with
+it. Inserting one now discards the history like an irreversible action
+does, and a user action that inserts one can't be undone.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3225
+Packet: gtk-text-buffer-undo-paintable
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextbuffer.c b/gtk/gtktextbuffer.c
+index 7acdba1c15b0b60be3e73cc0ef1e63bfa4bea544..49105cb08fc18ec3e0e305d713fc5382ccdb8073 100644
+--- a/gtk/gtktextbuffer.c
++++ b/gtk/gtktextbuffer.c
+@@ -201,6 +201,9 @@ static void gtk_text_buffer_history_delete       (gpointer     funcs_data,
+ static void gtk_text_buffer_history_select       (gpointer     funcs_data,
+                                                   int          selection_insert,
+                                                   int          selection_bound);
++static void gtk_text_buffer_history_insert_paintable (gpointer      funcs_data,
++                                                      guint         position,
++                                                      GdkPaintable *paintable);
+ 
+ static guint signals[LAST_SIGNAL] = { 0 };
+ static GParamSpec *text_buffer_props[LAST_PROP];
+@@ -238,6 +241,7 @@ static GtkTextHistoryFuncs history_funcs = {
+   gtk_text_buffer_history_insert,
+   gtk_text_buffer_history_delete,
+   gtk_text_buffer_history_select,
++  gtk_text_buffer_history_insert_paintable,
+ };
+ 
+ static GdkContentFormats *
+@@ -2015,6 +2019,70 @@ gtk_text_buffer_insert_with_tags_by_name  (GtkTextBuffer *buffer,
+  * Deletion
+  */
+ 
++/* Records a deletion as one step, with the paintables in the range apart
++ * from the text around them
++ */
++static void
++gtk_text_buffer_record_delete (GtkTextBuffer     *buffer,
++                               const GtkTextIter *start,
++                               const GtkTextIter *end)
++{
++  GtkTextHistory *history = buffer->priv->history;
++  guint begin = gtk_text_iter_get_offset (start);
++  guint offset = begin;
++  guint n_chars = 0;
++  char *slice, *text, *p, *next;
++
++  slice = gtk_text_iter_get_slice (start, end);
++
++  if (strstr (slice, _gtk_text_unknown_char_utf8) == NULL)
++    {
++      gtk_text_history_text_deleted (history, begin, gtk_text_iter_get_offset (end), slice, -1);
++      g_free (slice);
++      return;
++    }
++
++  gtk_text_history_begin_user_action (history);
++
++  /* What comes first is deleted first, so every part starts where the range does */
++  text = p = slice;
++  while ((next = strstr (p, _gtk_text_unknown_char_utf8)) != NULL)
++    {
++      GtkTextIter iter;
++      GdkPaintable *paintable;
++      guint skipped = g_utf8_strlen (p, next - p);
++
++      offset += skipped;
++      n_chars += skipped;
++      p = next + GTK_TEXT_UNKNOWN_CHAR_UTF8_LEN;
++
++      gtk_text_buffer_get_iter_at_offset (buffer, &iter, offset);
++      paintable = gtk_text_iter_get_paintable (&iter);
++      offset++;
++
++      if (paintable == NULL)
++        {
++          n_chars++;
++          continue;
++        }
++
++      if (n_chars > 0)
++        gtk_text_history_text_deleted (history, begin, begin + n_chars, text, next - text);
++      gtk_text_history_paintable_deleted (history, begin, paintable);
++
++      text = p;
++      n_chars = 0;
++    }
++
++  n_chars += g_utf8_strlen (p, -1);
++  if (n_chars > 0)
++    gtk_text_history_text_deleted (history, begin, begin + n_chars, text, -1);
++
++  gtk_text_history_end_user_action (history);
++
++  g_free (slice);
++}
++
+ static void
+ gtk_text_buffer_real_delete_range (GtkTextBuffer *buffer,
+                                    GtkTextIter   *start,
+@@ -2029,7 +2097,6 @@ gtk_text_buffer_real_delete_range (GtkTextBuffer *buffer,
+   if (gtk_text_history_get_enabled (buffer->priv->history))
+     {
+       GtkTextIter sel_begin, sel_end;
+-      char *text;
+ 
+       if (gtk_text_buffer_get_selection_bounds (buffer, &sel_begin, &sel_end))
+         gtk_text_history_selection_changed (buffer->priv->history,
+@@ -2040,12 +2107,7 @@ gtk_text_buffer_real_delete_range (GtkTextBuffer *buffer,
+                                             gtk_text_iter_get_offset (&sel_begin),
+                                             -1);
+ 
+-      text = gtk_text_iter_get_slice (start, end);
+-      gtk_text_history_text_deleted (buffer->priv->history,
+-                                     gtk_text_iter_get_offset (start),
+-                                     gtk_text_iter_get_offset (end),
+-                                     text, -1);
+-      g_free (text);
++      gtk_text_buffer_record_delete (buffer, start, end);
+     }
+ 
+ 
+@@ -2375,6 +2437,8 @@ gtk_text_buffer_real_insert_paintable (GtkTextBuffer *buffer,
+ {
+   guint position = gtk_text_iter_get_offset (iter);
+ 
++  gtk_text_history_paintable_inserted (buffer->priv->history, position, paintable);
++
+   if (buffer->priv->commit_funcs != NULL)
+     gtk_text_buffer_commit_notify (buffer,
+                                    GTK_TEXT_BUFFER_NOTIFY_BEFORE_INSERT,
+@@ -2430,6 +2494,9 @@ gtk_text_buffer_real_insert_anchor (GtkTextBuffer      *buffer,
+ {
+   guint position = gtk_text_iter_get_offset (iter);
+ 
++  /* The widgets at an anchor are gone once it is deleted */
++  gtk_text_history_irreversible_change (buffer->priv->history);
++
+   if (buffer->priv->commit_funcs != NULL)
+     gtk_text_buffer_commit_notify (buffer,
+                                    GTK_TEXT_BUFFER_NOTIFY_BEFORE_INSERT,
+@@ -2462,6 +2529,8 @@ gtk_text_buffer_real_insert_anchor (GtkTextBuffer      *buffer,
+  * Consider [method@Gtk.TextBuffer.create_child_anchor] as a more
+  * convenient alternative to this function. The buffer will add a
+  * reference to the anchor, so you can unref it after insertion.
++ *
++ * Inserting an anchor can't be undone, and discards the undo history.
+  **/
+ void
+ gtk_text_buffer_insert_child_anchor (GtkTextBuffer      *buffer,
+@@ -5100,6 +5169,18 @@ gtk_text_buffer_history_delete (gpointer    funcs_data,
+   gtk_text_buffer_delete (buffer, &iter, &end_iter);
+ }
+ 
++static void
++gtk_text_buffer_history_insert_paintable (gpointer      funcs_data,
++                                          guint         position,
++                                          GdkPaintable *paintable)
++{
++  GtkTextBuffer *buffer = funcs_data;
++  GtkTextIter iter;
++
++  gtk_text_buffer_get_iter_at_offset (buffer, &iter, position);
++  gtk_text_buffer_insert_paintable (buffer, &iter, paintable);
++}
++
+ static void
+ gtk_text_buffer_history_select (gpointer funcs_data,
+                                 int      selection_insert,
+diff --git a/gtk/gtktexthistory.c b/gtk/gtktexthistory.c
+index 53cab1cbb657ae724b98ca8f3f676e1bd0b27ea0..d73941c12b85ea6cf8b498e1ec63096158551279 100644
+--- a/gtk/gtktexthistory.c
++++ b/gtk/gtktexthistory.c
+@@ -61,11 +61,13 @@ struct _Action
+   union {
+     struct {
+       IString istr;
++      GdkPaintable *paintable;
+       guint begin;
+       guint end;
+     } insert;
+     struct {
+       IString istr;
++      GdkPaintable *paintable;
+       guint begin;
+       guint end;
+       struct {
+@@ -76,6 +78,7 @@ struct _Action
+     struct {
+       GQueue actions;
+       guint  depth;
++      guint  irreversible : 1;
+     } group;
+   } u;
+ };
+@@ -296,12 +299,18 @@ static void
+ action_free (Action *action)
+ {
+   if (action->kind == ACTION_KIND_INSERT)
+-    istring_clear (&action->u.insert.istr);
++    {
++      istring_clear (&action->u.insert.istr);
++      g_clear_object (&action->u.insert.paintable);
++    }
+   else if (action->kind == ACTION_KIND_DELETE_BACKSPACE ||
+            action->kind == ACTION_KIND_DELETE_KEY ||
+            action->kind == ACTION_KIND_DELETE_PROGRAMMATIC ||
+            action->kind == ACTION_KIND_DELETE_SELECTION)
+-    istring_clear (&action->u.delete.istr);
++    {
++      istring_clear (&action->u.delete.istr);
++      g_clear_object (&action->u.delete.paintable);
++    }
+   else if (action->kind == ACTION_KIND_GROUP)
+     clear_action_queue (&action->u.group.actions);
+ 
+@@ -386,6 +395,10 @@ action_chain (Action   *action,
+     {
+     case ACTION_KIND_INSERT: {
+ 
++      /* Paintables are not part of the text */
++      if (action->u.insert.paintable || other->u.insert.paintable)
++        return FALSE;
++
+       /* Make sure the new insert is at the end of the previous */
+       if (action->u.insert.end != other->u.insert.begin)
+         return FALSE;
+@@ -447,6 +460,9 @@ action_chain (Action   *action,
+       return FALSE;
+ 
+     case ACTION_KIND_DELETE_BACKSPACE:
++      if (action->u.delete.paintable || other->u.delete.paintable)
++        return FALSE;
++
+       if (other->u.delete.end == action->u.delete.begin)
+         {
+           istring_prepend (&action->u.delete.istr,
+@@ -459,6 +475,9 @@ action_chain (Action   *action,
+       return FALSE;
+ 
+     case ACTION_KIND_DELETE_KEY:
++      if (action->u.delete.paintable || other->u.delete.paintable)
++        return FALSE;
++
+       if (action->u.delete.begin == other->u.delete.begin)
+         {
+           if (!istring_contains_space (&other->u.delete.istr) ||
+@@ -510,6 +529,17 @@ gtk_text_history_do_insert (GtkTextHistory *self,
+   self->funcs.insert (self->funcs_data, begin, end, text, len);
+ }
+ 
++static void
++gtk_text_history_do_insert_paintable (GtkTextHistory *self,
++                                      guint           position,
++                                      GdkPaintable   *paintable)
++{
++  g_assert (GTK_IS_TEXT_HISTORY (self));
++  g_assert (GDK_IS_PAINTABLE (paintable));
++
++  self->funcs.insert_paintable (self->funcs_data, position, paintable);
++}
++
+ static void
+ gtk_text_history_do_delete (GtkTextHistory *self,
+                             guint           begin,
+@@ -709,11 +739,16 @@ gtk_text_history_apply (GtkTextHistory *self,
+   switch (action->kind)
+     {
+     case ACTION_KIND_INSERT:
+-      gtk_text_history_do_insert (self,
+-                                  action->u.insert.begin,
+-                                  action->u.insert.end,
+-                                  istring_str (&action->u.insert.istr),
+-                                  action->u.insert.istr.n_bytes);
++      if (action->u.insert.paintable)
++        gtk_text_history_do_insert_paintable (self,
++                                              action->u.insert.begin,
++                                              action->u.insert.paintable);
++      else
++        gtk_text_history_do_insert (self,
++                                    action->u.insert.begin,
++                                    action->u.insert.end,
++                                    istring_str (&action->u.insert.istr),
++                                    action->u.insert.istr.n_bytes);
+ 
+       /* If the next item is a DELETE_SELECTION, then we want to
+        * pre-select the text for the user. Otherwise, just place
+@@ -788,11 +823,16 @@ gtk_text_history_reverse (GtkTextHistory *self,
+     case ACTION_KIND_DELETE_KEY:
+     case ACTION_KIND_DELETE_PROGRAMMATIC:
+     case ACTION_KIND_DELETE_SELECTION:
+-      gtk_text_history_do_insert (self,
+-                                  action->u.delete.begin,
+-                                  action->u.delete.end,
+-                                  istring_str (&action->u.delete.istr),
+-                                  action->u.delete.istr.n_bytes);
++      if (action->u.delete.paintable)
++        gtk_text_history_do_insert_paintable (self,
++                                              action->u.delete.begin,
++                                              action->u.delete.paintable);
++      else
++        gtk_text_history_do_insert (self,
++                                    action->u.delete.begin,
++                                    action->u.delete.end,
++                                    istring_str (&action->u.delete.istr),
++                                    action->u.delete.istr.n_bytes);
+       if (action->u.delete.selection.insert != -1 &&
+           action->u.delete.selection.bound != -1)
+         gtk_text_history_do_select (self,
+@@ -970,8 +1010,10 @@ gtk_text_history_end_user_action (GtkTextHistory *self)
+   if (peek->u.group.depth > 0)
+     return;
+ 
+-  /* Unlikely, but if the group is empty, just remove it */
+-  if (action_group_is_empty (peek))
++  /* Remove the group if it can't be undone, or in the unlikely
++   * case that it is empty
++   */
++  if (peek->u.group.irreversible || action_group_is_empty (peek))
+     {
+       g_queue_unlink (&self->undo_queue, &peek->link);
+       action_free (peek);
+@@ -1161,25 +1203,14 @@ gtk_text_history_text_inserted (GtkTextHistory *self,
+   gtk_text_history_push (self, action);
+ }
+ 
+-void
+-gtk_text_history_text_deleted (GtkTextHistory *self,
+-                               guint           begin,
+-                               guint           end,
+-                               const char     *text,
+-                               int             len)
++static Action *
++gtk_text_history_delete_action_new (GtkTextHistory *self,
++                                    guint           begin,
++                                    guint           end)
+ {
+   Action *action;
+   ActionKind kind;
+ 
+-  g_return_if_fail (GTK_IS_TEXT_HISTORY (self));
+-
+-  return_if_not_enabled (self);
+-  return_if_applying (self);
+-  return_if_irreversible (self);
+-
+-  if (len < 0)
+-    len = strlen (text);
+-
+   if (self->selection.insert == -1 && self->selection.bound == -1)
+     kind = ACTION_KIND_DELETE_PROGRAMMATIC;
+   else if (self->selection.insert == end && self->selection.bound == -1)
+@@ -1194,11 +1225,112 @@ gtk_text_history_text_deleted (GtkTextHistory *self,
+   action->u.delete.end = end;
+   action->u.delete.selection.insert = self->selection.insert;
+   action->u.delete.selection.bound = self->selection.bound;
++
++  return action;
++}
++
++void
++gtk_text_history_text_deleted (GtkTextHistory *self,
++                               guint           begin,
++                               guint           end,
++                               const char     *text,
++                               int             len)
++{
++  Action *action;
++
++  g_return_if_fail (GTK_IS_TEXT_HISTORY (self));
++
++  return_if_not_enabled (self);
++  return_if_applying (self);
++  return_if_irreversible (self);
++
++  if (len < 0)
++    len = strlen (text);
++
++  action = gtk_text_history_delete_action_new (self, begin, end);
+   istring_set (&action->u.delete.istr, text, len, MAX (end, begin) - MIN (end, begin));
+ 
+   gtk_text_history_push (self, action);
+ }
+ 
++void
++gtk_text_history_paintable_inserted (GtkTextHistory *self,
++                                     guint           position,
++                                     GdkPaintable   *paintable)
++{
++  Action *action;
++
++  g_return_if_fail (GTK_IS_TEXT_HISTORY (self));
++  g_return_if_fail (GDK_IS_PAINTABLE (paintable));
++
++  return_if_not_enabled (self);
++  return_if_applying (self);
++  return_if_irreversible (self);
++
++  action = action_new (ACTION_KIND_INSERT);
++  action->u.insert.begin = position;
++  action->u.insert.end = position + 1;
++  action->u.insert.paintable = g_object_ref (paintable);
++
++  gtk_text_history_push (self, action);
++}
++
++void
++gtk_text_history_paintable_deleted (GtkTextHistory *self,
++                                    guint           position,
++                                    GdkPaintable   *paintable)
++{
++  Action *action;
++
++  g_return_if_fail (GTK_IS_TEXT_HISTORY (self));
++  g_return_if_fail (GDK_IS_PAINTABLE (paintable));
++
++  return_if_not_enabled (self);
++  return_if_applying (self);
++  return_if_irreversible (self);
++
++  action = gtk_text_history_delete_action_new (self, position, position + 1);
++  action->u.delete.paintable = g_object_ref (paintable);
++
++  gtk_text_history_push (self, action);
++}
++
++/*
++ * gtk_text_history_irreversible_change:
++ * @self: a `GtkTextHistory`
++ *
++ * Discards the history, for a change that can't be undone.
++ *
++ * Unlike gtk_text_history_begin_irreversible_action(), this can be called
++ * in a user action, which then can't be undone as a whole.
++ */
++void
++gtk_text_history_irreversible_change (GtkTextHistory *self)
++{
++  Action *group = NULL;
++
++  g_return_if_fail (GTK_IS_TEXT_HISTORY (self));
++
++  return_if_not_enabled (self);
++  return_if_applying (self);
++  return_if_irreversible (self);
++
++  if (self->in_user)
++    {
++      group = g_queue_peek_tail (&self->undo_queue);
++      group->u.group.irreversible = TRUE;
++      g_queue_unlink (&self->undo_queue, &group->link);
++    }
++
++  clear_action_queue (&self->undo_queue);
++  clear_action_queue (&self->redo_queue);
++
++  if (group)
++    g_queue_push_tail_link (&self->undo_queue, &group->link);
++
++  gtk_text_history_update_state (self);
++}
++
+ gboolean
+ gtk_text_history_get_enabled (GtkTextHistory *self)
+ {
+diff --git a/gtk/gtktexthistoryprivate.h b/gtk/gtktexthistoryprivate.h
+index 5136ccf6c1c3731088d4ef729d9883e933337e88..2607c87b43afbc4f27066cacf65319de69f3e396 100644
+--- a/gtk/gtktexthistoryprivate.h
++++ b/gtk/gtktexthistoryprivate.h
+@@ -16,7 +16,7 @@
+ 
+ #pragma once
+ 
+-#include <glib-object.h>
++#include <gdk/gdk.h>
+ 
+ G_BEGIN_DECLS
+ 
+@@ -45,6 +45,9 @@ struct _GtkTextHistoryFuncs
+   void (*select)       (gpointer     funcs_data,
+                         int          selection_insert,
+                         int          selection_bound);
++  void (*insert_paintable) (gpointer      funcs_data,
++                            guint         position,
++                            GdkPaintable *paintable);
+ };
+ 
+ GtkTextHistory *gtk_text_history_new                       (const GtkTextHistoryFuncs *funcs,
+@@ -74,6 +77,13 @@ void            gtk_text_history_text_deleted              (GtkTextHistory
+                                                             guint                      end,
+                                                             const char                *text,
+                                                             int                        len);
++void            gtk_text_history_paintable_inserted        (GtkTextHistory            *self,
++                                                            guint                      position,
++                                                            GdkPaintable              *paintable);
++void            gtk_text_history_paintable_deleted         (GtkTextHistory            *self,
++                                                            guint                      position,
++                                                            GdkPaintable              *paintable);
++void            gtk_text_history_irreversible_change       (GtkTextHistory            *self);
+ gboolean        gtk_text_history_get_enabled               (GtkTextHistory            *self);
+ void            gtk_text_history_set_enabled               (GtkTextHistory            *self,
+                                                             gboolean                   enabled);
+diff --git a/testsuite/gtk/textbuffer.c b/testsuite/gtk/textbuffer.c
+index e5aacbe60f1eb4c0a91a96e8182fd2f42a2e43ec..0527aeb4eca645b2381a81627f1d8ecac2d6902c 100644
+--- a/testsuite/gtk/textbuffer.c
++++ b/testsuite/gtk/textbuffer.c
+@@ -1991,6 +1991,164 @@ test_insert_range_into_itself (void)
+   g_object_unref (paintable);
+ }
+ 
++#define check_slice(buffer, expected) G_STMT_START { \
++  GtkTextIter _start, _end; \
++  char *_slice; \
++  gtk_text_buffer_get_bounds (buffer, &_start, &_end); \
++  _slice = gtk_text_buffer_get_slice (buffer, &_start, &_end, TRUE); \
++  g_assert_cmpstr (_slice, ==, expected); \
++  g_free (_slice); \
++} G_STMT_END
++
++#define check_paintable(buffer, offset, expected) G_STMT_START { \
++  GtkTextIter _iter; \
++  gtk_text_buffer_get_iter_at_offset (buffer, &_iter, offset); \
++  g_assert_true (gtk_text_iter_get_paintable (&_iter) == expected); \
++} G_STMT_END
++
++/* Text steps before and after a paintable keep their place */
++static void
++test_undo_insert_paintable (void)
++{
++  GtkTextBuffer *buffer = gtk_text_buffer_new (NULL);
++  GdkPaintable *paintable = gdk_paintable_new_empty (10, 10);
++  GtkTextIter iter;
++
++  gtk_text_buffer_set_text (buffer, "other", -1);
++  gtk_text_buffer_begin_user_action (buffer);
++  gtk_text_buffer_get_end_iter (buffer, &iter);
++  gtk_text_buffer_insert (buffer, &iter, "12", -1);
++  gtk_text_buffer_end_user_action (buffer);
++
++  gtk_text_buffer_begin_user_action (buffer);
++  gtk_text_buffer_get_start_iter (buffer, &iter);
++  gtk_text_buffer_insert_paintable (buffer, &iter, paintable);
++  gtk_text_buffer_end_user_action (buffer);
++  gtk_text_buffer_insert (buffer, &iter, "ab", -1);
++  check_slice (buffer, "\357\277\274abother12");
++
++  gtk_text_buffer_undo (buffer);
++  check_slice (buffer, "\357\277\274other12");
++  check_paintable (buffer, 0, paintable);
++  gtk_text_buffer_undo (buffer);
++  check_slice (buffer, "other12");
++  gtk_text_buffer_undo (buffer);
++  check_slice (buffer, "other");
++  g_assert_false (gtk_text_buffer_get_can_undo (buffer));
++
++  gtk_text_buffer_redo (buffer);
++  check_slice (buffer, "other12");
++  gtk_text_buffer_redo (buffer);
++  check_slice (buffer, "\357\277\274other12");
++  check_paintable (buffer, 0, paintable);
++  gtk_text_buffer_redo (buffer);
++  check_slice (buffer, "\357\277\274abother12");
++  g_assert_false (gtk_text_buffer_get_can_redo (buffer));
++
++  g_assert_finalize_object (buffer);
++  g_assert_finalize_object (paintable);
++}
++
++static void
++test_undo_delete_paintable (void)
++{
++  GtkTextBuffer *buffer = gtk_text_buffer_new (NULL);
++  GdkPaintable *first = gdk_paintable_new_empty (10, 10);
++  GdkPaintable *second = gdk_paintable_new_empty (20, 20);
++  GtkTextIter iter, start, end;
++
++  gtk_text_buffer_begin_irreversible_action (buffer);
++  /* The first unknown character is text */
++  gtk_text_buffer_set_text (buffer, "a\357\277\274bcd\303\244f", -1);
++  gtk_text_buffer_get_iter_at_offset (buffer, &iter, 3);
++  gtk_text_buffer_insert_paintable (buffer, &iter, first);
++  gtk_text_buffer_get_iter_at_offset (buffer, &iter, 6);
++  gtk_text_buffer_insert_paintable (buffer, &iter, second);
++  gtk_text_buffer_end_irreversible_action (buffer);
++  check_slice (buffer, "a\357\277\274b\357\277\274cd\357\277\274\303\244f");
++
++  gtk_text_buffer_get_iter_at_offset (buffer, &start, 1);
++  gtk_text_buffer_get_iter_at_offset (buffer, &end, 8);
++  gtk_text_buffer_select_range (buffer, &start, &end);
++  gtk_text_buffer_delete (buffer, &start, &end);
++  check_slice (buffer, "af");
++
++  for (int i = 0; i < 2; i++)
++    {
++      gtk_text_buffer_undo (buffer);
++      check_slice (buffer, "a\357\277\274b\357\277\274cd\357\277\274\303\244f");
++      check_paintable (buffer, 1, NULL);
++      check_paintable (buffer, 3, first);
++      check_paintable (buffer, 6, second);
++      g_assert_true (gtk_text_buffer_get_selection_bounds (buffer, &start, &end));
++      g_assert_cmpint (gtk_text_iter_get_offset (&start), ==, 1);
++      g_assert_cmpint (gtk_text_iter_get_offset (&end), ==, 8);
++      g_assert_false (gtk_text_buffer_get_can_undo (buffer));
++
++      gtk_text_buffer_redo (buffer);
++      check_slice (buffer, "af");
++      g_assert_false (gtk_text_buffer_get_can_redo (buffer));
++    }
++
++  gtk_text_buffer_undo (buffer);
++  for (int i = 4; i > 2; i--)
++    {
++      gtk_text_buffer_get_iter_at_offset (buffer, &iter, i);
++      gtk_text_buffer_place_cursor (buffer, &iter);
++      gtk_text_buffer_backspace (buffer, &iter, TRUE, TRUE);
++    }
++  check_slice (buffer, "a\357\277\274cd\357\277\274\303\244f");
++
++  gtk_text_buffer_undo (buffer);
++  gtk_text_buffer_undo (buffer);
++  check_slice (buffer, "a\357\277\274b\357\277\274cd\357\277\274\303\244f");
++  check_paintable (buffer, 3, first);
++
++  g_assert_finalize_object (buffer);
++  g_assert_finalize_object (first);
++  g_assert_finalize_object (second);
++}
++
++/* An anchor can't be brought back with its widgets, so it ends the history */
++static void
++test_undo_child_anchor (void)
++{
++  GtkTextBuffer *buffer = gtk_text_buffer_new (NULL);
++  GtkTextIter iter;
++
++  gtk_text_buffer_set_text (buffer, "other", -1);
++  gtk_text_buffer_get_end_iter (buffer, &iter);
++  gtk_text_buffer_insert (buffer, &iter, "12", -1);
++  gtk_text_buffer_get_start_iter (buffer, &iter);
++  gtk_text_buffer_create_child_anchor (buffer, &iter);
++  g_assert_false (gtk_text_buffer_get_can_undo (buffer));
++  gtk_text_buffer_undo (buffer);
++  check_slice (buffer, "\357\277\274other12");
++
++  gtk_text_buffer_get_end_iter (buffer, &iter);
++  gtk_text_buffer_insert (buffer, &iter, "34", -1);
++  gtk_text_buffer_undo (buffer);
++  check_slice (buffer, "\357\277\274other12");
++  g_assert_false (gtk_text_buffer_get_can_undo (buffer));
++  g_assert_true (gtk_text_buffer_get_can_redo (buffer));
++
++  gtk_text_buffer_begin_user_action (buffer);
++  gtk_text_buffer_get_start_iter (buffer, &iter);
++  gtk_text_buffer_insert (buffer, &iter, "a", -1);
++  gtk_text_buffer_create_child_anchor (buffer, &iter);
++  gtk_text_buffer_insert (buffer, &iter, "b", -1);
++  gtk_text_buffer_end_user_action (buffer);
++  g_assert_false (gtk_text_buffer_get_can_undo (buffer));
++  g_assert_false (gtk_text_buffer_get_can_redo (buffer));
++
++  gtk_text_buffer_insert (buffer, &iter, "c", -1);
++  gtk_text_buffer_undo (buffer);
++  check_slice (buffer, "a\357\277\274b\357\277\274other12");
++  g_assert_false (gtk_text_buffer_get_can_undo (buffer));
++
++  g_assert_finalize_object (buffer);
++}
++
+ int
+ main (int argc, char** argv)
+ {
+@@ -2018,6 +2176,9 @@ main (int argc, char** argv)
+   g_test_add_func ("/TextBuffer/Undo 3", test_undo3);
+   g_test_add_func ("/TextBuffer/Undo 4", test_undo4);
+   g_test_add_func ("/TextBuffer/Undo 5", test_undo5);
++  g_test_add_func ("/TextBuffer/Undo inserting a paintable", test_undo_insert_paintable);
++  g_test_add_func ("/TextBuffer/Undo deleting a paintable", test_undo_delete_paintable);
++  g_test_add_func ("/TextBuffer/Undo with a child anchor", test_undo_child_anchor);
+   g_test_add_func ("/TextBuffer/Serialize wrap-mode", test_serialize_wrap_mode);
+   g_test_add_func ("/TextBuffer/Commit notify for paintables and anchors", test_commit_notify_non_text);
+   g_test_add_func ("/TextBuffer/Insert range into itself", test_insert_range_into_itself);
