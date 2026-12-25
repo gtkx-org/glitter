@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 24 Dec 2026 23:11:06 +0100
+Subject: [PATCH] tab-view: Keep the thumbnail of a page that goes away
+
+The live thumbnail of a page can outlive it, for example while its picture
+is still in use when the window closes. Freeze it when the page is disposed,
+as when closing the page, and don't use the page of a frozen thumbnail.
+
+Packet: adw-tab-thumbnail-without-page
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab-view.c b/src/adw-tab-view.c
+index 336ef28642a710e2f774a661e97b047dda1b2de6..f3d07319b6494db042a34973c0dedacc7cb16555 100644
+--- a/src/adw-tab-view.c
++++ b/src/adw-tab-view.c
+@@ -159,6 +159,12 @@ struct _AdwTabPage
+   gboolean in_destruction;
+ };
+ 
++#define ADW_TYPE_TAB_PAINTABLE (adw_tab_paintable_get_type ())
++
++G_DECLARE_FINAL_TYPE (AdwTabPaintable, adw_tab_paintable, ADW, TAB_PAINTABLE, GObject)
++
++static void adw_tab_paintable_freeze (AdwTabPaintable *self);
++
+ static void adw_tab_page_accessible_init (GtkAccessibleInterface *iface);
+ 
+ G_DEFINE_FINAL_TYPE_WITH_CODE (AdwTabPage, adw_tab_page, G_TYPE_OBJECT,
+@@ -367,6 +373,10 @@ adw_tab_page_dispose (GObject *object)
+ 
+   g_clear_object (&self->at_context);
+ 
++  /* The paintable may outlive the page */
++  if (self->paintable)
++    adw_tab_paintable_freeze (ADW_TAB_PAINTABLE (self->paintable));
++
+   g_clear_object (&self->bin);
+   g_clear_object (&self->paintable);
+ 
+@@ -945,10 +955,6 @@ adw_tab_page_accessible_init (GtkAccessibleInterface *iface)
+   iface->get_bounds = adw_tab_page_accessible_get_bounds;
+ }
+ 
+-#define ADW_TYPE_TAB_PAINTABLE (adw_tab_paintable_get_type ())
+-
+-G_DECLARE_FINAL_TYPE (AdwTabPaintable, adw_tab_paintable, ADW, TAB_PAINTABLE, GObject)
+-
+ struct _AdwTabPaintable
+ {
+   GObject parent_instance;
+@@ -1240,7 +1246,7 @@ invalidate_size_cb (AdwTabPaintable *self)
+ static void
+ connect_to_view (AdwTabPaintable *self)
+ {
+-  if (self->view || !gtk_widget_get_parent (self->page->bin))
++  if (self->frozen || self->view || !gtk_widget_get_parent (self->page->bin))
+     return;
+ 
+   self->view = gtk_widget_get_parent (self->page->bin);
+@@ -1321,7 +1327,8 @@ adw_tab_paintable_snapshot (GdkPaintable *paintable,
+   }
+ 
+   if (!self->cached_paintable) {
+-    snapshot_default_icon (self, snapshot, width, height);
++    if (!self->frozen)
++      snapshot_default_icon (self, snapshot, width, height);
+     return;
+   }
+ 
+@@ -1399,10 +1406,13 @@ adw_tab_paintable_new (AdwTabPage *page)
+ static void
+ adw_tab_paintable_freeze (AdwTabPaintable *self)
+ {
++  if (self->frozen)
++    return;
++
+   self->last_xalign = adw_tab_page_get_thumbnail_xalign (self->page);
+   self->last_yalign = adw_tab_page_get_thumbnail_yalign (self->page);
+ 
+-  if (!self->cached_paintable)
++  if (!self->cached_paintable && self->view)
+     self->cached_paintable = GDK_PAINTABLE (render_contents (self, TRUE));
+ 
+   if (gtk_widget_get_direction (self->page->bin) == GTK_TEXT_DIR_RTL)
+diff --git a/tests/test-tab-overview.c b/tests/test-tab-overview.c
+index d8cd08b8b07a035ba8670142c2b417cb44887494..06a78385add3b1f60e34262e6403b220962a7b63 100644
+--- a/tests/test-tab-overview.c
++++ b/tests/test-tab-overview.c
+@@ -305,6 +305,65 @@ test_adw_tab_overview_actions (void)
+   g_assert_finalize_object (view);
+ }
+ 
++static GtkWidget *
++find_thumbnail (GtkWidget *widget)
++{
++  GtkWidget *child, *picture;
++
++  if (GTK_IS_PICTURE (widget))
++    return widget;
++
++  for (child = gtk_widget_get_first_child (widget);
++       child;
++       child = gtk_widget_get_next_sibling (child)) {
++    picture = find_thumbnail (child);
++
++    if (picture)
++      return picture;
++  }
++
++  return NULL;
++}
++
++static void
++test_adw_tab_overview_thumbnail_outlives_page (void)
++{
++  AdwTabOverview *overview = g_object_ref_sink (ADW_TAB_OVERVIEW (adw_tab_overview_new ()));
++  AdwTabView *view = ADW_TAB_VIEW (adw_tab_view_new ());
++  GtkWidget *child = gtk_button_new ();
++  GtkWidget *page_bin, *other_bin;
++  GtkWidget *picture;
++  AdwTabPage *page;
++  GdkPaintable *paintable;
++  GtkSnapshot *snapshot;
++
++  page = g_object_ref (adw_tab_view_add_page (view, child, NULL));
++  page_bin = g_object_ref (gtk_widget_get_parent (child));
++
++  adw_tab_overview_set_child (overview, GTK_WIDGET (view));
++  adw_tab_overview_set_view (overview, view);
++
++  picture = find_thumbnail (GTK_WIDGET (overview));
++  g_assert_nonnull (picture);
++  paintable = g_object_ref (gtk_picture_get_paintable (GTK_PICTURE (picture)));
++
++  g_assert_finalize_object (overview);
++  g_object_run_dispose (G_OBJECT (page));
++
++  /* The paintable doesn't use the page anymore */
++  snapshot = gtk_snapshot_new ();
++  gdk_paintable_snapshot (paintable, snapshot, 100, 100);
++  g_object_unref (snapshot);
++
++  other_bin = g_object_ref_sink (adw_bin_new ());
++  adw_bin_set_child (ADW_BIN (other_bin), page_bin);
++
++  g_assert_finalize_object (page);
++  g_assert_finalize_object (other_bin);
++  g_assert_finalize_object (page_bin);
++  g_assert_finalize_object (paintable);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -322,6 +381,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/TabOverview/show_start_title_buttons", test_adw_tab_overview_show_start_title_buttons);
+   g_test_add_func ("/Adwaita/TabOverview/show_end_title_buttons", test_adw_tab_overview_show_end_title_buttons);
+   g_test_add_func ("/Adwaita/TabOverview/actions", test_adw_tab_overview_actions);
++  g_test_add_func ("/Adwaita/TabOverview/thumbnail_outlives_page", test_adw_tab_overview_thumbnail_outlives_page);
+ 
+   return g_test_run ();
+ }
