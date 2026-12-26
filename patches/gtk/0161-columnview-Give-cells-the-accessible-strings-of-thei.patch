@@ -109,10 +109,10 @@ index 898e290b914653195fdef82019ebafe6495dbe82..38f93c51c07e8726a0816f0d5553a26a
                                      -1);
  
 diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
-index 425d26ba1560a73f745a742363262e9e05dcc54a..7db458639987f70c4bc3303c4e39c6669899c335 100644
+index a43f8c55d17c228aaec627845a52f0280f9663d1..79e8a1df2934c338f474e96973f98bbb1595c0c3 100644
 --- a/testsuite/a11y/names.c
 +++ b/testsuite/a11y/names.c
-@@ -304,6 +304,97 @@ test_name_dropdown_selected (void)
+@@ -338,6 +338,97 @@ test_name_dropdown_selected (void)
    gtk_window_destroy (GTK_WINDOW (window));
  }
  
@@ -210,9 +210,9 @@ index 425d26ba1560a73f745a742363262e9e05dcc54a..7db458639987f70c4bc3303c4e39c666
  int
  main (int argc, char *argv[])
  {
-@@ -317,6 +408,7 @@ main (int argc, char *argv[])
-   g_test_add_func ("/a11y/name/range", test_name_range);
+@@ -352,6 +443,7 @@ main (int argc, char *argv[])
    g_test_add_func ("/a11y/name/dropdown", test_name_dropdown);
+   g_test_add_func ("/a11y/name/labelled-by-parent", test_name_labelled_by_parent);
    g_test_add_func ("/a11y/name/dropdown-selected", test_name_dropdown_selected);
 +  g_test_add_func ("/a11y/name/columnview-cell", test_name_columnview_cell);
  
