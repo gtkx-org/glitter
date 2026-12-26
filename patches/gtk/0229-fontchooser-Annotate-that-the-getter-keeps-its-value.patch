@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 16:55:26 +0100
+Subject: [PATCH] fontchooser: Annotate that the getter keeps its value
+
+Packet: gtk-getter-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkfontchooser.c b/gtk/deprecated/gtkfontchooser.c
+index 2307b76a255d2d9eaa8ea678f2fbf8374f636800..c23d65b107fc5bed5c8e90795918197cd02986b1 100644
+--- a/gtk/deprecated/gtkfontchooser.c
++++ b/gtk/deprecated/gtkfontchooser.c
+@@ -526,7 +526,7 @@ gtk_font_chooser_set_font_map (GtkFontChooser *fontchooser,
+  * Gets the custom font map of this font chooser widget,
+  * or %NULL if it does not have one.
+  *
+- * Returns: (nullable) (transfer full): a `PangoFontMap`
++ * Returns: (nullable) (transfer none): a `PangoFontMap`
+  *
+  * Deprecated: 4.10: Use [class@Gtk.FontDialog] and [class@Gtk.FontDialogButton]
+  * instead

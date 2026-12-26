@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 15:58:45 +0100
+Subject: [PATCH] entry: Notify when the completion is removed
+
+Setting a completion was notified, removing it was not.
+
+Test included.
+
+Packet: gtk-entry-notifications
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkentry.c b/gtk/gtkentry.c
+index d59fb0b75184974d7fec51b4ad85d9bb99ca82f6..671ddef91747f414e2366f6903f11357b8646e29 100644
+--- a/gtk/gtkentry.c
++++ b/gtk/gtkentry.c
+@@ -3340,16 +3340,13 @@ gtk_entry_set_completion (GtkEntry           *entry,
+       g_object_unref (old);
+     }
+ 
+-  if (!completion)
++  if (completion)
+     {
+-      g_object_set_qdata (G_OBJECT (entry), quark_entry_completion, NULL);
+-      return;
+-    }
++      /* hook into the entry */
++      g_object_ref (completion);
+ 
+-  /* hook into the entry */
+-  g_object_ref (completion);
+-
+-  _gtk_entry_completion_connect (completion, entry);
++      _gtk_entry_completion_connect (completion, entry);
++    }
+ 
+   g_object_set_qdata (G_OBJECT (entry), quark_entry_completion, completion);
+ 
+diff --git a/testsuite/gtk/entry.c b/testsuite/gtk/entry.c
+index f549048acc30d44d5f75f6358266e1cd9d2209f5..526c51d0e8e4fc4845cf5fe5b8d48b36cccc3a00 100644
+--- a/testsuite/gtk/entry.c
++++ b/testsuite/gtk/entry.c
+@@ -452,6 +452,31 @@ test_icon_tooltip (void)
+   g_object_unref (entry);
+ }
+ 
++static void
++test_completion (void)
++{
++  GtkEntry *entry;
++  int count = 0;
++
++  entry = g_object_ref_sink (GTK_ENTRY (gtk_entry_new ()));
++  g_signal_connect (entry, "notify::completion", G_CALLBACK (count_notify), &count);
++
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++  GtkEntryCompletion *completion = gtk_entry_completion_new ();
++
++  gtk_entry_set_completion (entry, completion);
++  g_assert_true (gtk_entry_get_completion (entry) == completion);
++  g_assert_cmpint (count, ==, 1);
++
++  gtk_entry_set_completion (entry, NULL);
++  g_assert_null (gtk_entry_get_completion (entry));
++  g_assert_cmpint (count, ==, 2);
++G_GNUC_END_IGNORE_DEPRECATIONS
++
++  g_object_unref (completion);
++  g_object_unref (entry);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -464,6 +489,7 @@ main (int   argc,
+   g_test_add_func ("/entry/extra-menu", test_extra_menu);
+   g_test_add_func ("/entry/text-length", test_text_length);
+   g_test_add_func ("/entry/icon-tooltip", test_icon_tooltip);
++  g_test_add_func ("/entry/completion", test_completion);
+ 
+   return g_test_run();
+ }

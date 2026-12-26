@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 15:58:45 +0100
+Subject: [PATCH] text: Notify about overwrite-mode when it is toggled
+
+The Insert key changes the overwrite mode without a notification, only
+gtk_text_set_overwrite_mode() notified about it. Do it where the mode
+changes, as GtkTextView does.
+
+Test included.
+
+Packet: gtk-entry-notifications
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktext.c b/gtk/gtktext.c
+index 2ad4f32738808a67dc0ec322a15e82eee671d8a2..cfee0cb6479a2ff16426074278288bdb458b50e3 100644
+--- a/gtk/gtktext.c
++++ b/gtk/gtktext.c
+@@ -4494,6 +4494,8 @@ gtk_text_toggle_overwrite (GtkText *self)
+ 
+   gtk_text_pend_cursor_blink (self);
+   gtk_widget_queue_draw (GTK_WIDGET (self));
++
++  g_object_notify_by_pspec (G_OBJECT (self), text_props[PROP_OVERWRITE_MODE]);
+ }
+ 
+ static gboolean
+@@ -6018,8 +6020,6 @@ gtk_text_set_overwrite_mode (GtkText  *self,
+     return;
+ 
+   gtk_text_toggle_overwrite (self);
+-
+-  g_object_notify_by_pspec (G_OBJECT (self), text_props[PROP_OVERWRITE_MODE]);
+ }
+ 
+ /**
+diff --git a/testsuite/gtk/entry.c b/testsuite/gtk/entry.c
+index 841b4b43f746d2d19066c3f6d09aa7d259766ebf..23ac5cc445444f758e3b83b434ea97eab1623af6 100644
+--- a/testsuite/gtk/entry.c
++++ b/testsuite/gtk/entry.c
+@@ -512,6 +512,26 @@ test_progress_pulse_step (void)
+   g_object_unref (entry);
+ }
+ 
++static void
++test_overwrite_mode (void)
++{
++  GtkEntry *entry;
++  int count = 0;
++
++  entry = g_object_ref_sink (GTK_ENTRY (gtk_entry_new ()));
++  g_signal_connect (entry, "notify::overwrite-mode", G_CALLBACK (count_notify), &count);
++
++  g_signal_emit_by_name (gtk_editable_get_delegate (GTK_EDITABLE (entry)), "toggle-overwrite");
++  g_assert_true (gtk_entry_get_overwrite_mode (entry));
++  g_assert_cmpint (count, ==, 1);
++
++  gtk_entry_set_overwrite_mode (entry, FALSE);
++  g_assert_false (gtk_entry_get_overwrite_mode (entry));
++  g_assert_cmpint (count, ==, 2);
++
++  g_object_unref (entry);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -526,6 +546,7 @@ main (int   argc,
+   g_test_add_func ("/entry/icon-tooltip", test_icon_tooltip);
+   g_test_add_func ("/entry/completion", test_completion);
+   g_test_add_func ("/entry/progress-pulse-step", test_progress_pulse_step);
++  g_test_add_func ("/entry/overwrite-mode", test_overwrite_mode);
+ 
+   return g_test_run();
+ }

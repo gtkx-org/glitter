@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 15:59:55 +0100
+Subject: [PATCH] entry-row: Annotate that the getter keeps its attributes
+
+adw_entry_row_get_attributes() returns the list that the row holds.
+
+Packet: adw-entry-row-attributes-annotation
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-entry-row.c b/src/adw-entry-row.c
+index 7e73ebd012f9768f04e63e0aafd48f717c16c314..c9a9e6bd7edc83e99cf7f06452bda251e836c92f 100644
+--- a/src/adw-entry-row.c
++++ b/src/adw-entry-row.c
+@@ -1084,7 +1084,7 @@ adw_entry_row_set_input_purpose (AdwEntryRow     *self,
+  *
+  * Gets Pango attributes applied to the text of the embedded entry.
+  *
+- * Returns: (nullable): the list of attributes
++ * Returns: (nullable) (transfer none): the list of attributes
+  *
+  * Since: 1.2
+  */

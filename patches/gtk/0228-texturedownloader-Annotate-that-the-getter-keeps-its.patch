@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 16:55:25 +0100
+Subject: [PATCH] texturedownloader: Annotate that the getter keeps its value
+
+Packet: gtk-getter-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/gdktexturedownloader.c b/gdk/gdktexturedownloader.c
+index 03c406d106012ed2626661b4ffba8f8f07bee77e..e6c72b768a2906d1e4292db7a843547d43f89fd8 100644
+--- a/gdk/gdktexturedownloader.c
++++ b/gdk/gdktexturedownloader.c
+@@ -233,7 +233,7 @@ gdk_texture_downloader_set_color_state (GdkTextureDownloader *self,
+  *
+  * Gets the color state that the data will be downloaded in.
+  *
+- * Returns: The color state of the download
++ * Returns: (transfer none): The color state of the download
+  *
+  * Since: 4.16
+  **/

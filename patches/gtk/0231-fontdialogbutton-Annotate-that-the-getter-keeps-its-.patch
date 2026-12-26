@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 16:55:26 +0100
+Subject: [PATCH] fontdialogbutton: Annotate that the getter keeps its value
+
+Packet: gtk-getter-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfontdialogbutton.c b/gtk/gtkfontdialogbutton.c
+index ad3aef75790136f2802f25a43c81f46eecc9cfac..43ab72867846bae2cd14080c43e59cc4204e60db 100644
+--- a/gtk/gtkfontdialogbutton.c
++++ b/gtk/gtkfontdialogbutton.c
+@@ -997,7 +997,7 @@ gtk_font_dialog_button_set_language (GtkFontDialogButton *self,
+  *
+  * Returns the language that is used for font features.
+  *
+- * Returns: (nullable): the language
++ * Returns: (nullable) (transfer none): the language
+  *
+  * Since: 4.10
+  */

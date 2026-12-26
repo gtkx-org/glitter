@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 16:55:25 +0100
+Subject: [PATCH] flap: Annotate that the getter keeps its value
+
+Packet: adw-entry-row-attributes-annotation
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-flap.c b/src/adw-flap.c
+index d7fc20ac31cc828ed4b01874e7735314a6db2eee..dec8ac3fb8b24fcb435f93b746bf73f7c352bad0 100644
+--- a/src/adw-flap.c
++++ b/src/adw-flap.c
+@@ -2064,7 +2064,7 @@ adw_flap_set_reveal_flap (AdwFlap  *self,
+  *
+  * Gets the reveal animation spring parameters for @self.
+  *
+- * Returns: the reveal animation parameters
++ * Returns: (transfer none): the reveal animation parameters
+  *
+  * Deprecated: 1.4: See [the migration guide](migrating-to-breakpoints.html#replace-adwflap)
+  */
