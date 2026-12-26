@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 21:13:54 +0100
+Subject: [PATCH] widget: Move the focus away after unmapping a removed widget
+
+A combo box closes its popup when it is unmapped, and the popup gives the
+focus back to it. When the combo box was being removed from the window, the
+window and the old parent had already moved their focus away from it, so
+they kept it as the focus. Unmap the widget first.
+
+Packet: gtk-widget-removed-with-open-popup
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index 3a6bdc5f2828e13f697c0bcba31563d5141121ba..48c58cb62021a2daf9af4bfc57cf32d5d0d5fbaa 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -2681,13 +2681,6 @@ gtk_widget_unparent (GtkWidget *widget)
+                                   GTK_ACCESSIBLE (widget),
+                                   GTK_ACCESSIBLE_CHILD_STATE_REMOVED);
+ 
+-  root = _gtk_widget_get_root (widget);
+-  if (GTK_IS_WINDOW (root))
+-    _gtk_window_unset_focus_and_default (GTK_WINDOW (root), widget);
+-
+-  if (gtk_widget_get_focus_child (priv->parent) == widget)
+-    gtk_widget_set_focus_child (priv->parent, NULL);
+-
+   gtk_widget_queue_draw (priv->parent);
+ 
+   if (priv->visible && _gtk_widget_get_visible (priv->parent))
+@@ -2702,6 +2695,13 @@ gtk_widget_unparent (GtkWidget *widget)
+   if (_gtk_widget_get_realized (widget))
+     gtk_widget_unrealize (widget);
+ 
++  root = _gtk_widget_get_root (widget);
++  if (GTK_IS_WINDOW (root))
++    _gtk_window_unset_focus_and_default (GTK_WINDOW (root), widget);
++
++  if (gtk_widget_get_focus_child (priv->parent) == widget)
++    gtk_widget_set_focus_child (priv->parent, NULL);
++
+   if (priv->root)
+     gtk_widget_unroot (widget);
+ 
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 4af31cfc91ff80dd6b4751e7557aeb7c66711543..92245320f70e88fdc04675a623208234f2c8bdbb 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -185,6 +185,42 @@ test_window_focus_hidden_and_removed (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++/* A combo box closes its popup when it is unmapped,
++ * and the popup gives the focus back to it */
++static void
++test_widget_remove_with_open_popup (void)
++{
++  GtkWidget *window, *box, *combo, *button;
++
++  window = gtk_window_new ();
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++  combo = gtk_combo_box_text_new ();
++  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), "Item");
++G_GNUC_END_IGNORE_DEPRECATIONS
++  button = gtk_button_new ();
++  gtk_box_append (GTK_BOX (box), combo);
++  gtk_box_append (GTK_BOX (box), button);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++  g_assert_true (gtk_widget_grab_focus (combo));
++  g_object_add_weak_pointer (G_OBJECT (combo), (gpointer *) &combo);
++
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++  gtk_combo_box_popup (GTK_COMBO_BOX (combo));
++G_GNUC_END_IGNORE_DEPRECATIONS
++  gtk_test_widget_wait_for_draw (window);
++
++  gtk_box_remove (GTK_BOX (box), combo);
++  g_assert_null (gtk_widget_get_focus_child (box));
++  gtk_test_widget_wait_for_draw (window);
++  g_assert_null (combo);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == button);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_popover_child_after_dispose (void)
+ {
+@@ -929,6 +965,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/popover/activate-default-without-focus", test_popover_activate_default_without_focus);
+   g_test_add_func ("/regression/window/default-finalized", test_window_default_finalized);
+   g_test_add_func ("/regression/window/focus-hidden-and-removed", test_window_focus_hidden_and_removed);
++  g_test_add_func ("/regression/widget/remove-with-open-popup", test_widget_remove_with_open_popup);
+   g_test_add_func ("/regression/window/unset-startup-id", test_window_unset_startup_id);
+   g_test_add_func ("/regression/popover/child-after-dispose", test_popover_child_after_dispose);
+   g_test_add_func ("/regression/menubutton/child-after-dispose", test_menu_button_child_after_dispose);

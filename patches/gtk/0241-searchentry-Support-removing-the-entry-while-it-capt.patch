@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 21:13:54 +0100
+Subject: [PATCH] searchentry: Support removing the entry while it captures a
+ key
+
+An application can remove the entry in response to the text that a
+captured key adds. Keep the entry until the key is handled.
+
+Packet: gtk-search-entry-removed-in-capture
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksearchentry.c b/gtk/gtksearchentry.c
+index 51e881a4ef6a9fa11f6cd689fde7776a07abe002..1d0d371e13d5b0bb55b8cf9f1b35a9c2b309d425 100644
+--- a/gtk/gtksearchentry.c
++++ b/gtk/gtksearchentry.c
+@@ -997,10 +997,12 @@ gtk_search_entry_set_key_capture_widget (GtkSearchEntry *entry,
+       entry->capture_widget_controller = gtk_event_controller_key_new ();
+       gtk_event_controller_set_propagation_phase (entry->capture_widget_controller,
+                                                   GTK_PHASE_BUBBLE);
+-      g_signal_connect (entry->capture_widget_controller, "key-pressed",
+-                        G_CALLBACK (capture_widget_key_handled), entry);
+-      g_signal_connect (entry->capture_widget_controller, "key-released",
+-                        G_CALLBACK (capture_widget_key_handled), entry);
++      g_signal_connect_object (entry->capture_widget_controller, "key-pressed",
++                               G_CALLBACK (capture_widget_key_handled), entry,
++                               G_CONNECT_DEFAULT);
++      g_signal_connect_object (entry->capture_widget_controller, "key-released",
++                               G_CALLBACK (capture_widget_key_handled), entry,
++                               G_CONNECT_DEFAULT);
+       gtk_widget_add_controller (widget, entry->capture_widget_controller);
+     }
+ 
+diff --git a/testsuite/gtk/searchbar.c b/testsuite/gtk/searchbar.c
+index 96e7c235bfc8de4bb5ea1f4734d6409c3ea192d4..9a0108f45447c558614ba42e0b135851eae41ce1 100644
+--- a/testsuite/gtk/searchbar.c
++++ b/testsuite/gtk/searchbar.c
+@@ -151,6 +151,33 @@ remove_in_changed (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++remove_search_entry_in_changed (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  GtkWidget *entry = gtk_search_entry_new ();
++  GtkWidget *button = gtk_button_new ();
++
++  g_object_add_weak_pointer (G_OBJECT (entry), (gpointer *) &entry);
++  gtk_search_entry_set_key_capture_widget (GTK_SEARCH_ENTRY (entry), window);
++  gtk_box_append (GTK_BOX (box), entry);
++  gtk_box_append (GTK_BOX (box), button);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++  while (!gdk_surface_get_mapped (gtk_native_get_surface (GTK_NATIVE (window))))
++    g_main_context_iteration (NULL, TRUE);
++  gtk_widget_grab_focus (button);
++  g_signal_connect (entry, "changed", G_CALLBACK (remove_searchbar), box);
++
++  press_key (window, GDK_KEY_4);
++
++  g_assert_null (entry);
++  g_assert_true (gtk_widget_get_first_child (box) == button);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ escape (gconstpointer data)
+ {
+@@ -192,6 +219,7 @@ main (int   argc,
+   g_test_add_data_func ("/searchbar/capture-key/editablelabel", GSIZE_TO_POINTER (GTK_TYPE_EDITABLE_LABEL), capture_key);
+   g_test_add_data_func ("/searchbar/remove-in-changed/searchentry", GSIZE_TO_POINTER (GTK_TYPE_SEARCH_ENTRY), remove_in_changed);
+   g_test_add_data_func ("/searchbar/remove-in-changed/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), remove_in_changed);
++  g_test_add_func ("/searchentry/remove-in-changed", remove_search_entry_in_changed);
+   g_test_add_data_func ("/searchbar/escape/searchentry", GSIZE_TO_POINTER (GTK_TYPE_SEARCH_ENTRY), escape);
+   g_test_add_data_func ("/searchbar/escape/entry", GSIZE_TO_POINTER (GTK_TYPE_ENTRY), escape);
+ 
