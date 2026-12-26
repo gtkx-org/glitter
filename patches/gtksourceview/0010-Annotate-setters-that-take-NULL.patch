@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:05:06 +0100
+Subject: [PATCH] Annotate setters that take NULL
+
+These setters accept NULL to unset the value, but the introspection data
+said otherwise, so language bindings rejected it.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1756
+Packet: gtksourceview-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourcecompletioncell.c b/gtksourceview/gtksourcecompletioncell.c
+index 5653031d103172efe136af6a895d299256df9a2f..7ba82a93112bdee7567276da1a4ba8af925f0389 100644
+--- a/gtksourceview/gtksourcecompletioncell.c
++++ b/gtksourceview/gtksourcecompletioncell.c
+@@ -343,6 +343,13 @@ gtk_source_completion_cell_set_text_with_attributes (GtkSourceCompletionCell *se
+ 	}
+ }
+ 
++/**
++ * gtk_source_completion_cell_set_paintable:
++ * @self: a #GtkSourceCompletionCell
++ * @paintable: (nullable): a #GdkPaintable or %NULL
++ *
++ * Shows an image of @paintable in the cell. Use %NULL to unset.
++ */
+ void
+ gtk_source_completion_cell_set_paintable (GtkSourceCompletionCell *self,
+                                           GdkPaintable            *paintable)
+@@ -374,6 +381,13 @@ gtk_source_completion_cell_get_widget (GtkSourceCompletionCell *self)
+ 	return self->child;
+ }
+ 
++/**
++ * gtk_source_completion_cell_set_widget:
++ * @self: a #GtkSourceCompletionCell
++ * @child: (nullable): a #GtkWidget or %NULL
++ *
++ * Sets the child of the cell. Use %NULL to unset.
++ */
+ void
+ gtk_source_completion_cell_set_widget (GtkSourceCompletionCell *self,
+                                        GtkWidget               *widget)
+diff --git a/gtksourceview/gtksourcemap.c b/gtksourceview/gtksourcemap.c
+index 7eea2d1b83fea949c1ec49cf1e024183e6b4ef63..23315b832f186c3c09d48ae8b232dea053e9e623 100644
+--- a/gtksourceview/gtksourcemap.c
++++ b/gtksourceview/gtksourcemap.c
+@@ -1556,7 +1556,7 @@ gtk_source_map_new (void)
+ /**
+  * gtk_source_map_set_view:
+  * @map: a #GtkSourceMap
+- * @view: a #GtkSourceView
++ * @view: (nullable): a #GtkSourceView
+  *
+  * Sets the view that @map will be doing the mapping to.
+  */
+diff --git a/gtksourceview/gtksourcemarkattributes.c b/gtksourceview/gtksourcemarkattributes.c
+index 7bc90f7dc6a47d2dcacab89c6b9158b177fe716f..a435ea1113ffbfe4ca60d05e611fc33fc76226c9 100644
+--- a/gtksourceview/gtksourcemarkattributes.c
++++ b/gtksourceview/gtksourcemarkattributes.c
+@@ -448,7 +448,7 @@ gtk_source_mark_attributes_get_icon_name (GtkSourceMarkAttributes *attributes)
+ /**
+  * gtk_source_mark_attributes_set_gicon:
+  * @attributes: a #GtkSourceMarkAttributes.
+- * @gicon: a #GIcon to be used.
++ * @gicon: (nullable): a #GIcon to be used.
+  *
+  * Sets an icon to be used as a base for rendered icon.
+  */
+@@ -483,7 +483,7 @@ gtk_source_mark_attributes_get_gicon (GtkSourceMarkAttributes *attributes)
+ /**
+  * gtk_source_mark_attributes_set_pixbuf:
+  * @attributes: a #GtkSourceMarkAttributes.
+- * @pixbuf: a #GdkPixbuf to be used.
++ * @pixbuf: (nullable): a #GdkPixbuf to be used.
+  *
+  * Sets a pixbuf to be used as a base for rendered icon.
+  */
+diff --git a/gtksourceview/gtksourcesnippetchunk.c b/gtksourceview/gtksourcesnippetchunk.c
+index bb9082a2193c4e7f826412bee0ec4e94617a888b..d3e1979962f063753bf9ec85b26581050d3bd5ac 100644
+--- a/gtksourceview/gtksourcesnippetchunk.c
++++ b/gtksourceview/gtksourcesnippetchunk.c
+@@ -112,6 +112,13 @@ gtk_source_snippet_chunk_get_context (GtkSourceSnippetChunk *chunk)
+ 	return chunk->context;
+ }
+ 
++/**
++ * gtk_source_snippet_chunk_set_context:
++ * @chunk: a #GtkSourceSnippetChunk
++ * @context: (nullable): a #GtkSourceSnippetContext or %NULL
++ *
++ * Sets the context the chunk expands its specification with.
++ */
+ void
+ gtk_source_snippet_chunk_set_context (GtkSourceSnippetChunk   *chunk,
+                                       GtkSourceSnippetContext *context)

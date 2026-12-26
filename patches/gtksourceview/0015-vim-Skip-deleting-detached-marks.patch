@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:15:40 +0100
+Subject: [PATCH] vim: Skip deleting detached marks
+
+The Vim states can outlive the buffer, which detaches their marks, so
+deleting them again emits critical warnings. Check attachment before
+deleting each mark.
+
+Packet: gtksourceview-vim-im-context
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/vim/gtksourcevimjumplist.c b/gtksourceview/vim/gtksourcevimjumplist.c
+index 285608cc7257d427b1b42ec3f78875bdbede512c..6a90c26dd2266654d6f269b0e4c8e94aaa849e5d 100644
+--- a/gtksourceview/vim/gtksourcevimjumplist.c
++++ b/gtksourceview/vim/gtksourcevimjumplist.c
+@@ -59,7 +59,8 @@ jump_free (Jump *j)
+ 	if (j->mark != NULL)
+ 	{
+ 		GtkTextBuffer *buffer = gtk_text_mark_get_buffer (j->mark);
+-		gtk_text_buffer_delete_mark (buffer, j->mark);
++		if (!gtk_text_mark_get_deleted (j->mark))
++			gtk_text_buffer_delete_mark (buffer, j->mark);
+ 		g_object_unref (j->mark);
+ 		j->mark = NULL;
+ 	}
+diff --git a/gtksourceview/vim/gtksourcevimmarks.c b/gtksourceview/vim/gtksourcevimmarks.c
+index 1177ef182502205dce85916f79ee809180114a40..f8d95577078cc634a504223b51a1d276fb8c0892 100644
+--- a/gtksourceview/vim/gtksourcevimmarks.c
++++ b/gtksourceview/vim/gtksourcevimmarks.c
+@@ -42,7 +42,8 @@ remove_mark (gpointer data)
+ {
+ 	GtkTextMark *mark = data;
+ 	GtkTextBuffer *buffer = gtk_text_mark_get_buffer (mark);
+-	gtk_text_buffer_delete_mark (buffer, mark);
++	if (!gtk_text_mark_get_deleted (mark))
++		gtk_text_buffer_delete_mark (buffer, mark);
+ 	g_object_unref (mark);
+ }
+ 
+diff --git a/gtksourceview/vim/gtksourcevimvisual.c b/gtksourceview/vim/gtksourcevimvisual.c
+index 8c0dca18577b79774b2f49dbb5c63d70051d31e5..9a14d54cf248e03d27140b825fdf2f3e01904637 100644
+--- a/gtksourceview/vim/gtksourcevimvisual.c
++++ b/gtksourceview/vim/gtksourcevimvisual.c
+@@ -952,7 +952,8 @@ gtk_source_vim_visual_dispose (GObject *object)
+ 		GtkTextBuffer *buffer = gtk_text_mark_get_buffer (mark);
+ 
+ 		g_clear_weak_pointer (&self->cursor);
+-		gtk_text_buffer_delete_mark (GTK_TEXT_BUFFER (buffer), mark);
++		if (!gtk_text_mark_get_deleted (mark))
++			gtk_text_buffer_delete_mark (GTK_TEXT_BUFFER (buffer), mark);
+ 	}
+ 
+ 	if (self->started_at)
+@@ -961,7 +962,8 @@ gtk_source_vim_visual_dispose (GObject *object)
+ 		GtkTextBuffer *buffer = gtk_text_mark_get_buffer (mark);
+ 
+ 		g_clear_weak_pointer (&self->started_at);
+-		gtk_text_buffer_delete_mark (GTK_TEXT_BUFFER (buffer), mark);
++		if (!gtk_text_mark_get_deleted (mark))
++			gtk_text_buffer_delete_mark (GTK_TEXT_BUFFER (buffer), mark);
+ 	}
+ 
+ 	if (self->command_text != NULL)

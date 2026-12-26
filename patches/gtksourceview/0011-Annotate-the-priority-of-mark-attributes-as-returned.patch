@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:24:36 +0100
+Subject: [PATCH] Annotate the priority of mark attributes as returned
+
+The function stores the priority where the caller says, but the
+introspection data had it as a number to pass in, so language bindings
+could not read it.
+
+Packet: gtksourceview-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourceview.c b/gtksourceview/gtksourceview.c
+index efbdf28eec85106ad645dca1d16316883aeda1aa..47683f1b9847c05eebfbf85dbafe72f24629ea81 100644
+--- a/gtksourceview/gtksourceview.c
++++ b/gtksourceview/gtksourceview.c
+@@ -5531,7 +5531,7 @@ gtk_source_view_set_mark_attributes (GtkSourceView           *view,
+  * gtk_source_view_get_mark_attributes:
+  * @view: a #GtkSourceView.
+  * @category: the category.
+- * @priority: place where priority of the category will be stored.
++ * @priority: (out) (optional): place where priority of the category will be stored.
+  *
+  * Gets attributes and priority for the @category.
+  *

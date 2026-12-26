@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:05:07 +0100
+Subject: [PATCH] printcompositor: Accept NULL for the default font names
+
+The fonts of the line numbers, header and footer are documented to
+follow the body font when set to NULL, but the setters refused it.
+
+Packet: gtksourceview-print-compositor-default-fonts
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourceprintcompositor.c b/gtksourceview/gtksourceprintcompositor.c
+index 0a637d42a9bf88f9af35005cbbca24dea204c6b0..efa5cb35dfb909356a37c4278863daf524d06658 100644
+--- a/gtksourceview/gtksourceprintcompositor.c
++++ b/gtksourceview/gtksourceprintcompositor.c
+@@ -1333,7 +1333,6 @@ gtk_source_print_compositor_set_line_numbers_font_name (GtkSourcePrintCompositor
+ 	GtkSourcePrintCompositorPrivate *priv = gtk_source_print_compositor_get_instance_private (compositor);
+ 
+ 	g_return_if_fail (GTK_SOURCE_IS_PRINT_COMPOSITOR (compositor));
+-	g_return_if_fail (font_name != NULL);
+ 	g_return_if_fail (priv->state == INIT);
+ 
+ 	if (set_font_description_from_name (compositor,
+@@ -1397,7 +1396,6 @@ gtk_source_print_compositor_set_header_font_name (GtkSourcePrintCompositor *comp
+ 	GtkSourcePrintCompositorPrivate *priv = gtk_source_print_compositor_get_instance_private (compositor);
+ 
+ 	g_return_if_fail (GTK_SOURCE_IS_PRINT_COMPOSITOR (compositor));
+-	g_return_if_fail (font_name != NULL);
+ 	g_return_if_fail (priv->state == INIT);
+ 
+ 	if (set_font_description_from_name (compositor,
+@@ -1462,7 +1460,6 @@ gtk_source_print_compositor_set_footer_font_name (GtkSourcePrintCompositor *comp
+ 	GtkSourcePrintCompositorPrivate *priv = gtk_source_print_compositor_get_instance_private (compositor);
+ 
+ 	g_return_if_fail (GTK_SOURCE_IS_PRINT_COMPOSITOR (compositor));
+-	g_return_if_fail (font_name != NULL);
+ 	g_return_if_fail (priv->state == INIT);
+ 
+ 	if (set_font_description_from_name (compositor,
+diff --git a/testsuite/test-printcompositor.c b/testsuite/test-printcompositor.c
+index 098bc72b2547ffc03c12852036c1f29d511a4bfb..6074e75eb3c8757ba24cd337c1cb7870eba0bd44 100644
+--- a/testsuite/test-printcompositor.c
++++ b/testsuite/test-printcompositor.c
+@@ -59,6 +59,34 @@ test_buffer_view_ref (void)
+ 	g_object_unref (G_OBJECT (compositor));
+ }
+ 
++static void
++test_default_font_names (void)
++{
++	GtkSourceBuffer *buffer = gtk_source_buffer_new (NULL);
++	GtkSourcePrintCompositor *compositor = gtk_source_print_compositor_new (buffer);
++	const char *properties[] = { "line-numbers-font-name", "header-font-name", "footer-font-name" };
++
++	gtk_source_print_compositor_set_body_font_name (compositor, "Monospace 12");
++
++	for (guint i = 0; i < G_N_ELEMENTS (properties); i++)
++	{
++		char *name;
++
++		g_object_set (compositor, properties[i], "Sans 9", NULL);
++		g_object_get (compositor, properties[i], &name, NULL);
++		g_assert_cmpstr (name, ==, "Sans 9");
++		g_free (name);
++
++		g_object_set (compositor, properties[i], NULL, NULL);
++		g_object_get (compositor, properties[i], &name, NULL);
++		g_assert_cmpstr (name, ==, "Monospace 12");
++		g_free (name);
++	}
++
++	g_object_unref (compositor);
++	g_object_unref (buffer);
++}
++
+ int
+ main (int argc, char** argv)
+ {
+@@ -66,6 +94,7 @@ main (int argc, char** argv)
+ 
+ 	g_test_add_func ("/PrintCompositor/buffer-ref", test_buffer_ref);
+ 	g_test_add_func ("/PrintCompositor/buffer-view-ref", test_buffer_view_ref);
++	g_test_add_func ("/PrintCompositor/default-font-names", test_default_font_names);
+ 
+ 	return g_test_run();
+ }

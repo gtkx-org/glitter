@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:05:05 +0100
+Subject: [PATCH] filesaver: Keep properties given at construction
+
+The encoding, newline type and compression type given to g_object_new()
+were replaced with those of the file. Take the file's values first, so
+that a given value wins.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2594
+Packet: gtksourceview-file-saver-construct-properties
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourcefilesaver.c b/gtksourceview/gtksourcefilesaver.c
+index 220e8ac2ff2e01b8e2aeb641c283f7bcdba7dc36..d58d459d477f5b713164d06b1963caba8d8c8d56 100644
+--- a/gtksourceview/gtksourcefilesaver.c
++++ b/gtksourceview/gtksourcefilesaver.c
+@@ -409,7 +409,6 @@ gtk_source_file_saver_class_init (GtkSourceFileSaverClass *klass)
+ 		                    "",
+ 		                    GTK_SOURCE_TYPE_ENCODING,
+ 		                    (G_PARAM_READWRITE |
+-		                     G_PARAM_CONSTRUCT |
+ 		                     G_PARAM_STATIC_STRINGS));
+ 
+ 	/**
+@@ -424,7 +423,6 @@ gtk_source_file_saver_class_init (GtkSourceFileSaverClass *klass)
+ 		                   GTK_SOURCE_TYPE_NEWLINE_TYPE,
+ 		                   GTK_SOURCE_NEWLINE_TYPE_LF,
+ 		                   (G_PARAM_READWRITE |
+-		                    G_PARAM_CONSTRUCT |
+ 		                    G_PARAM_STATIC_STRINGS));
+ 
+ 	/**
+@@ -439,7 +437,6 @@ gtk_source_file_saver_class_init (GtkSourceFileSaverClass *klass)
+ 		                   GTK_SOURCE_TYPE_COMPRESSION_TYPE,
+ 		                   GTK_SOURCE_COMPRESSION_TYPE_NONE,
+ 		                   (G_PARAM_READWRITE |
+-		                    G_PARAM_CONSTRUCT |
+ 		                    G_PARAM_STATIC_STRINGS));
+ 
+ 	/**
+@@ -463,6 +460,7 @@ gtk_source_file_saver_class_init (GtkSourceFileSaverClass *klass)
+ static void
+ gtk_source_file_saver_init (GtkSourceFileSaver *saver)
+ {
++	saver->encoding = gtk_source_encoding_get_utf8 ();
+ }
+ 
+ /* BEGIN NOTE:
+diff --git a/testsuite/test-file-saver.c b/testsuite/test-file-saver.c
+index fb3f04b4725601183e4af58630bd1640649ec9bf..1e9ad6cf0026abf0d04e1f419db1a6eaed0a94d2 100644
+--- a/testsuite/test-file-saver.c
++++ b/testsuite/test-file-saver.c
+@@ -788,6 +788,41 @@ all_tests (void)
+ #endif
+ }
+ 
++static void
++test_construct_properties (void)
++{
++	GtkSourceBuffer *buffer = gtk_source_buffer_new (NULL);
++	GtkSourceFile *file = gtk_source_file_new ();
++	GFile *location = g_file_new_for_path ("/nonexistent");
++	const GtkSourceEncoding *encoding = gtk_source_encoding_get_from_charset ("ISO-8859-15");
++	GtkSourceFileSaver *saver;
++
++	gtk_source_file_set_location (file, location);
++
++	saver = g_object_new (GTK_SOURCE_TYPE_FILE_SAVER,
++	                      "buffer", buffer,
++	                      "file", file,
++	                      "encoding", encoding,
++	                      "newline-type", GTK_SOURCE_NEWLINE_TYPE_CR_LF,
++	                      "compression-type", GTK_SOURCE_COMPRESSION_TYPE_GZIP,
++	                      NULL);
++
++	g_assert_true (gtk_source_file_saver_get_encoding (saver) == encoding);
++	g_assert_cmpint (gtk_source_file_saver_get_newline_type (saver), ==, GTK_SOURCE_NEWLINE_TYPE_CR_LF);
++	g_assert_cmpint (gtk_source_file_saver_get_compression_type (saver), ==, GTK_SOURCE_COMPRESSION_TYPE_GZIP);
++	g_object_unref (saver);
++
++	saver = gtk_source_file_saver_new (buffer, file);
++	g_assert_true (gtk_source_file_saver_get_encoding (saver) == gtk_source_encoding_get_utf8 ());
++	g_assert_cmpint (gtk_source_file_saver_get_newline_type (saver), ==, GTK_SOURCE_NEWLINE_TYPE_LF);
++	g_assert_cmpint (gtk_source_file_saver_get_compression_type (saver), ==, GTK_SOURCE_COMPRESSION_TYPE_NONE);
++	g_object_unref (saver);
++
++	g_object_unref (location);
++	g_object_unref (file);
++	g_object_unref (buffer);
++}
++
+ gint
+ main (gint   argc,
+       gchar *argv[])
+@@ -795,6 +830,7 @@ main (gint   argc,
+ 	gtk_test_init (&argc, &argv);
+ 
+ 	g_test_add_func ("/file-saver", all_tests);
++	g_test_add_func ("/file-saver/construct-properties", test_construct_properties);
+ 
+ 	g_test_add_func ("/file-saver/subprocess/local", test_local);
+ 	g_test_add_func ("/file-saver/subprocess/local-new-line", test_local_newline);

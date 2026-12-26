@@ -1,0 +1,309 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christian Hergert <christian@sourceandstack.com>
+Date: Tue, 17 Nov 2026 19:28:59 +0100
+Subject: [PATCH] encoding: validate converters before loading and saving
+
+Only offer encodings supported by conversion in both directions.
+Keep a converter error when detection fails, and create the save
+converter before replacing the destination file.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2593
+Bug: https://gitlab.gnome.org/GNOME/gtksourceview/-/issues/430
+Forwarded: not-needed
+Applied-Upstream: 5.22.1, commit:857bb955790740fe250326524e69caaa230f0390
+
+diff --git a/gtksourceview/gtksourcebufferoutputstream.c b/gtksourceview/gtksourcebufferoutputstream.c
+index d3a0f159866f69f7ad7140de6396b166d7b11256..eeb1d8bb3bc46c42c774dd46a80b9c3d1f0de58e 100644
+--- a/gtksourceview/gtksourcebufferoutputstream.c
++++ b/gtksourceview/gtksourcebufferoutputstream.c
+@@ -322,7 +322,7 @@ try_convert (GCharsetConverter *converter,
+ 
+ 	if (err != NULL)
+ 	{
+-		if (err->code == G_CONVERT_ERROR_PARTIAL_INPUT)
++		if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT))
+ 		{
+ 			/* FIXME We can get partial input while guessing the
+ 			   encoding because we just take some amount of text
+@@ -355,7 +355,8 @@ try_convert (GCharsetConverter *converter,
+ static GCharsetConverter *
+ guess_encoding (GtkSourceBufferOutputStream *stream,
+                 const void                  *inbuf,
+-                gsize                        inbuf_size)
++                gsize                        inbuf_size,
++                GError                      **error)
+ {
+ 	GCharsetConverter *conv = NULL;
+ 
+@@ -365,6 +366,9 @@ guess_encoding (GtkSourceBufferOutputStream *stream,
+ 		return NULL;
+ 	}
+ 
++	if (stream->encodings == NULL)
++		return NULL;
++
+ 	if (stream->encodings != NULL &&
+ 	    stream->encodings->next == NULL)
+ 	{
+@@ -404,9 +408,10 @@ guess_encoding (GtkSourceBufferOutputStream *stream,
+ 				break;
+ 			}
+ 
+-			/* Check if the end is less than one char */
++			/* The sample may end in an incomplete UTF-8 character. */
+ 			remainder = inbuf_size - (end - (gchar *)inbuf);
+-			if (remainder < 6)
++			if (memchr (end, '\0', remainder) == NULL &&
++			    g_utf8_get_char_validated (end, remainder) == (gunichar)-2)
+ 			{
+ 				stream->is_utf8 = TRUE;
+ 				break;
+@@ -417,7 +422,14 @@ guess_encoding (GtkSourceBufferOutputStream *stream,
+ 
+ 		conv = g_charset_converter_new ("UTF-8",
+ 						gtk_source_encoding_get_charset (enc),
+-						NULL);
++						stream->use_first ? error : NULL);
++
++		if (conv == NULL)
++		{
++			if (stream->use_first)
++				break;
++			continue;
++		}
+ 
+ 		/* If we tried all encodings we use the first one */
+ 		if (stream->use_first)
+@@ -985,16 +997,17 @@ gtk_source_buffer_output_stream_write (GOutputStream  *stream,
+ 
+ 	if (!ostream->is_initialized)
+ 	{
+-		ostream->charset_conv = guess_encoding (ostream, buffer, count);
++		ostream->charset_conv = guess_encoding (ostream, buffer, count, error);
+ 
+ 		/* If we still have the previous case is that we didn't guess
+ 		   anything */
+ 		if (ostream->charset_conv == NULL &&
+ 		    !ostream->is_utf8)
+ 		{
+-			g_set_error_literal (error, GTK_SOURCE_FILE_LOADER_ERROR,
+-			                     GTK_SOURCE_FILE_LOADER_ERROR_ENCODING_AUTO_DETECTION_FAILED,
+-			                     "It is not possible to detect the encoding automatically");
++			if (error != NULL && *error == NULL)
++				g_set_error_literal (error, GTK_SOURCE_FILE_LOADER_ERROR,
++				                     GTK_SOURCE_FILE_LOADER_ERROR_ENCODING_AUTO_DETECTION_FAILED,
++				                     "It is not possible to detect the encoding automatically");
+ 
+ 			goto failure;
+ 		}
+diff --git a/gtksourceview/gtksourceencoding.c b/gtksourceview/gtksourceencoding.c
+index 710c5792f7d700482e72f083c2cbabd15d58d36d..12f2fd0d4359ee8845ac6abf75f74b4c847bf168 100644
+--- a/gtksourceview/gtksourceencoding.c
++++ b/gtksourceview/gtksourceencoding.c
+@@ -53,6 +53,8 @@ G_DEFINE_BOXED_TYPE (GtkSourceEncoding, gtk_source_encoding,
+ 
+ typedef enum _GtkSourceEncodingIndex
+ {
++	GTK_SOURCE_ENCODING_ASCII,
++
+ 	GTK_SOURCE_ENCODING_ISO_8859_1,
+ 	GTK_SOURCE_ENCODING_ISO_8859_2,
+ 	GTK_SOURCE_ENCODING_ISO_8859_3,
+@@ -63,6 +65,7 @@ typedef enum _GtkSourceEncodingIndex
+ 	GTK_SOURCE_ENCODING_ISO_8859_8,
+ 	GTK_SOURCE_ENCODING_ISO_8859_9,
+ 	GTK_SOURCE_ENCODING_ISO_8859_10,
++	GTK_SOURCE_ENCODING_ISO_8859_11,
+ 	GTK_SOURCE_ENCODING_ISO_8859_13,
+ 	GTK_SOURCE_ENCODING_ISO_8859_14,
+ 	GTK_SOURCE_ENCODING_ISO_8859_15,
+@@ -146,6 +149,9 @@ static GtkSourceEncoding unknown_encoding =
+ 
+ static const GtkSourceEncoding encodings[] =
+ {
++	{ GTK_SOURCE_ENCODING_ASCII,
++	  "ASCII", N_("ASCII") },
++
+ 	{ GTK_SOURCE_ENCODING_ISO_8859_1,
+ 	  "ISO-8859-1", N_("Western") },
+ 	{ GTK_SOURCE_ENCODING_ISO_8859_2,
+@@ -166,6 +172,8 @@ static const GtkSourceEncoding encodings[] =
+ 	  "ISO-8859-9", N_("Turkish") },
+ 	{ GTK_SOURCE_ENCODING_ISO_8859_10,
+ 	  "ISO-8859-10", N_("Nordic") },
++	{ GTK_SOURCE_ENCODING_ISO_8859_11,
++	  "ISO-8859-11", N_("Thai") },
+ 	{ GTK_SOURCE_ENCODING_ISO_8859_13,
+ 	  "ISO-8859-13", N_("Baltic") },
+ 	{ GTK_SOURCE_ENCODING_ISO_8859_14,
+@@ -320,6 +328,14 @@ gtk_source_encoding_get_from_charset (const gchar *charset)
+ 		return gtk_source_encoding_get_utf8 ();
+ 	}
+ 
++	if (g_ascii_strcasecmp (charset, "US-ASCII") == 0 ||
++	    g_ascii_strcasecmp (charset, "ANSI_X3.4-1968") == 0)
++		charset = "ASCII";
++	else if (g_ascii_strcasecmp (charset, "SHIFT-JIS") == 0)
++		charset = "SHIFT_JIS";
++	else if (g_ascii_strcasecmp (charset, "KOI8-U") == 0)
++		charset = "KOI8U";
++
+ 	for (i = 0; i < GTK_SOURCE_ENCODING_LAST; i++)
+ 	{
+ 		if (g_ascii_strcasecmp (charset, encodings[i].charset) == 0)
+@@ -342,7 +358,7 @@ gtk_source_encoding_get_from_charset (const gchar *charset)
+ /**
+  * gtk_source_encoding_get_all:
+  *
+- * Gets all encodings.
++ * Gets all encodings for which conversion to and from UTF-8 is available.
+  *
+  * Returns: (transfer container) (element-type GtkSource.Encoding): a list of
+  * all #GtkSourceEncoding's. Free with g_slist_free().
+@@ -355,7 +371,16 @@ gtk_source_encoding_get_all (void)
+ 
+ 	for (i = GTK_SOURCE_ENCODING_LAST - 1; i >= 0; i--)
+ 	{
+-		all = g_slist_prepend (all, (gpointer) &encodings[i]);
++		GIConv to_utf8 = g_iconv_open ("UTF-8", encodings[i].charset);
++		GIConv from_utf8 = g_iconv_open (encodings[i].charset, "UTF-8");
++
++		if (to_utf8 != (GIConv)-1 && from_utf8 != (GIConv)-1)
++			all = g_slist_prepend (all, (gpointer) &encodings[i]);
++
++		if (to_utf8 != (GIConv)-1)
++			g_iconv_close (to_utf8);
++		if (from_utf8 != (GIConv)-1)
++			g_iconv_close (from_utf8);
+ 	}
+ 
+ 	all = g_slist_prepend (all, (gpointer) &utf8_encoding);
+@@ -436,10 +461,6 @@ gtk_source_encoding_to_string (const GtkSourceEncoding* enc)
+ 	{
+ 	    	return g_strdup_printf ("%s (%s)", _(enc->name), enc->charset);
+ 	}
+-	else if (g_ascii_strcasecmp (enc->charset, "ANSI_X3.4-1968") == 0)
+-	{
+-		return g_strdup_printf ("US-ASCII (%s)", enc->charset);
+-	}
+ 	else
+ 	{
+ 		return g_strdup (enc->charset);
+diff --git a/gtksourceview/gtksourcefilesaver.c b/gtksourceview/gtksourcefilesaver.c
+index 0bbc60a0a8758ce0d1dcb24bcfeb520485aab698..220e8ac2ff2e01b8e2aeb641c283f7bcdba7dc36 100644
+--- a/gtksourceview/gtksourcefilesaver.c
++++ b/gtksourceview/gtksourcefilesaver.c
+@@ -113,6 +113,7 @@ typedef struct
+ 	 */
+ 	GtkSourceBufferInputStream *input_stream;
+ 	GOutputStream *output_stream;
++	GCharsetConverter *charset_converter;
+ 
+ 	GFileInfo *info;
+ 
+@@ -167,6 +168,7 @@ task_data_free (gpointer data)
+ 
+ 	g_clear_object (&task_data->input_stream);
+ 	g_clear_object (&task_data->output_stream);
++	g_clear_object (&task_data->charset_converter);
+ 	g_clear_object (&task_data->info);
+ 	g_clear_error (&task_data->error);
+ 
+@@ -841,17 +843,11 @@ replace_file_cb (GObject      *source_object,
+ 
+ 	if (saver->encoding != gtk_source_encoding_get_utf8 ())
+ 	{
+-		GCharsetConverter *converter;
+-
+-		converter = g_charset_converter_new (gtk_source_encoding_get_charset (saver->encoding),
+-						     "UTF-8",
+-						     NULL);
+-
+ 		g_clear_object (&task_data->output_stream);
+ 		task_data->output_stream = g_converter_output_stream_new (output_stream,
+-									  G_CONVERTER (converter));
++									  G_CONVERTER (task_data->charset_converter));
+ 
+-		g_object_unref (converter);
++		g_clear_object (&task_data->charset_converter);
+ 		g_object_unref (output_stream);
+ 	}
+ 	else
+@@ -1404,6 +1400,21 @@ gtk_source_file_saver_save_async (GtkSourceFileSaver    *saver,
+ 		return;
+ 	}
+ 
++	if (saver->encoding != gtk_source_encoding_get_utf8 ())
++	{
++		GError *error = NULL;
++
++		task_data->charset_converter = g_charset_converter_new (gtk_source_encoding_get_charset (saver->encoding),
++		                                                        "UTF-8",
++		                                                        &error);
++
++		if (task_data->charset_converter == NULL)
++		{
++			g_task_return_error (saver->task, error);
++			return;
++		}
++	}
++
+ 	DEBUG ({
+ 	       g_print ("Start saving\n");
+ 	});
+diff --git a/testsuite/test-encoding.c b/testsuite/test-encoding.c
+index 2ca6da390838c30b823274f784457567d02246d4..11be4399d7d8ee664a306cd23f224b447622e55e 100644
+--- a/testsuite/test-encoding.c
++++ b/testsuite/test-encoding.c
+@@ -55,12 +55,51 @@ test_remove_duplicates (void)
+ 	g_slist_free (list);
+ }
+ 
++static void
++test_charset_aliases (void)
++{
++	g_assert_true (gtk_source_encoding_get_from_charset ("US-ASCII") ==
++	               gtk_source_encoding_get_from_charset ("ASCII"));
++	g_assert_true (gtk_source_encoding_get_from_charset ("ANSI_X3.4-1968") ==
++	               gtk_source_encoding_get_from_charset ("ASCII"));
++	g_assert_true (gtk_source_encoding_get_from_charset ("SHIFT-JIS") ==
++	               gtk_source_encoding_get_from_charset ("SHIFT_JIS"));
++	g_assert_true (gtk_source_encoding_get_from_charset ("KOI8-U") ==
++	               gtk_source_encoding_get_from_charset ("KOI8U"));
++	g_assert_nonnull (gtk_source_encoding_get_from_charset ("ISO-8859-11"));
++}
++
++static void
++test_available_encodings (void)
++{
++	GSList *all = gtk_source_encoding_get_all ();
++
++	g_assert_true (all->data == gtk_source_encoding_get_utf8 ());
++
++	for (GSList *iter = all->next; iter != NULL; iter = iter->next)
++	{
++		const GtkSourceEncoding *encoding = iter->data;
++		const char *charset = gtk_source_encoding_get_charset (encoding);
++		GIConv to_utf8 = g_iconv_open ("UTF-8", charset);
++		GIConv from_utf8 = g_iconv_open (charset, "UTF-8");
++
++		g_assert_true (to_utf8 != (GIConv)-1);
++		g_assert_true (from_utf8 != (GIConv)-1);
++		g_iconv_close (to_utf8);
++		g_iconv_close (from_utf8);
++	}
++
++	g_slist_free (all);
++}
++
+ int
+ main (int argc, char **argv)
+ {
+ 	gtk_test_init (&argc, &argv);
+ 
+ 	g_test_add_func ("/Encoding/remove_duplicates", test_remove_duplicates);
++	g_test_add_func ("/Encoding/charset-aliases", test_charset_aliases);
++	g_test_add_func ("/Encoding/available-encodings", test_available_encodings);
+ 
+ 	return g_test_run ();
+ }

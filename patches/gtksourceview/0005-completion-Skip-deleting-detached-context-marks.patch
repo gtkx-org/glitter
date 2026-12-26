@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:05:05 +0100
+Subject: [PATCH] completion: Skip deleting detached context marks
+
+A completion context can outlive the buffer it completes in. Its marks
+are already detached then, so deleting them emits critical warnings.
+Check attachment before deleting each mark.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1709
+Packet: gtksourceview-completion-context-marks
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourcecompletioncontext.c b/gtksourceview/gtksourcecompletioncontext.c
+index bcca86c4b2370b23c6178120d5b37d9cdf70c553..5e0e100bd6607446ecb6adea5291bed57f4c0418 100644
+--- a/gtksourceview/gtksourcecompletioncontext.c
++++ b/gtksourceview/gtksourcecompletioncontext.c
+@@ -212,13 +212,15 @@ gtk_source_completion_context_dispose (GObject *object)
+ 
+ 	if (self->begin_mark != NULL)
+ 	{
+-		gtk_text_buffer_delete_mark (gtk_text_mark_get_buffer (self->begin_mark), self->begin_mark);
++		if (!gtk_text_mark_get_deleted (self->begin_mark))
++			gtk_text_buffer_delete_mark (gtk_text_mark_get_buffer (self->begin_mark), self->begin_mark);
+ 		g_clear_object (&self->begin_mark);
+ 	}
+ 
+ 	if (self->end_mark != NULL)
+ 	{
+-		gtk_text_buffer_delete_mark (gtk_text_mark_get_buffer (self->end_mark), self->end_mark);
++		if (!gtk_text_mark_get_deleted (self->end_mark))
++			gtk_text_buffer_delete_mark (gtk_text_mark_get_buffer (self->end_mark), self->end_mark);
+ 		g_clear_object (&self->end_mark);
+ 	}
+ 
+diff --git a/testsuite/test-view.c b/testsuite/test-view.c
+index fc453c4701c048a612f1abe1ad8b88edade3017c..b9626c5a842734c53c6d9b7a65dcd0357166049f 100644
+--- a/testsuite/test-view.c
++++ b/testsuite/test-view.c
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include <gtksourceview/gtksource.h>
++#include <gtksourceview/gtksourcecompletioncontext-private.h>
+ 
+ static gchar *
+ get_text (GtkTextBuffer *buffer)
+@@ -619,6 +620,25 @@ test_move_line_up_then_undo (void)
+ 	g_object_unref (view);
+ }
+ 
++static void
++test_completion_context_outlives_view (void)
++{
++	GtkSourceView *view = g_object_ref_sink (GTK_SOURCE_VIEW (gtk_source_view_new ()));
++	GtkSourceCompletion *completion = g_object_ref (gtk_source_view_get_completion (view));
++	GtkSourceCompletionContext *context = _gtk_source_completion_context_new (completion);
++	GtkTextIter begin, end;
++
++	gtk_text_buffer_get_bounds (gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)), &begin, &end);
++	_gtk_source_completion_context_complete_async (context,
++	                                               GTK_SOURCE_COMPLETION_ACTIVATION_USER_REQUESTED,
++	                                               &begin, &end, NULL, NULL, NULL);
++	while (g_main_context_iteration (NULL, FALSE)) { }
++
++	g_object_unref (view);
++	g_object_unref (completion);
++	g_assert_finalize_object (context);
++}
++
+ static void
+ test_finished_snippet_outlives_view (void)
+ {
+@@ -679,6 +699,7 @@ main (int argc, char **argv)
+ 
+ 	g_test_add_func ("/view/snippet-buffer-removal", test_snippet_buffer_removal);
+ 	g_test_add_func ("/view/finished-snippet-outlives-view", test_finished_snippet_outlives_view);
++	g_test_add_func ("/view/completion-context-outlives-view", test_completion_context_outlives_view);
+ 
+ 	g_test_add_func ("/view/move-lines/move-single-line", test_move_lines__move_single_line);
+ 	g_test_add_func ("/view/move-lines/move-several-lines", test_move_lines__move_several_lines);

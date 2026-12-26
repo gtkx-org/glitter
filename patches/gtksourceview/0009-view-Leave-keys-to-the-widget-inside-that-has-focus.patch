@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:05:06 +0100
+Subject: [PATCH] view: Leave keys to the widget inside that has focus
+
+Text typed in an entry inside a source view, such as in an overlay or
+at a child anchor, went to the view's buffer instead. Handle keys only
+while the view itself has the focus.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2798
+Packet: gtksourceview-keys-in-child-widget
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourceview.c b/gtksourceview/gtksourceview.c
+index 1c3868cda7821d2a3f156a395ba4d7a120590c38..efbdf28eec85106ad645dca1d16316883aeda1aa 100644
+--- a/gtksourceview/gtksourceview.c
++++ b/gtksourceview/gtksourceview.c
+@@ -4318,6 +4318,10 @@ gtk_source_view_key_pressed (GtkSourceView         *view,
+ 	g_assert (GTK_SOURCE_IS_VIEW (view));
+ 	g_assert (GTK_IS_EVENT_CONTROLLER (controller));
+ 
++	/* The key goes to a widget inside the view, such as an entry */
++	if (!gtk_widget_is_focus (GTK_WIDGET (view)))
++		return GDK_EVENT_PROPAGATE;
++
+ 	buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+ 	insertion_count = _gtk_source_buffer_get_insertion_count (priv->source_buffer);
+ 	editable = gtk_text_view_get_editable (GTK_TEXT_VIEW (view));
+diff --git a/testsuite/test-view.c b/testsuite/test-view.c
+index b9626c5a842734c53c6d9b7a65dcd0357166049f..85f25b89a2accabf3ff59a330b13881bea88fbcb 100644
+--- a/testsuite/test-view.c
++++ b/testsuite/test-view.c
+@@ -692,6 +692,38 @@ test_snippet_buffer_removal (void)
+ 	}
+ }
+ 
++static void
++test_keys_in_child_widget (void)
++{
++	GtkWidget *window = gtk_window_new ();
++	GtkWidget *view = gtk_source_view_new ();
++	GtkWidget *entry = gtk_entry_new ();
++	GListModel *controllers = gtk_widget_observe_controllers (view);
++
++	gtk_window_set_child (GTK_WINDOW (window), view);
++	gtk_text_view_add_overlay (GTK_TEXT_VIEW (view), entry, 0, 0);
++	gtk_window_set_focus (GTK_WINDOW (window), entry);
++
++	for (guint i = 0; i < g_list_model_get_n_items (controllers); i++)
++	{
++		GtkEventController *controller = g_list_model_get_item (controllers, i);
++		gboolean handled = FALSE;
++
++		if (GTK_IS_EVENT_CONTROLLER_KEY (controller) &&
++		    g_signal_handler_find (controller, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, view) != 0 &&
++		    gtk_event_controller_get_propagation_phase (controller) == GTK_PHASE_CAPTURE)
++		{
++			g_signal_emit_by_name (controller, "key-pressed", GDK_KEY_Tab, 0, 0, &handled);
++			g_assert_false (handled);
++		}
++
++		g_object_unref (controller);
++	}
++
++	g_object_unref (controllers);
++	gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -706,5 +738,7 @@ main (int argc, char **argv)
+ 	g_test_add_func ("/view/move-lines/move-line-down-then-undo", test_move_line_down_then_undo);
+ 	g_test_add_func ("/view/move-lines/move-line-up-then-undo", test_move_line_up_then_undo);
+ 
++	g_test_add_func ("/view/keys-in-child-widget", test_keys_in_child_widget);
++
+ 	return g_test_run();
+ }
