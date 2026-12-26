@@ -13,6 +13,9 @@ else
   command=$(rpm -qpl "$package" | grep '^/usr/bin/.')
 fi
 
+# Gettext translates nothing in C.UTF-8, the only locale of these systems
+cp -r /usr/lib/locale/C.utf8 /usr/lib/locale/ru_RU.utf8
+
 XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_RUNTIME_DIR LIBGL_ALWAYS_SOFTWARE=1
 if command -v Xvfb > /dev/null; then
@@ -35,7 +38,8 @@ done
 is_ready() {
   [ "$command" != /usr/bin/glitter-probe ] ||
     { grep -q '^the ellipsis' /tmp/application.log && grep -q '^the terminal .* a command$' /tmp/application.log &&
-      grep -q '^the map .* a tile$' /tmp/application.log && grep -q '^the map .* connection$' /tmp/application.log; }
+      grep -q '^the map .* a tile$' /tmp/application.log && grep -q '^the map .* connection$' /tmp/application.log &&
+      grep -q '^the scale' /tmp/application.log; }
 }
 
 # Start it with every symbol bound at once, to find those that the system lacks, and then as users start it
@@ -78,6 +82,10 @@ for bind_now in 1 ""; do
   fi
   if grep -q '^the map misses' /tmp/application.log; then
     echo "carries a libshumate that does not download a tile or loses the protocol of an HTTPS connection"
+    exit 1
+  fi
+  if grep -q '^the scale misses' /tmp/application.log; then
+    echo "carries a libshumate that does not find the units of its map scale"
     exit 1
   fi
   if grep -E 'CRITICAL|invalid property id' /tmp/application.log; then exit 1; fi

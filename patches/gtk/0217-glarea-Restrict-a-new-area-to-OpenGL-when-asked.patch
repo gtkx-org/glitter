@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:56:39 +0100
+Subject: [PATCH] glarea: Restrict a new area to OpenGL when asked
+
+A new area allows both APIs, so gtk_gl_area_set_use_es() took FALSE for
+the value that it had already, and the area could still get an OpenGL ES
+context.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3260
+Packet: gtk-gl-area-use-es
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkglarea.c b/gtk/gtkglarea.c
+index 9460af7342785f7ea4e7b485af9a9577a61f658d..eeef4667eceb4a47844676c825221a116279bbe6 100644
+--- a/gtk/gtkglarea.c
++++ b/gtk/gtkglarea.c
+@@ -1178,18 +1178,7 @@ void
+ gtk_gl_area_set_use_es (GtkGLArea *area,
+                         gboolean   use_es)
+ {
+-  GtkGLAreaPrivate *priv = gtk_gl_area_get_instance_private (area);
+-
+-  g_return_if_fail (GTK_IS_GL_AREA (area));
+-  g_return_if_fail (!gtk_widget_get_realized (GTK_WIDGET (area)));
+-
+-  if ((priv->allowed_apis == GDK_GL_API_GLES) == use_es)
+-    return;
+-
+-  priv->allowed_apis = use_es ? GDK_GL_API_GLES : GDK_GL_API_GL;
+-
+-  g_object_notify_by_pspec (G_OBJECT (area), obj_props[PROP_USE_ES]);
+-  g_object_notify_by_pspec (G_OBJECT (area), obj_props[PROP_ALLOWED_APIS]);
++  gtk_gl_area_set_allowed_apis (area, use_es ? GDK_GL_API_GLES : GDK_GL_API_GL);
+ }
+ 
+ /**
+diff --git a/testsuite/gtk/glarea.c b/testsuite/gtk/glarea.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..4323f007c0da5976ac56e16e2ed4ac844e5bd693
+--- /dev/null
++++ b/testsuite/gtk/glarea.c
+@@ -0,0 +1,55 @@
++#include <gtk/gtk.h>
++
++static void
++count_notify (GObject    *object,
++              GParamSpec *pspec,
++              guint      *count)
++{
++  (*count)++;
++}
++
++static void
++test_use_es (void)
++{
++  GtkGLArea *area = g_object_ref_sink (GTK_GL_AREA (gtk_gl_area_new ()));
++  guint use_es_notifies = 0;
++  guint allowed_apis_notifies = 0;
++
++  g_signal_connect (area, "notify::use-es", G_CALLBACK (count_notify), &use_es_notifies);
++  g_signal_connect (area, "notify::allowed-apis", G_CALLBACK (count_notify), &allowed_apis_notifies);
++
++  g_assert_cmpuint (gtk_gl_area_get_allowed_apis (area), ==, GDK_GL_API_GL | GDK_GL_API_GLES);
++
++  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++
++  gtk_gl_area_set_use_es (area, FALSE);
++  g_assert_false (gtk_gl_area_get_use_es (area));
++  g_assert_cmpuint (gtk_gl_area_get_allowed_apis (area), ==, GDK_GL_API_GL);
++  g_assert_cmpuint (use_es_notifies, ==, 0);
++  g_assert_cmpuint (allowed_apis_notifies, ==, 1);
++
++  gtk_gl_area_set_use_es (area, TRUE);
++  g_assert_true (gtk_gl_area_get_use_es (area));
++  g_assert_cmpuint (gtk_gl_area_get_allowed_apis (area), ==, GDK_GL_API_GLES);
++  g_assert_cmpuint (use_es_notifies, ==, 1);
++  g_assert_cmpuint (allowed_apis_notifies, ==, 2);
++
++  gtk_gl_area_set_use_es (area, TRUE);
++  g_assert_cmpuint (use_es_notifies, ==, 1);
++  g_assert_cmpuint (allowed_apis_notifies, ==, 2);
++
++  G_GNUC_END_IGNORE_DEPRECATIONS
++
++  g_assert_finalize_object (area);
++}
++
++int
++main (int   argc,
++      char *argv[])
++{
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_func ("/glarea/use-es", test_use_es);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 8d54155d90462bd242cdb7d6e0b818414500f204..75e83c4a3c09960a50dfe8ed3bcf54db0e1171f1 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -52,6 +52,7 @@ tests = [
+   { 'name': 'floating' },
+   { 'name': 'flowbox' },
+   { 'name': 'gestures' },
++  { 'name': 'glarea' },
+   { 'name': 'grid' },
+   { 'name': 'grid-layout' },
+   { 'name': 'icontheme' },

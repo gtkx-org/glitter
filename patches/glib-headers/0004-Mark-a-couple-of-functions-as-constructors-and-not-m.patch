@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Sebastian=20Dr=C3=B6ge?= <sebastian@centricular.com>
+Date: Thu, 18 Sep 2025 11:13:48 +0300
+Subject: [PATCH] Mark a couple of functions as constructors and not methods
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2997
+Packet: glib-backported-annotations
+Forwarded: not-needed
+Applied-Upstream: 2.87.0, commit:a6727dfde8557373d4e5853b5766fada61771073
+
+diff --git a/glib/deprecated/gthread-deprecated.c b/glib/deprecated/gthread-deprecated.c
+index 157a8074dfc9b4c5b046e005c12d40c81038985d..11d4bcaf8e4ce0a3ff011f6d2ea5230ae157053c 100644
+--- a/glib/deprecated/gthread-deprecated.c
++++ b/glib/deprecated/gthread-deprecated.c
+@@ -1196,7 +1196,7 @@ g_static_rw_lock_free (GStaticRWLock* lock)
+ /* GPrivate {{{1 ------------------------------------------------------ */
+ 
+ /**
+- * g_private_new: (skip):
++ * g_private_new: (skip) (constructor) (not method):
+  * @notify: a #GDestroyNotify
+  *
+  * Creates a new #GPrivate.
+@@ -1204,7 +1204,7 @@ g_static_rw_lock_free (GStaticRWLock* lock)
+  * Deprecated:2.32: dynamic allocation of #GPrivate is a bad idea.  Use
+  *                  static storage and G_PRIVATE_INIT() instead.
+  *
+- * Returns: a newly allocated #GPrivate (which can never be destroyed)
++ * Returns: (transfer full): a newly allocated #GPrivate (which can never be destroyed)
+  */
+ GPrivate *
+ g_private_new (GDestroyNotify notify)
+@@ -1443,11 +1443,11 @@ g_static_private_free (GStaticPrivate *private_key)
+ /* GMutex {{{1 ------------------------------------------------------ */
+ 
+ /**
+- * g_mutex_new: (skip):
++ * g_mutex_new: (skip) (constructor) (not method):
+  *
+  * Allocates and initializes a new #GMutex.
+  *
+- * Returns: a newly allocated #GMutex. Use g_mutex_free() to free
++ * Returns: (transfer full): a newly allocated #GMutex. Use g_mutex_free() to free
+  *
+  * Deprecated: 2.32: GMutex can now be statically allocated, or embedded
+  * in structures and initialised with g_mutex_init().
+@@ -1485,11 +1485,11 @@ g_mutex_free (GMutex *mutex)
+ /* GCond {{{1 ------------------------------------------------------ */
+ 
+ /**
+- * g_cond_new: (skip):
++ * g_cond_new: (skip) (constructor) (not method):
+  *
+  * Allocates and initializes a new #GCond.
+  *
+- * Returns: a newly allocated #GCond. Free with g_cond_free()
++ * Returns: (transfer full): a newly allocated #GCond. Free with g_cond_free()
+  *
+  * Deprecated: 2.32: GCond can now be statically allocated, or embedded
+  * in structures and initialised with g_cond_init().
+diff --git a/glib/gbytes.c b/glib/gbytes.c
+index 35fc3829d04f909888c325d0a9dcac647404bfee..4f7323b182189fc285cb8743e2529b100ca3b2d6 100644
+--- a/glib/gbytes.c
++++ b/glib/gbytes.c
+@@ -240,7 +240,7 @@ g_bytes_new_with_free_func (gconstpointer  data,
+ }
+ 
+ /**
+- * g_bytes_new_from_bytes:
++ * g_bytes_new_from_bytes: (constructor) (not method):
+  * @bytes: a [struct@GLib.Bytes]
+  * @offset: offset which subsection starts at
+  * @length: length of subsection

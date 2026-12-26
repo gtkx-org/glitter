@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:57:00 +0100
+Subject: [PATCH] widget: Annotate the array of the termprops_changed slot
+
+The introspection data described the IDs as a pointer to one of them.
+The signal already has the annotation.
+
+Packet: vte-termprops-changed-annotation
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/vte/vteterminal.h b/src/vte/vteterminal.h
+index 39bd2d861845bbeb2a98888c7e85c8a8ba2145b6..0b5e978339cc185f0dbbe2e12e072ec5fcfe2d07 100644
+--- a/src/vte/vteterminal.h
++++ b/src/vte/vteterminal.h
+@@ -126,6 +126,17 @@ struct _VteTerminalClass {
+         void (*setup_context_menu)(VteTerminal* terminal,
+                                    VteEventContext const* context);
+ 
++        /**
++         * VteTerminalClass::termprops_changed:
++         * @terminal: the object which received the signal
++         * @props: (array length=n_props): an array of termprop IDs
++         * @n_props: the length of the @props array
++         *
++         * The default handler of VteTerminal::termprops-changed.
++         *
++         * Returns: %TRUE to stop further handlers being invoked for this signal,
++         *   or %FALSE to continue signal emission
++         */
+         gboolean (* termprops_changed)(VteTerminal* terminal,
+                                        int const* props,
+                                        int n_props);

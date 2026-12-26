@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:54:12 +0100
+Subject: [PATCH] gio: Annotate values that may be NULL
+
+The documentation says when these values are %NULL, or their callers
+handle it, but the introspection data did not say so.
+
+g_notification_set_body() is the opposite case: it doesn't accept %NULL,
+so drop its annotation.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2153
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3180
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2812
+Packet: glib-nullable-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gio/gappinfo.c b/gio/gappinfo.c
+index 65a5735df128d1ed2c108e4f6ee1e07693dd8486..2d79fd111c6a6b6f6265cf4d2cac868f1c6bcace 100644
+--- a/gio/gappinfo.c
++++ b/gio/gappinfo.c
+@@ -689,7 +689,7 @@ g_app_info_remove_supports_type (GAppInfo    *appinfo,
+  * [method@Gio.AppInfo.add_supports_type], but only those exported directly by
+  * the application.
+  *
+- * Returns: (transfer none) (array zero-terminated=1) (element-type utf8):
++ * Returns: (transfer none) (nullable) (array zero-terminated=1) (element-type utf8):
+  *   a list of content types.
+  *
+  * Since: 2.34
+diff --git a/gio/gdbusconnection.h b/gio/gdbusconnection.h
+index 6631748c1a826cb52aa9c5be78ef4252011cdaf5..3deebf2ea42b60dfa9364297f7bbcc220e553d78 100644
+--- a/gio/gdbusconnection.h
++++ b/gio/gdbusconnection.h
+@@ -308,7 +308,7 @@ typedef void (*GDBusInterfaceMethodCallFunc) (GDBusConnection       *connection,
+  *
+  * The type of the @get_property function in #GDBusInterfaceVTable.
+  *
+- * Returns: A #GVariant with the value for @property_name or %NULL if
++ * Returns: (nullable): A #GVariant with the value for @property_name or %NULL if
+  *     @error is set. If the returned #GVariant is floating, it is
+  *     consumed - otherwise its reference count is decreased by one.
+  *
+diff --git a/gio/gdbusnameowning.h b/gio/gdbusnameowning.h
+index e31bf31e896f2f5a435e1b8c93cb39f30d77750a..00d0cefda7959057abb25fb80f306dfa134ed381 100644
+--- a/gio/gdbusnameowning.h
++++ b/gio/gdbusnameowning.h
+@@ -62,7 +62,7 @@ typedef void (*GBusNameAcquiredCallback) (GDBusConnection *connection,
+ 
+ /**
+  * GBusNameLostCallback:
+- * @connection: the connect on which to acquire the name or `NULL` if
++ * @connection: (nullable): the connect on which to acquire the name or `NULL` if
+  *   the connection was disconnected
+  * @name: the name being owned
+  * @user_data: user data passed to [func@Gio.bus_own_name] or
+diff --git a/gio/gdbusnamewatching.h b/gio/gdbusnamewatching.h
+index df836deb56818a678591213ab9c7918840da9f6a..44f3c40f75af9864732be3cb8d84a23272418c6a 100644
+--- a/gio/gdbusnamewatching.h
++++ b/gio/gdbusnamewatching.h
+@@ -49,7 +49,7 @@ typedef void (*GBusNameAppearedCallback) (GDBusConnection *connection,
+ 
+ /**
+  * GBusNameVanishedCallback:
+- * @connection: The #GDBusConnection the name is being watched on, or
++ * @connection: (nullable): The #GDBusConnection the name is being watched on, or
+  *     %NULL.
+  * @name: The name being watched.
+  * @user_data: User data passed to g_bus_watch_name().
+diff --git a/gio/gdbusobjectmanagerclient.c b/gio/gdbusobjectmanagerclient.c
+index e21a64a523b0532925d0fefdb621274bb1a94e26..0c7a63820712cc008e779af1d39d93bb444e88af 100644
+--- a/gio/gdbusobjectmanagerclient.c
++++ b/gio/gdbusobjectmanagerclient.c
+@@ -663,7 +663,7 @@ g_dbus_object_manager_client_new_sync (GDBusConnection               *connection
+  * g_dbus_object_manager_client_new:
+  * @connection: A #GDBusConnection.
+  * @flags: Zero or more flags from the #GDBusObjectManagerClientFlags enumeration.
+- * @name: The owner of the control object (unique or well-known name).
++ * @name: (nullable): The owner of the control object (unique or well-known name), or %NULL when not using a message bus connection.
+  * @object_path: The object path of the control object.
+  * @get_proxy_type_func: (nullable): A #GDBusProxyTypeFunc function or %NULL to always construct #GDBusProxy proxies.
+  * @get_proxy_type_user_data: User data to pass to @get_proxy_type_func.
+diff --git a/gio/gnotification.c b/gio/gnotification.c
+index 0e7e8726984750bda7ba865130d9b424e90227e7..06c6eef1a8ce1f6ac55b2a619ae2f7dc823ebb88 100644
+--- a/gio/gnotification.c
++++ b/gio/gnotification.c
+@@ -246,7 +246,7 @@ g_notification_get_body (GNotification *notification)
+ /**
+  * g_notification_set_body:
+  * @notification: a #GNotification
+- * @body: (nullable): the new body for @notification, or %NULL
++ * @body: the new body for @notification
+  *
+  * Sets the body of @notification to @body.
+  *
+diff --git a/gio/gsettingsbackend.h b/gio/gsettingsbackend.h
+index 2649605dd0397f3a364df0cacb127cf727f995da..72522f2dc33ed33f50051f41ad330d89653651c0 100644
+--- a/gio/gsettingsbackend.h
++++ b/gio/gsettingsbackend.h
+@@ -75,6 +75,18 @@ struct _GSettingsBackendClass
+ {
+   GObjectClass parent_class;
+ 
++  /**
++   * GSettingsBackendClass::read:
++   * @backend: the backend
++   * @key: the key to read
++   * @expected_type: the type that the value is expected to have
++   * @default_value: whether to read the default value of the key
++   *
++   * Reads a key's value.
++   *
++   * Returns: (nullable) (transfer full): the value, or %NULL if the key has
++   *   none
++   */
+   GVariant *    (*read)             (GSettingsBackend    *backend,
+                                      const gchar         *key,
+                                      const GVariantType  *expected_type,
+@@ -103,6 +115,17 @@ struct _GSettingsBackendClass
+   GPermission * (*get_permission)   (GSettingsBackend    *backend,
+                                      const gchar         *path);
+ 
++  /**
++   * GSettingsBackendClass::read_user_value:
++   * @backend: the backend
++   * @key: the key to read
++   * @expected_type: the type that the value is expected to have
++   *
++   * Reads the value that the user set for a key.
++   *
++   * Returns: (nullable) (transfer full): the value, or %NULL if the user set
++   *   none
++   */
+   GVariant *    (*read_user_value)  (GSettingsBackend    *backend,
+                                      const gchar         *key,
+                                      const GVariantType  *expected_type);
+diff --git a/gio/gtlsdatabase.c b/gio/gtlsdatabase.c
+index d55d0fe90b1edf3af04ed5f0300ef9defa5288cf..93f59615ec17cd76b1566bff6beee61257f1a1cc 100644
+--- a/gio/gtlsdatabase.c
++++ b/gio/gtlsdatabase.c
+@@ -770,8 +770,8 @@ g_tls_database_lookup_certificate_for_handle_async (GTlsDatabase            *sel
+  * If the handle is no longer valid, or does not point to a certificate in
+  * this database, then %NULL will be returned.
+  *
+- * Returns: (transfer full): a newly allocated #GTlsCertificate object.
+- * Use g_object_unref() to release the certificate.
++ * Returns: (transfer full) (nullable): a newly allocated #GTlsCertificate object,
++ * or %NULL. Use g_object_unref() to release the certificate.
+  *
+  * Since: 2.30
+  */
+@@ -819,7 +819,7 @@ g_tls_database_lookup_certificate_for_handle_finish (GTlsDatabase            *se
+  * security-related decisions. Only GLib itself should make security
+  * decisions about TLS certificates.
+  *
+- * Returns: (transfer full): a newly allocated issuer #GTlsCertificate,
++ * Returns: (transfer full) (nullable): a newly allocated issuer #GTlsCertificate,
+  * or %NULL. Use g_object_unref() to release the certificate.
+  *
+  * Since: 2.30
+@@ -894,7 +894,7 @@ g_tls_database_lookup_certificate_issuer_async (GTlsDatabase           *self,
+  * Finish an asynchronous lookup issuer operation. See
+  * g_tls_database_lookup_certificate_issuer() for more information.
+  *
+- * Returns: (transfer full): a newly allocated issuer #GTlsCertificate,
++ * Returns: (transfer full) (nullable): a newly allocated issuer #GTlsCertificate,
+  * or %NULL. Use g_object_unref() to release the certificate.
+  *
+  * Since: 2.30

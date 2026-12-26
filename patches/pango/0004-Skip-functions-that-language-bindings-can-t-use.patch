@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:56:50 +0100
+Subject: [PATCH] Skip functions that language bindings can't use
+
+They keep a pointer to text that the caller must hold, take offsets into
+text that bindings convert again for each call, or release what the
+binding's own value releases.
+
+Packet: pango-skipped-functions
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/pango/break.c b/pango/break.c
+index ecf45391aaef476fd860adf6eb56ec45279d7041..185ca61758b09fdb34c0d5e20f2c276033cf95ad 100644
+--- a/pango/break.c
++++ b/pango/break.c
+@@ -2428,7 +2428,7 @@ tailor_break (const char    *text,
+ /* {{{ Public API */
+ 
+ /**
+- * pango_default_break:
++ * pango_default_break: (skip)
+  * @text: text to break. Must be valid UTF-8
+  * @length: length of text in bytes (may be -1 if @text is nul-terminated)
+  * @analysis: (nullable): a `PangoAnalysis` structure for the @text
+@@ -2463,7 +2463,7 @@ pango_default_break (const char    *text,
+ }
+ 
+ /**
+- * pango_break:
++ * pango_break: (skip)
+  * @text: the text to process. Must be valid UTF-8
+  * @length: length of @text in bytes (may be -1 if @text is nul-terminated)
+  * @analysis: `PangoAnalysis` structure for @text
+@@ -2494,7 +2494,7 @@ pango_break (const char    *text,
+ }
+ 
+ /**
+- * pango_tailor_break:
++ * pango_tailor_break: (skip)
+  * @text: text to process. Must be valid UTF-8
+  * @length: length in bytes of @text
+  * @analysis: `PangoAnalysis` for @text
+@@ -2542,7 +2542,7 @@ pango_tailor_break (const char    *text,
+ }
+ 
+ /**
+- * pango_attr_break:
++ * pango_attr_break: (skip)
+  * @text: text to break. Must be valid UTF-8
+  * @length: length of text in bytes (may be -1 if @text is nul-terminated)
+  * @attr_list: `PangoAttrList` to apply
+@@ -2588,7 +2588,7 @@ pango_attr_break (const char    *text,
+ }
+ 
+ /**
+- * pango_get_log_attrs:
++ * pango_get_log_attrs: (skip)
+  * @text: text to process. Must be valid UTF-8
+  * @length: length in bytes of @text
+  * @level: embedding level, or -1 if unknown
+diff --git a/pango/fonts.c b/pango/fonts.c
+index ea1b671ba349cc80a4b089b32f4533fd02241d7d..707b174d78fe3d0942b06f32f18a68f3b7dda6c6 100644
+--- a/pango/fonts.c
++++ b/pango/fonts.c
+@@ -121,7 +121,7 @@ pango_font_description_set_family (PangoFontDescription *desc,
+ }
+ 
+ /**
+- * pango_font_description_set_family_static:
++ * pango_font_description_set_family_static: (skip)
+  * @desc: a `PangoFontDescription`
+  * @family: a string representing the family name
+  *
+@@ -507,7 +507,7 @@ pango_font_description_get_gravity (const PangoFontDescription *desc)
+ }
+ 
+ /**
+- * pango_font_description_set_variations_static:
++ * pango_font_description_set_variations_static: (skip)
+  * @desc: a `PangoFontDescription`
+  * @variations: a string representing the variations
+  *
+@@ -606,7 +606,7 @@ pango_font_description_get_variations (const PangoFontDescription *desc)
+ }
+ 
+ /**
+- * pango_font_description_set_features_static:
++ * pango_font_description_set_features_static: (skip)
+  * @desc: a `PangoFontDescription`
+  * @features: a string representing the features
+  *
+@@ -812,7 +812,7 @@ pango_font_description_merge (PangoFontDescription       *desc,
+ }
+ 
+ /**
+- * pango_font_description_merge_static:
++ * pango_font_description_merge_static: (skip)
+  * @desc: a `PangoFontDescription`
+  * @desc_to_merge: the `PangoFontDescription` to merge from
+  * @replace_existing: if %TRUE, replace fields in @desc with the
+diff --git a/pango/glyphstring.c b/pango/glyphstring.c
+index 34c20581a4535e67ee218a0bec191caeafbb66ef..39f225318a7841a9a3b8fad967912193d6557225 100644
+--- a/pango/glyphstring.c
++++ b/pango/glyphstring.c
+@@ -398,7 +398,7 @@ pango_glyph_string_index_to_x (PangoGlyphString *glyphs,
+ }
+ 
+ /**
+- * pango_glyph_string_index_to_x_full:
++ * pango_glyph_string_index_to_x_full: (skip)
+  * @glyphs: the glyphs return from [func@shape]
+  * @text: the text for the run
+  * @length: the number of bytes (not characters) in @text.
+diff --git a/pango/pango-attributes.c b/pango/pango-attributes.c
+index 6ae1eb01b42b5433b4d7abf35c564e3563f797a1..5e24effc1bfeb290ccce626f2fbc95df8c3118c5 100644
+--- a/pango/pango-attributes.c
++++ b/pango/pango-attributes.c
+@@ -3349,7 +3349,7 @@ _pango_attr_iterator_destroy (PangoAttrIterator *iterator)
+ }
+ 
+ /**
+- * pango_attr_iterator_destroy:
++ * pango_attr_iterator_destroy: (skip)
+  * @iterator: a `PangoAttrIterator`
+  *
+  * Destroy a `PangoAttrIterator` and free all associated memory.
+diff --git a/pango/pango-glyph-item.c b/pango/pango-glyph-item.c
+index 72b3e604c2a6449d314a0ac5205e5360624b2151..d0a3ef64259e2fb196f8d0126da85de8bb8b2b25 100644
+--- a/pango/pango-glyph-item.c
++++ b/pango/pango-glyph-item.c
+@@ -29,7 +29,7 @@
+ #define LTR(glyph_item) (((glyph_item)->item->analysis.level % 2) == 0)
+ 
+ /**
+- * pango_glyph_item_split:
++ * pango_glyph_item_split: (skip)
+  * @orig: a `PangoItem`
+  * @text: text to which positions in @orig apply
+  * @split_index: byte index of position to split item, relative to the
+@@ -423,7 +423,7 @@ pango_glyph_item_iter_prev_cluster (PangoGlyphItemIter *iter)
+ }
+ 
+ /**
+- * pango_glyph_item_iter_init_start:
++ * pango_glyph_item_iter_init_start: (skip)
+  * @iter: a `PangoGlyphItemIter`
+  * @glyph_item: the glyph item to iterate over
+  * @text: text corresponding to the glyph item
+@@ -462,7 +462,7 @@ pango_glyph_item_iter_init_start (PangoGlyphItemIter  *iter,
+ }
+ 
+ /**
+- * pango_glyph_item_iter_init_end:
++ * pango_glyph_item_iter_init_end: (skip)
+  * @iter: a `PangoGlyphItemIter`
+  * @glyph_item: the glyph item to iterate over
+  * @text: text corresponding to the glyph item
+@@ -559,7 +559,7 @@ split_before_cluster_start (ApplyAttrsState *state)
+ }
+ 
+ /**
+- * pango_glyph_item_apply_attrs:
++ * pango_glyph_item_apply_attrs: (skip)
+  * @glyph_item: (transfer full): a shaped item
+  * @text: text that @list applies to
+  * @list: a `PangoAttrList`
+@@ -719,7 +719,7 @@ pango_glyph_item_apply_attrs (PangoGlyphItem   *glyph_item,
+ }
+ 
+ /**
+- * pango_glyph_item_letter_space:
++ * pango_glyph_item_letter_space: (skip)
+  * @glyph_item: a `PangoGlyphItem`
+  * @text: text that @glyph_item corresponds to
+  *   (glyph_item->item->offset is an offset from the
+diff --git a/pango/pango-ot-buffer.c b/pango/pango-ot-buffer.c
+index c48edae26b296bff0838f4b45d07770a9c3c1fe8..1c7e1f0a63c74b931ca0aa3c896bd6a82d34523c 100644
+--- a/pango/pango-ot-buffer.c
++++ b/pango/pango-ot-buffer.c
+@@ -59,7 +59,7 @@ pango_ot_buffer_new (PangoFcFont *font)
+ }
+ 
+ /**
+- * pango_ot_buffer_destroy:
++ * pango_ot_buffer_destroy: (skip)
+  * @buffer: a `PangoOTBuffer`
+  *
+  * Destroys a `PangoOTBuffer` and free all associated memory.
+diff --git a/pango/pango-script.c b/pango/pango-script.c
+index 2f61bab93e567b7f84d7bfb7f9b51a9667e86a7c..60695c41fc11d1e0d7249790be8df1ca801be98d 100644
+--- a/pango/pango-script.c
++++ b/pango/pango-script.c
+@@ -120,7 +120,7 @@ _pango_script_iter_init (PangoScriptIter *iter,
+ }
+ 
+ /**
+- * pango_script_iter_new:
++ * pango_script_iter_new: (skip)
+  * @text: a UTF-8 string
+  * @length: length of @text, or -1 if @text is nul-terminated
+  *
+diff --git a/pango/pangocairo-render.c b/pango/pangocairo-render.c
+index 902f5257717cfb2188b165d974a65f5ab671fd31..731be9d6c2c3a9d27d0995c466aa2e0b8def47b9 100644
+--- a/pango/pangocairo-render.c
++++ b/pango/pangocairo-render.c
+@@ -1064,7 +1064,7 @@ pango_cairo_show_glyph_string (cairo_t          *cr,
+ 
+ 
+ /**
+- * pango_cairo_show_glyph_item:
++ * pango_cairo_show_glyph_item: (skip)
+  * @cr: a Cairo context
+  * @text: the UTF-8 text that @glyph_item refers to
+  * @glyph_item: a `PangoGlyphItem`
+diff --git a/pango/shape.c b/pango/shape.c
+index e7f01c4e41f1cad1ee5a579527a06e135e4c99e1..3ab6763ab34f1bd7dfdcba6d24d110ffd0769077 100644
+--- a/pango/shape.c
++++ b/pango/shape.c
+@@ -828,7 +828,7 @@ pango_shape (const char          *text,
+ }
+ 
+ /**
+- * pango_shape_full:
++ * pango_shape_full: (skip)
+  * @item_text: valid UTF-8 text to shape.
+  * @item_length: the length (in bytes) of @item_text. -1 means nul-terminated text.
+  * @paragraph_text: (nullable): text of the paragraph (see details).
+@@ -876,7 +876,7 @@ pango_shape_full (const char          *item_text,
+ }
+ 
+ /**
+- * pango_shape_with_flags:
++ * pango_shape_with_flags: (skip)
+  * @item_text: valid UTF-8 text to shape
+  * @item_length: the length (in bytes) of @item_text.
+  *     -1 means nul-terminated text.
+@@ -924,7 +924,7 @@ pango_shape_with_flags (const char          *item_text,
+ }
+ 
+ /**
+- * pango_shape_item:
++ * pango_shape_item: (skip)
+  * @item: `PangoItem` to shape
+  * @paragraph_text: (nullable): text of the paragraph (see details).
+  * @paragraph_length: the length (in bytes) of @paragraph_text.

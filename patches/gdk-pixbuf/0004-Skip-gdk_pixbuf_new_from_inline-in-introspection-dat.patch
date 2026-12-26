@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:56:07 +0100
+Subject: [PATCH] Skip gdk_pixbuf_new_from_inline() in introspection data
+
+The function expects inline data, which language bindings don't have.
+
+Packet: gdk-pixbuf-skipped-functions
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk-pixbuf/gdk-pixdata.c b/gdk-pixbuf/gdk-pixdata.c
+index 62116761116b829ac547d24045c8a9f6703e6f4a..c99687eee1ac42b355bd50309964798cdb3cc004 100644
+--- a/gdk-pixbuf/gdk-pixdata.c
++++ b/gdk-pixbuf/gdk-pixdata.c
+@@ -949,7 +949,7 @@ gdk_pixdata_to_csource (GdkPixdata        *pixdata,
+ }
+ 
+ /**
+- * gdk_pixbuf_new_from_inline:
++ * gdk_pixbuf_new_from_inline: (skip)
+  * @data_length: Length in bytes of the `data` argument or -1 to 
+  *   disable length checks
+  * @data: (array length=data_length): Byte data containing a

@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:56:07 +0100
+Subject: [PATCH] Annotate values of animations
+
+An animation without frames has no static image, and the get_size
+virtual function returns the size through its arguments.
+
+Packet: gdk-pixbuf-animation-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk-pixbuf/gdk-pixbuf-animation.c b/gdk-pixbuf/gdk-pixbuf-animation.c
+index 6f2c170b8791b863a815e030faf91629536b813d..ce4cc122e540c116d76215e55cd1e0c623dec1ae 100644
+--- a/gdk-pixbuf/gdk-pixbuf-animation.c
++++ b/gdk-pixbuf/gdk-pixbuf-animation.c
+@@ -606,7 +606,7 @@ gdk_pixbuf_animation_is_static_image (GdkPixbufAnimation *animation)
+  * If an animation hasn't loaded any frames yet, this function will
+  * return `NULL`.
+  *
+- * Return value: (transfer none): unanimated image representing the animation
++ * Return value: (transfer none) (nullable): unanimated image representing the animation
+  */
+ GdkPixbuf*
+ gdk_pixbuf_animation_get_static_image (GdkPixbufAnimation *animation)
+diff --git a/gdk-pixbuf/gdk-pixbuf-animation.h b/gdk-pixbuf/gdk-pixbuf-animation.h
+index cae551eddc5e9868cce3cafdf1530693f080c9b4..4ebac84503294a2177ea7e80981d021082237348 100644
+--- a/gdk-pixbuf/gdk-pixbuf-animation.h
++++ b/gdk-pixbuf/gdk-pixbuf-animation.h
+@@ -154,6 +154,14 @@ struct _GdkPixbufAnimationClass {
+ 
+         GdkPixbuf*              (*get_static_image) (GdkPixbufAnimation *animation);
+ 
++        /**
++         * GdkPixbufAnimationClass::get_size:
++         * @animation: the animation
++         * @width: (out) (optional): return location for the width of a frame
++         * @height: (out) (optional): return location for the height of a frame
++         *
++         * Obtains the frame size of the animation.
++         */
+         void                    (*get_size) (GdkPixbufAnimation *animation,
+                                              int                 *width,
+                                              int                 *height);

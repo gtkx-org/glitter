@@ -4,6 +4,7 @@
 #include <gtksourceview/gtksource.h>
 #include <shumate/shumate.h>
 #include <vte/vte.h>
+#include <locale.h>
 
 static void
 check_ellipsis (GtkWidget *widget)
@@ -131,6 +132,25 @@ on_tile_downloaded (ShumateDataSourceRequest *request)
   g_print ("the map %s a tile\n", tile && g_bytes_get_size (tile) == 7 ? "downloads" : "misses");
 }
 
+/* test/check provides the locale */
+static void
+check_scale (void)
+{
+  char *locale = g_strdup (setlocale (LC_MESSAGES, NULL));
+  ShumateViewport *viewport = shumate_viewport_new ();
+  GtkWidget *scale;
+
+  setlocale (LC_MESSAGES, "ru_RU.UTF-8");
+  scale = g_object_ref_sink (GTK_WIDGET (shumate_scale_new (viewport)));
+  g_print ("the scale %s its translation\n",
+           g_strcmp0 (gtk_label_get_label (GTK_LABEL (gtk_widget_get_first_child (scale))), "1\u00a0м") ? "misses" : "finds");
+  setlocale (LC_MESSAGES, locale);
+
+  g_object_unref (scale);
+  g_object_unref (viewport);
+  g_free (locale);
+}
+
 static GtkWidget *
 new_map (void)
 {
@@ -140,6 +160,7 @@ new_map (void)
                     G_CALLBACK (on_tile_downloaded), NULL);
   g_tls_backend_set_default_database (g_tls_backend_get_default (), g_tls_file_database_new (file, NULL));
   request_tile ("https", G_CALLBACK (serve_https), g_tls_certificate_new_from_file (file, NULL));
+  check_scale ();
 
   return GTK_WIDGET (shumate_simple_map_new ());
 }

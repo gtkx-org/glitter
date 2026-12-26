@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:56:50 +0100
+Subject: [PATCH] ot: Annotate the length of feature maps
+
+The introspection data described these arrays as a pointer to one
+feature.
+
+Packet: pango-ot-array-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/pango/pango-ot-ruleset.c b/pango/pango-ot-ruleset.c
+index 0398d9e66f6cc4035d3ca6cc7d29758291ecad4b..4b0d1a0299bcbd33cdad2bc440209129d565ad46 100644
+--- a/pango/pango-ot-ruleset.c
++++ b/pango/pango-ot-ruleset.c
+@@ -237,7 +237,7 @@ pango_ot_ruleset_maybe_add_feature (PangoOTRuleset          *ruleset,
+  * pango_ot_ruleset_maybe_add_features:
+  * @ruleset: a `PangoOTRuleset`
+  * @table_type: the table type to add features to
+- * @features: array of feature name and property bits to add
++ * @features: (array length=n_features): array of feature name and property bits to add
+  * @n_features: number of feature records in @features array
+  *
+  * This is a convenience function that for each feature in the feature map
+diff --git a/pango/pango-ot.h b/pango/pango-ot.h
+index 2d7b87c0f3a70f6f9759aa1fa1288a754fa72dd0..a17e5615110096cf04d929951108f8b5cc04f942 100644
+--- a/pango/pango-ot.h
++++ b/pango/pango-ot.h
+@@ -215,11 +215,11 @@ struct _PangoOTFeatureMap
+  * PangoOTRulesetDescription:
+  * @script: a `PangoScript`
+  * @language: a `PangoLanguage`
+- * @static_gsub_features: (nullable): static map of GSUB features
++ * @static_gsub_features: (nullable) (array length=n_static_gsub_features): static map of GSUB features
+  * @n_static_gsub_features: length of @static_gsub_features, or 0.
+- * @static_gpos_features: (nullable): static map of GPOS features
++ * @static_gpos_features: (nullable) (array length=n_static_gpos_features): static map of GPOS features
+  * @n_static_gpos_features: length of @static_gpos_features, or 0.
+- * @other_features: (nullable): map of extra features to add to both
++ * @other_features: (nullable) (array length=n_other_features): map of extra features to add to both
+  *   GSUB and GPOS. Unlike the static maps, this pointer need not
+  *   live beyond the life of function calls taking this struct.
+  * @n_other_features: length of @other_features, or 0.

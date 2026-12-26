@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philip Chimento <philip.chimento@gmail.com>
+Date: Sat, 30 May 2026 14:57:36 -0700
+Subject: [PATCH] Add missing finish-func annotations
+
+Two of these are not found automatically because the finish-func is shared
+with another async-func and therefore has a different name.
+
+g_io_stream_splice_finish() is not found automatically because it has an
+irregular signature for a finish-func (no source object).
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1321
+Packet: glib-backported-annotations
+Forwarded: not-needed
+Applied-Upstream: 2.89.1, commit:ca064784f3929ebe8597d7eee1d3e246392950cd
+
+diff --git a/gio/gfile.c b/gio/gfile.c
+index 7a93a0da63f142095422fe304a6d57e19d41d298..4f5a0be0a00e05b3cc5101f0c5f06fdebf81d90e 100644
+--- a/gio/gfile.c
++++ b/gio/gfile.c
+@@ -8774,7 +8774,7 @@ g_file_replace_contents_async  (GFile               *file,
+ }
+ 
+ /**
+- * g_file_replace_contents_bytes_async:
++ * g_file_replace_contents_bytes_async: (finish-func replace_contents_finish):
+  * @file: input #GFile
+  * @contents: a #GBytes
+  * @etag: (nullable): a new [entity tag](#entity-tags) for the @file, or %NULL
+diff --git a/gio/giostream.c b/gio/giostream.c
+index d9398fef1ab646dc2870d7e1d3fa1246ef34c2fe..60166a9ff87982526aea089d0c4231ae2f5769e8 100644
+--- a/gio/giostream.c
++++ b/gio/giostream.c
+@@ -839,7 +839,7 @@ splice_cancelled_cb (GCancellable *cancellable,
+ }
+ 
+ /**
+- * g_io_stream_splice_async:
++ * g_io_stream_splice_async: (finish-func splice_finish):
+  * @stream1: a #GIOStream.
+  * @stream2: a #GIOStream.
+  * @flags: a set of #GIOStreamSpliceFlags.

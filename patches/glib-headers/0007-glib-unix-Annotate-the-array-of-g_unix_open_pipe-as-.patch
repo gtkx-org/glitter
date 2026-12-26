@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:54:24 +0100
+Subject: [PATCH] glib-unix: Annotate the array of g_unix_open_pipe() as
+ returned
+
+The function writes both file descriptors to the array, whose storage the
+caller provides.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/pull/3257
+Packet: glib-open-pipe-annotation
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/glib/glib-unix.c b/glib/glib-unix.c
+index 6b34234b8039c6a39bf89eecdbd7514c9bfb3e97..a708c956c4b3217114034f9d50713c0eccf1ff3b 100644
+--- a/glib/glib-unix.c
++++ b/glib/glib-unix.c
+@@ -95,7 +95,7 @@ g_unix_set_error_from_errno (GError **error,
+ 
+ /**
+  * g_unix_open_pipe:
+- * @fds: (array fixed-size=2): Array of two integers
++ * @fds: (out caller-allocates) (array fixed-size=2): Array of two integers
+  * @flags: Bitfield of file descriptor flags, as for fcntl()
+  * @error: a #GError
+  *

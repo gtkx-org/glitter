@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Marco=20Trevisan=20=28Trevi=C3=B1o=29?= <mail@3v1n0.net>
+Date: Thu, 18 Dec 2025 04:01:49 +0100
+Subject: [PATCH] introspection: Also scan glib platform source file
+
+If we do not do that, we are missing further metadata that is currently
+missing in the GLibUnix and GLibWin32 typelibs
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/pull/3257
+Packet: glib-open-pipe-annotation
+Forwarded: not-needed
+Applied-Upstream: 2.87.3, commit:8b52558ab963a7e8fc7a49591f72ab1d0e7683ab
+
+diff --git a/girepository/introspection/meson.build b/girepository/introspection/meson.build
+index a846a764ce2cc0aa566b28f1889ac43aafbd3a60..0a57bfa33f62904d0994cfe8393ea2dfb1392e13 100644
+--- a/girepository/introspection/meson.build
++++ b/girepository/introspection/meson.build
+@@ -103,6 +103,7 @@ if host_system == 'windows'
+     sources: [
+       gi_gen_shared_sources,
+       glib_win32_headers,
++      glib_win32_sources,
+     ],
+     namespace: 'GLibWin32',
+     nsversion: '2.0',
+@@ -132,6 +133,7 @@ else
+     sources: [
+       gi_gen_shared_sources,
+       glib_unix_headers,
++      glib_unix_sources,
+     ],
+     namespace: 'GLibUnix',
+     nsversion: '2.0',
+diff --git a/glib/meson.build b/glib/meson.build
+index 837960d62e89b81c85a21aa76f49d8e20bba94ae..1b455fa9d3467ce83427a103aa7819d760ef7c4c 100644
+--- a/glib/meson.build
++++ b/glib/meson.build
+@@ -147,6 +147,7 @@ install_headers(glib_headers, install_dir : glib_includedir)
+ 
+ if host_system != 'windows'
+   glib_unix_headers = files('glib-unix.h')
++  glib_unix_sources = files('glib-unix.c')
+   install_headers(glib_unix_headers, install_dir : glib_includedir)
+ endif
+ 
+@@ -250,6 +251,7 @@ install_headers(glib_sub_headers, install_dir : glib_sub_includedir)
+ 
+ if host_system == 'windows'
+   glib_win32_headers = files('gwin32.h')
++  glib_win32_sources = files('gwin32.c')
+   install_headers(glib_win32_headers, install_dir : glib_sub_includedir)
+ endif
+ 
