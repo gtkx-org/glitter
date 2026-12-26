@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 19:56:29 +0100
+Subject: [PATCH] gasyncresult: Annotate that the user data stays with the
+ caller
+
+Packet: glib-async-result-user-data
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gio/gasyncresult.c b/gio/gasyncresult.c
+index 7473cdadc1cf23383074f2f9e1aef8f87113a5ab..cf2cd4d577a11d73e959e3439a5a5e1484fc7a6d 100644
+--- a/gio/gasyncresult.c
++++ b/gio/gasyncresult.c
+@@ -130,7 +130,7 @@ g_async_result_default_init (GAsyncResultInterface *iface)
+  *
+  * Gets the user data from a [iface@Gio.AsyncResult].
+  *
+- * Returns: (transfer full): the user data for @res.
++ * Returns: (transfer none): the user data for @res.
+  **/
+ gpointer
+ g_async_result_get_user_data (GAsyncResult *res)

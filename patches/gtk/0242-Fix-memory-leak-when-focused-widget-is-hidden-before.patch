@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ben Mather <bwhmather@bwhmather.com>
+Date: Sat, 26 Dec 2026 21:13:54 +0100
+Subject: [PATCH] Fix memory leak when focused widget is hidden before being
+ unparented
+
+Both hiding and unparenting call _gtk_window_unset_focus_and_default(),
+which overwrites the widget to move the focus from without dropping its
+reference.
+
+Test added for Glitter.
+
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9896
+Applied-Upstream: main, commit:a6e1c8a57e523fcf734d5b81a5e1d49c70457f4b
+
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index cf3da889151cfd5b6163eee38d40987ad7abf278..db94229f21bc68921fcebc47e15d6d31e0ae1ff4 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -5398,7 +5398,7 @@ _gtk_window_unset_focus_and_default (GtkWindow *window,
+   child = priv->focus_widget;
+   if (child && (child == widget || gtk_widget_is_ancestor (child, widget)))
+     {
+-      priv->move_focus_widget = g_object_ref (widget);
++      g_set_object (&priv->move_focus_widget, widget);
+       priv->move_focus = TRUE;
+     }
+ 
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 6d980dd3d3cef963214f3d769e342ed7f0db5f26..4af31cfc91ff80dd6b4751e7557aeb7c66711543 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -160,6 +160,31 @@ test_window_default_finalized (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_window_focus_hidden_and_removed (void)
++{
++  GtkWidget *window, *box, *button;
++
++  window = gtk_window_new ();
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  button = gtk_button_new ();
++  gtk_box_append (GTK_BOX (box), button);
++  gtk_box_append (GTK_BOX (box), gtk_button_new ());
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++  g_assert_true (gtk_widget_grab_focus (button));
++  g_object_add_weak_pointer (G_OBJECT (button), (gpointer *) &button);
++
++  /* The window moves its focus after the next frame */
++  gtk_widget_set_visible (button, FALSE);
++  gtk_box_remove (GTK_BOX (box), button);
++  gtk_test_widget_wait_for_draw (window);
++  g_assert_null (button);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_popover_child_after_dispose (void)
+ {
+@@ -903,6 +928,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/popover/popup-without-focus", test_popover_popup_without_focus);
+   g_test_add_func ("/regression/popover/activate-default-without-focus", test_popover_activate_default_without_focus);
+   g_test_add_func ("/regression/window/default-finalized", test_window_default_finalized);
++  g_test_add_func ("/regression/window/focus-hidden-and-removed", test_window_focus_hidden_and_removed);
+   g_test_add_func ("/regression/window/unset-startup-id", test_window_unset_startup_id);
+   g_test_add_func ("/regression/popover/child-after-dispose", test_popover_child_after_dispose);
+   g_test_add_func ("/regression/menubutton/child-after-dispose", test_menu_button_child_after_dispose);

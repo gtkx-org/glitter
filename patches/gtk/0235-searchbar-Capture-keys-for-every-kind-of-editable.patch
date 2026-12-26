@@ -1,0 +1,275 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 19:53:11 +0100
+Subject: [PATCH] searchbar: Capture keys for every kind of editable
+
+The search bar forwarded the captured key to the connected editable and
+connected to its preedit-changed signal, but only GtkText has a controller
+that inserts text, and that signal. Forward the key to the text widget
+inside the editable, and give that the focus when the bar opens, without
+clearing the text it just received.
+
+Until the revealer maps the entry, it doesn't get the keys that follow, so
+forward those too.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3327
+Packet: gtk-search-bar-capture-editables
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksearchbar.c b/gtk/gtksearchbar.c
+index a029d268e6e88537f0b900d5f627145e50bffaed..8c1225265cb0974338eb553db6e55a4eb4a78e7a 100644
+--- a/gtk/gtksearchbar.c
++++ b/gtk/gtksearchbar.c
+@@ -34,12 +34,13 @@
+ #include "gtkbuilderprivate.h"
+ #include "gtkbutton.h"
+ #include "gtkcenterbox.h"
+-#include "gtkentryprivate.h"
++#include "gtkeditablelabel.h"
+ #include "gtkeventcontrollerkey.h"
+ #include "gtkprivate.h"
+ #include "gtkrevealer.h"
+ #include "gtksearchentryprivate.h"
+ #include "gtksnapshot.h"
++#include "gtktext.h"
+ #include "gtkwidgetprivate.h"
+ 
+ /**
+@@ -174,6 +175,34 @@ stop_search_cb (GtkWidget    *entry,
+   gtk_revealer_set_reveal_child (GTK_REVEALER (bar->revealer), FALSE);
+ }
+ 
++static GtkWidget *
++get_text_widget (GtkWidget *entry)
++{
++  GtkEditable *delegate = gtk_editable_get_delegate (GTK_EDITABLE (entry));
++
++  return delegate ? get_text_widget (GTK_WIDGET (delegate)) : entry;
++}
++
++static void
++focus_entry (GtkSearchBar *bar)
++{
++  GtkWidget *text = get_text_widget (bar->entry);
++
++  if (!gtk_widget_can_grab_focus (text))
++    return;
++
++  if (GTK_IS_EDITABLE_LABEL (bar->entry))
++    {
++      gtk_editable_label_start_editing (GTK_EDITABLE_LABEL (bar->entry));
++      gtk_editable_set_position (GTK_EDITABLE (text), -1);
++    }
++
++  if (GTK_IS_TEXT (text))
++    gtk_text_grab_focus_without_selecting (GTK_TEXT (text));
++  else
++    gtk_widget_grab_focus (bar->entry);
++}
++
+ static void
+ reveal_child_changed_cb (GObject      *object,
+                          GParamSpec   *pspec,
+@@ -190,10 +219,8 @@ reveal_child_changed_cb (GObject      *object,
+ 
+   if (bar->entry)
+     {
+-      if (reveal_child && GTK_IS_ENTRY (bar->entry))
+-        gtk_entry_grab_focus_without_selecting (GTK_ENTRY (bar->entry));
+-      else if (reveal_child && GTK_IS_SEARCH_ENTRY (bar->entry))
+-        gtk_widget_grab_focus (bar->entry);
++      if (reveal_child)
++        focus_entry (bar);
+       else
+         gtk_editable_set_text (GTK_EDITABLE (bar->entry), "");
+     }
+@@ -528,6 +555,17 @@ gtk_search_bar_set_show_close_button (GtkSearchBar *bar,
+     }
+ }
+ 
++/* The entry gets the focus before the revealer maps it, and its keys
++ * arrive at the capture widget until then. A search entry captures them. */
++static gboolean
++entry_waits_for_map (GtkSearchBar *bar)
++{
++  return bar->entry != NULL &&
++         !GTK_IS_SEARCH_ENTRY (bar->entry) &&
++         !gtk_widget_get_mapped (bar->entry) &&
++         gtk_widget_is_focus (get_text_widget (bar->entry));
++}
++
+ static void
+ changed_cb (gboolean *changed)
+ {
+@@ -546,7 +584,7 @@ capture_widget_key_handled (GtkEventControllerKey *controller,
+   if (!gtk_widget_get_mapped (GTK_WIDGET (bar)))
+     return GDK_EVENT_PROPAGATE;
+ 
+-  if (bar->reveal_child)
++  if (bar->reveal_child && !entry_waits_for_map (bar))
+     return GDK_EVENT_PROPAGATE;
+ 
+   if (bar->entry == NULL)
+@@ -565,8 +603,10 @@ capture_widget_key_handled (GtkEventControllerKey *controller,
+     }
+   else
+     {
++      GtkWidget *text;
+       gboolean preedit_changed, buffer_changed;
+-      guint preedit_change_id, buffer_change_id;
++      gulong preedit_change_id = 0;
++      gulong buffer_change_id;
+       gboolean res;
+ 
+       if (gtk_search_entry_is_keynav (keyval, state) ||
+@@ -587,15 +627,18 @@ capture_widget_key_handled (GtkEventControllerKey *controller,
+ 
+       handled = GDK_EVENT_PROPAGATE;
+       preedit_changed = buffer_changed = FALSE;
+-      preedit_change_id = g_signal_connect_swapped (bar->entry, "preedit-changed",
+-                                                    G_CALLBACK (changed_cb), &preedit_changed);
+-      buffer_change_id = g_signal_connect_swapped (bar->entry, "changed",
++      text = g_object_ref (get_text_widget (bar->entry));
++      if (GTK_IS_TEXT (text))
++        preedit_change_id = g_signal_connect_swapped (text, "preedit-changed",
++                                                      G_CALLBACK (changed_cb), &preedit_changed);
++      buffer_change_id = g_signal_connect_swapped (text, "changed",
+                                                    G_CALLBACK (changed_cb), &buffer_changed);
+ 
+-      res = gtk_event_controller_key_forward (controller, bar->entry);
++      res = gtk_event_controller_key_forward (controller, text);
+ 
+-      g_signal_handler_disconnect (bar->entry, preedit_change_id);
+-      g_signal_handler_disconnect (bar->entry, buffer_change_id);
++      g_clear_signal_handler (&preedit_change_id, text);
++      g_clear_signal_handler (&buffer_change_id, text);
++      g_object_unref (text);
+ 
+       if ((res && buffer_changed) || preedit_changed)
+         handled = GDK_EVENT_STOP;
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 75e83c4a3c09960a50dfe8ed3bcf54db0e1171f1..c4f1fe89b84ff735cb0868992e392ca71242c72d 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -75,7 +75,6 @@ tests = [
+   { 'name': 'recentmanager' },
+   { 'name': 'regression-tests' },
+   { 'name': 'scrolledwindow' },
+-  { 'name': 'searchbar' },
+   { 'name': 'shortcuts' },
+   { 'name': 'singleselection' },
+   { 'name': 'slicelistmodel' },
+@@ -147,6 +146,7 @@ internal_tests = [
+   },
+   { 'name': 'bitmask' },
+   { 'name': 'popovermenu' },
++  { 'name': 'searchbar' },
+ ]
+ 
+ is_debug = get_option('buildtype').startswith('debug')
+diff --git a/testsuite/gtk/searchbar.c b/testsuite/gtk/searchbar.c
+index ec958757361d5ce7693751e4d94d063476ea06dc..803d1c71d46c61df9e18cca5d387d53d2dd5217f 100644
+--- a/testsuite/gtk/searchbar.c
++++ b/testsuite/gtk/searchbar.c
+@@ -1,5 +1,8 @@
+ #include <gtk/gtk.h>
+ 
++#include "gdk/gdkeventsprivate.h"
++#include "gtk/gtkprivate.h"
++
+ static void
+ capture_widget_destroy (void)
+ {
+@@ -41,6 +44,76 @@ capture_widget_unset (void)
+   g_object_unref (button);
+ }
+ 
++static void
++press_key (GtkWidget *window,
++           guint      keyval)
++{
++  GdkTranslatedKey key = { .keyval = keyval };
++  GdkEvent *event;
++
++  event = gdk_key_event_new (GDK_KEY_PRESS,
++                             gtk_native_get_surface (GTK_NATIVE (window)), NULL,
++                             GDK_CURRENT_TIME, 0, 0, FALSE, &key, &key, NULL);
++  gtk_main_do_event (event);
++  gdk_event_unref (event);
++}
++
++static void
++open_without_window (gconstpointer data)
++{
++  GtkWidget *bar, *entry;
++
++  bar = gtk_search_bar_new ();
++  g_object_ref_sink (bar);
++  entry = g_object_new (GPOINTER_TO_SIZE (data), NULL);
++  gtk_search_bar_set_child (GTK_SEARCH_BAR (bar), entry);
++  gtk_search_bar_connect_entry (GTK_SEARCH_BAR (bar), GTK_EDITABLE (entry));
++  gtk_search_bar_set_search_mode (GTK_SEARCH_BAR (bar), TRUE);
++
++  g_assert_true (gtk_search_bar_get_search_mode (GTK_SEARCH_BAR (bar)));
++  if (GTK_IS_EDITABLE_LABEL (entry))
++    g_assert_false (gtk_editable_label_get_editing (GTK_EDITABLE_LABEL (entry)));
++
++  g_object_unref (bar);
++}
++
++static void
++capture_key (gconstpointer data)
++{
++  GType type = GPOINTER_TO_SIZE (data);
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  GtkWidget *searchbar = gtk_search_bar_new ();
++  GtkWidget *button = gtk_button_new ();
++  GtkWidget *entry;
++
++  if (type == GTK_TYPE_SPIN_BUTTON)
++    entry = gtk_spin_button_new_with_range (0, 100, 1);
++  else
++    entry = g_object_new (type, NULL);
++
++  gtk_search_bar_set_child (GTK_SEARCH_BAR (searchbar), entry);
++  gtk_search_bar_set_key_capture_widget (GTK_SEARCH_BAR (searchbar), window);
++  gtk_box_append (GTK_BOX (box), searchbar);
++  gtk_box_append (GTK_BOX (box), button);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++  while (!gdk_surface_get_mapped (gtk_native_get_surface (GTK_NATIVE (window))))
++    g_main_context_iteration (NULL, TRUE);
++  gtk_widget_grab_focus (button);
++
++  press_key (window, GDK_KEY_4);
++
++  g_assert_true (g_str_has_prefix (gtk_editable_get_text (GTK_EDITABLE (entry)), "4"));
++  g_assert_true (gtk_search_bar_get_search_mode (GTK_SEARCH_BAR (searchbar)));
++
++  press_key (window, GDK_KEY_2);
++
++  g_assert_true (g_str_has_prefix (gtk_editable_get_text (GTK_EDITABLE (entry)), "42"));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -49,6 +122,14 @@ main (int   argc,
+ 
+   g_test_add_func ("/searchbar/capture-widget-destroy", capture_widget_destroy);
+   g_test_add_func ("/searchbar/capture-widget-unset", capture_widget_unset);
++  g_test_add_data_func ("/searchbar/open-without-window/entry", GSIZE_TO_POINTER (GTK_TYPE_ENTRY), open_without_window);
++  g_test_add_data_func ("/searchbar/open-without-window/editablelabel", GSIZE_TO_POINTER (GTK_TYPE_EDITABLE_LABEL), open_without_window);
++  g_test_add_data_func ("/searchbar/capture-key/searchentry", GSIZE_TO_POINTER (GTK_TYPE_SEARCH_ENTRY), capture_key);
++  g_test_add_data_func ("/searchbar/capture-key/entry", GSIZE_TO_POINTER (GTK_TYPE_ENTRY), capture_key);
++  g_test_add_data_func ("/searchbar/capture-key/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), capture_key);
++  g_test_add_data_func ("/searchbar/capture-key/passwordentry", GSIZE_TO_POINTER (GTK_TYPE_PASSWORD_ENTRY), capture_key);
++  g_test_add_data_func ("/searchbar/capture-key/spinbutton", GSIZE_TO_POINTER (GTK_TYPE_SPIN_BUTTON), capture_key);
++  g_test_add_data_func ("/searchbar/capture-key/editablelabel", GSIZE_TO_POINTER (GTK_TYPE_EDITABLE_LABEL), capture_key);
+ 
+   return g_test_run();
+ }

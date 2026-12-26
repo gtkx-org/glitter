@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 19:59:00 +0100
+Subject: [PATCH] searchbar: Support removing the bar while it captures a key
+
+The entry changes while the search bar handles the captured key, and an
+application can remove the bar in response. Keep the search bar until the
+key is handled, and don't open it then.
+
+Packet: gtk-search-bar-removed-in-capture
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksearchbar.c b/gtk/gtksearchbar.c
+index 08b0d33c6dab47a9bdba44e6b2a09946294c4dd3..71e7bad8adf59d2378d942cdedf4b885dff6ef1a 100644
+--- a/gtk/gtksearchbar.c
++++ b/gtk/gtksearchbar.c
+@@ -654,7 +654,7 @@ capture_widget_key_handled (GtkEventControllerKey *controller,
+         handled = GDK_EVENT_STOP;
+     }
+ 
+-  if (handled == GDK_EVENT_STOP)
++  if (handled == GDK_EVENT_STOP && gtk_widget_get_root (GTK_WIDGET (bar)) != NULL)
+     gtk_revealer_set_reveal_child (GTK_REVEALER (bar->revealer), TRUE);
+ 
+   return handled;
+@@ -708,10 +708,12 @@ gtk_search_bar_set_key_capture_widget (GtkSearchBar *bar,
+                                             "gtk-search-bar-capture");
+       gtk_event_controller_set_propagation_phase (bar->capture_widget_controller,
+                                                   GTK_PHASE_BUBBLE);
+-      g_signal_connect (bar->capture_widget_controller, "key-pressed",
+-                        G_CALLBACK (capture_widget_key_handled), bar);
+-      g_signal_connect (bar->capture_widget_controller, "key-released",
+-                        G_CALLBACK (capture_widget_key_handled), bar);
++      g_signal_connect_object (bar->capture_widget_controller, "key-pressed",
++                               G_CALLBACK (capture_widget_key_handled), bar,
++                               G_CONNECT_DEFAULT);
++      g_signal_connect_object (bar->capture_widget_controller, "key-released",
++                               G_CALLBACK (capture_widget_key_handled), bar,
++                               G_CONNECT_DEFAULT);
+       gtk_widget_add_controller (widget, bar->capture_widget_controller);
+     }
+ 
+diff --git a/testsuite/gtk/searchbar.c b/testsuite/gtk/searchbar.c
+index d811d848f194f61f5f2add406bd17d2293ee5387..96e7c235bfc8de4bb5ea1f4734d6409c3ea192d4 100644
+--- a/testsuite/gtk/searchbar.c
++++ b/testsuite/gtk/searchbar.c
+@@ -114,6 +114,43 @@ capture_key (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++remove_searchbar (GtkWidget *entry,
++                  GtkWidget *box)
++{
++  gtk_box_remove (GTK_BOX (box), gtk_widget_get_first_child (box));
++}
++
++static void
++remove_in_changed (gconstpointer data)
++{
++  GType type = GPOINTER_TO_SIZE (data);
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  GtkWidget *searchbar = gtk_search_bar_new ();
++  GtkWidget *button = gtk_button_new ();
++  GtkWidget *entry = g_object_new (type, NULL);
++
++  g_object_add_weak_pointer (G_OBJECT (searchbar), (gpointer *) &searchbar);
++  gtk_search_bar_set_child (GTK_SEARCH_BAR (searchbar), entry);
++  gtk_search_bar_set_key_capture_widget (GTK_SEARCH_BAR (searchbar), window);
++  gtk_box_append (GTK_BOX (box), searchbar);
++  gtk_box_append (GTK_BOX (box), button);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++  while (!gdk_surface_get_mapped (gtk_native_get_surface (GTK_NATIVE (window))))
++    g_main_context_iteration (NULL, TRUE);
++  gtk_widget_grab_focus (button);
++  g_signal_connect (entry, "changed", G_CALLBACK (remove_searchbar), box);
++
++  press_key (window, GDK_KEY_4);
++
++  g_assert_null (searchbar);
++  g_assert_true (gtk_widget_get_first_child (box) == button);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ escape (gconstpointer data)
+ {
+@@ -153,6 +190,8 @@ main (int   argc,
+   g_test_add_data_func ("/searchbar/capture-key/passwordentry", GSIZE_TO_POINTER (GTK_TYPE_PASSWORD_ENTRY), capture_key);
+   g_test_add_data_func ("/searchbar/capture-key/spinbutton", GSIZE_TO_POINTER (GTK_TYPE_SPIN_BUTTON), capture_key);
+   g_test_add_data_func ("/searchbar/capture-key/editablelabel", GSIZE_TO_POINTER (GTK_TYPE_EDITABLE_LABEL), capture_key);
++  g_test_add_data_func ("/searchbar/remove-in-changed/searchentry", GSIZE_TO_POINTER (GTK_TYPE_SEARCH_ENTRY), remove_in_changed);
++  g_test_add_data_func ("/searchbar/remove-in-changed/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), remove_in_changed);
+   g_test_add_data_func ("/searchbar/escape/searchentry", GSIZE_TO_POINTER (GTK_TYPE_SEARCH_ENTRY), escape);
+   g_test_add_data_func ("/searchbar/escape/entry", GSIZE_TO_POINTER (GTK_TYPE_ENTRY), escape);
+ 

@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 19:53:34 +0100
+Subject: [PATCH] searchbar: Hide on Escape with every kind of editable
+
+Escape hides the search bar, as the documentation says, but only a
+GtkSearchEntry did that. The code for other entries was behind a check that
+the bar is closed. Add a key binding to the search bar.
+
+Packet: gtk-search-bar-escape
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksearchbar.c b/gtk/gtksearchbar.c
+index 8c1225265cb0974338eb553db6e55a4eb4a78e7a..08b0d33c6dab47a9bdba44e6b2a09946294c4dd3 100644
+--- a/gtk/gtksearchbar.c
++++ b/gtk/gtksearchbar.c
+@@ -175,6 +175,21 @@ stop_search_cb (GtkWidget    *entry,
+   gtk_revealer_set_reveal_child (GTK_REVEALER (bar->revealer), FALSE);
+ }
+ 
++static gboolean
++gtk_search_bar_escape (GtkWidget *widget,
++                       GVariant  *args,
++                       gpointer   user_data)
++{
++  GtkSearchBar *bar = GTK_SEARCH_BAR (widget);
++
++  if (!bar->reveal_child)
++    return GDK_EVENT_PROPAGATE;
++
++  gtk_revealer_set_reveal_child (GTK_REVEALER (bar->revealer), FALSE);
++
++  return GDK_EVENT_STOP;
++}
++
+ static GtkWidget *
+ get_text_widget (GtkWidget *entry)
+ {
+@@ -382,6 +397,11 @@ gtk_search_bar_class_init (GtkSearchBarClass *klass)
+ 
+   g_object_class_install_properties (object_class, LAST_PROPERTY, widget_props);
+ 
++  gtk_widget_class_add_binding (widget_class,
++                                GDK_KEY_Escape, 0,
++                                gtk_search_bar_escape,
++                                NULL);
++
+   gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
+   gtk_widget_class_set_css_name (widget_class, I_("searchbar"));
+   gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_SEARCH);
+@@ -611,20 +631,10 @@ capture_widget_key_handled (GtkEventControllerKey *controller,
+ 
+       if (gtk_search_entry_is_keynav (keyval, state) ||
+           keyval == GDK_KEY_space ||
+-          keyval == GDK_KEY_Menu)
++          keyval == GDK_KEY_Menu ||
++          keyval == GDK_KEY_Escape)
+         return GDK_EVENT_PROPAGATE;
+ 
+-      if (keyval == GDK_KEY_Escape)
+-        {
+-          if (gtk_revealer_get_reveal_child (GTK_REVEALER (bar->revealer)))
+-            {
+-              stop_search_cb (bar->entry, bar);
+-              return GDK_EVENT_STOP;
+-            }
+-
+-          return GDK_EVENT_PROPAGATE;
+-        }
+-
+       handled = GDK_EVENT_PROPAGATE;
+       preedit_changed = buffer_changed = FALSE;
+       text = g_object_ref (get_text_widget (bar->entry));
+diff --git a/testsuite/gtk/searchbar.c b/testsuite/gtk/searchbar.c
+index 803d1c71d46c61df9e18cca5d387d53d2dd5217f..d811d848f194f61f5f2add406bd17d2293ee5387 100644
+--- a/testsuite/gtk/searchbar.c
++++ b/testsuite/gtk/searchbar.c
+@@ -114,6 +114,29 @@ capture_key (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++escape (gconstpointer data)
++{
++  GType type = GPOINTER_TO_SIZE (data);
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *searchbar = gtk_search_bar_new ();
++  GtkWidget *entry = g_object_new (type, NULL);
++
++  gtk_search_bar_set_child (GTK_SEARCH_BAR (searchbar), entry);
++  gtk_window_set_child (GTK_WINDOW (window), searchbar);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_search_bar_set_search_mode (GTK_SEARCH_BAR (searchbar), TRUE);
++  while (!gtk_widget_get_mapped (entry) ||
++         !gdk_surface_get_mapped (gtk_native_get_surface (GTK_NATIVE (window))))
++    g_main_context_iteration (NULL, TRUE);
++
++  press_key (window, GDK_KEY_Escape);
++
++  g_assert_false (gtk_search_bar_get_search_mode (GTK_SEARCH_BAR (searchbar)));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -130,6 +153,8 @@ main (int   argc,
+   g_test_add_data_func ("/searchbar/capture-key/passwordentry", GSIZE_TO_POINTER (GTK_TYPE_PASSWORD_ENTRY), capture_key);
+   g_test_add_data_func ("/searchbar/capture-key/spinbutton", GSIZE_TO_POINTER (GTK_TYPE_SPIN_BUTTON), capture_key);
+   g_test_add_data_func ("/searchbar/capture-key/editablelabel", GSIZE_TO_POINTER (GTK_TYPE_EDITABLE_LABEL), capture_key);
++  g_test_add_data_func ("/searchbar/escape/searchentry", GSIZE_TO_POINTER (GTK_TYPE_SEARCH_ENTRY), escape);
++  g_test_add_data_func ("/searchbar/escape/entry", GSIZE_TO_POINTER (GTK_TYPE_ENTRY), escape);
+ 
+   return g_test_run();
+ }
