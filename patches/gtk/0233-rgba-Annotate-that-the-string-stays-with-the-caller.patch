@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 16:56:58 +0100
+Subject: [PATCH] rgba: Annotate that the string stays with the caller
+
+Packet: gtk-getter-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/gdkrgba.c b/gdk/gdkrgba.c
+index 7d980e12d52eaf10ba7521765d22a4105c112cb2..6e1c4016d5ed886e08e613c9e4b8a5240177040e 100644
+--- a/gdk/gdkrgba.c
++++ b/gdk/gdkrgba.c
+@@ -414,6 +414,18 @@ gdk_rgba_to_string (const GdkRGBA *rgba)
+   return g_string_free (gdk_rgba_print (rgba, g_string_new ("")), FALSE);
+ }
+ 
++/**
++ * gdk_rgba_print:
++ * @rgba: a `GdkRGBA`
++ * @string: the string to print to
++ *
++ * Prints the textual form of @rgba to @string,
++ * as [method@Gdk.RGBA.to_string] returns it.
++ *
++ * Returns: (transfer none): @string
++ *
++ * Since: 4.22
++ */
+ GString *
+ gdk_rgba_print (const GdkRGBA *rgba,
+                 GString       *string)

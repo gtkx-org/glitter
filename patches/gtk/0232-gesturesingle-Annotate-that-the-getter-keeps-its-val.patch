@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 16:55:26 +0100
+Subject: [PATCH] gesturesingle: Annotate that the getter keeps its value
+
+Packet: gtk-getter-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkgesturesingle.c b/gtk/gtkgesturesingle.c
+index a718938f883d701257746ec49ebd59bc5e1af730..d45ec640e958ccd456c03155df523f00aa85adae 100644
+--- a/gtk/gtkgesturesingle.c
++++ b/gtk/gtkgesturesingle.c
+@@ -480,7 +480,7 @@ gtk_gesture_single_get_current_button (GtkGestureSingle *gesture)
+  * This is only meaningful if [method@Gtk.Gesture.is_active]
+  * returns %TRUE.
+  *
+- * Returns: (nullable): the current sequence
++ * Returns: (nullable) (transfer none): the current sequence
+  */
+ GdkEventSequence *
+ gtk_gesture_single_get_current_sequence (GtkGestureSingle *gesture)

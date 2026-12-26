@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 16:55:25 +0100
+Subject: [PATCH] carousel: Annotate that the getter keeps its value
+
+Packet: adw-entry-row-attributes-annotation
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-carousel.c b/src/adw-carousel.c
+index 9b3f8a806df1ed8bbd0e95a3929182a0eb29e9f0..ea13f7deda1615c19221c27cc4d8429f61297a11 100644
+--- a/src/adw-carousel.c
++++ b/src/adw-carousel.c
+@@ -1756,7 +1756,7 @@ adw_carousel_set_spacing (AdwCarousel *self,
+  *
+  * Gets the scroll animation spring parameters for @self.
+  *
+- * Returns: the animation parameters
++ * Returns: (transfer none): the animation parameters
+  */
+ AdwSpringParams *
+ adw_carousel_get_scroll_params (AdwCarousel *self)

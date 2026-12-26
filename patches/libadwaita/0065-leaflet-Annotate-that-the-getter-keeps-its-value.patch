@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 16:55:25 +0100
+Subject: [PATCH] leaflet: Annotate that the getter keeps its value
+
+Packet: adw-entry-row-attributes-annotation
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-leaflet.c b/src/adw-leaflet.c
+index c83ac671a46a161ef830a769477b63a7b46ad861..54990f4dc05049715fd51d9cd44ae8065d6df5c2 100644
+--- a/src/adw-leaflet.c
++++ b/src/adw-leaflet.c
+@@ -3405,7 +3405,7 @@ adw_leaflet_set_mode_transition_duration (AdwLeaflet *self,
+  *
+  * Gets the child transition spring parameters for @self.
+  *
+- * Returns: the child transition parameters
++ * Returns: (transfer none): the child transition parameters
+  *
+  * Deprecated: 1.4: See [the migration guide](migrating-to-breakpoints.html#replace-adwleaflet)
+  */
