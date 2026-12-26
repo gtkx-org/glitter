@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:07:41 +0100
+Subject: [PATCH] textbuffer: Notify the cursor position for objects
+
+Inserting a paintable or a child anchor before the cursor moves the
+cursor, but only inserting text notified GtkTextBuffer:cursor-position.
+
+Packet: gtk-text-buffer-cursor-position-objects
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextbuffer.c b/gtk/gtktextbuffer.c
+index 49105cb08fc18ec3e0e305d713fc5382ccdb8073..1586b7906b1dd495b99b73f87c937508706ae084 100644
+--- a/gtk/gtktextbuffer.c
++++ b/gtk/gtktextbuffer.c
+@@ -2450,6 +2450,7 @@ gtk_text_buffer_real_insert_paintable (GtkTextBuffer *buffer,
+                                    position, 1);
+ 
+   g_signal_emit (buffer, signals[CHANGED], 0);
++  g_object_notify_by_pspec (G_OBJECT (buffer), text_buffer_props[PROP_CURSOR_POSITION]);
+ }
+ 
+ /**
+@@ -2508,6 +2509,7 @@ gtk_text_buffer_real_insert_anchor (GtkTextBuffer      *buffer,
+                                    position, 1);
+ 
+   g_signal_emit (buffer, signals[CHANGED], 0);
++  g_object_notify_by_pspec (G_OBJECT (buffer), text_buffer_props[PROP_CURSOR_POSITION]);
+ }
+ 
+ /**
+diff --git a/testsuite/gtk/textbuffer.c b/testsuite/gtk/textbuffer.c
+index 0527aeb4eca645b2381a81627f1d8ecac2d6902c..db1dc347fd8be17e09b44c6535bbd29ef00a76a8 100644
+--- a/testsuite/gtk/textbuffer.c
++++ b/testsuite/gtk/textbuffer.c
+@@ -1961,6 +1961,37 @@ test_commit_notify_non_text (void)
+   g_object_unref (paintable);
+ }
+ 
++static void
++store_cursor_position (GtkTextBuffer *buffer,
++                       GParamSpec    *pspec,
++                       int           *position)
++{
++  g_object_get (buffer, "cursor-position", position, NULL);
++}
++
++static void
++test_cursor_position_non_text (void)
++{
++  GtkTextBuffer *buffer = gtk_text_buffer_new (NULL);
++  GdkPaintable *paintable = gdk_paintable_new_empty (10, 10);
++  GtkTextIter iter;
++  int position = 0;
++
++  gtk_text_buffer_set_text (buffer, "abc", -1);
++  g_signal_connect (buffer, "notify::cursor-position", G_CALLBACK (store_cursor_position), &position);
++
++  gtk_text_buffer_get_start_iter (buffer, &iter);
++  gtk_text_buffer_insert_paintable (buffer, &iter, paintable);
++  g_assert_cmpint (position, ==, 4);
++
++  gtk_text_buffer_get_start_iter (buffer, &iter);
++  gtk_text_buffer_create_child_anchor (buffer, &iter);
++  g_assert_cmpint (position, ==, 5);
++
++  g_assert_finalize_object (buffer);
++  g_object_unref (paintable);
++}
++
+ static void
+ test_insert_range_into_itself (void)
+ {
+@@ -2181,6 +2212,7 @@ main (int argc, char** argv)
+   g_test_add_func ("/TextBuffer/Undo with a child anchor", test_undo_child_anchor);
+   g_test_add_func ("/TextBuffer/Serialize wrap-mode", test_serialize_wrap_mode);
+   g_test_add_func ("/TextBuffer/Commit notify for paintables and anchors", test_commit_notify_non_text);
++  g_test_add_func ("/TextBuffer/Cursor position for paintables and anchors", test_cursor_position_non_text);
+   g_test_add_func ("/TextBuffer/Insert range into itself", test_insert_range_into_itself);
+ 
+   return g_test_run();

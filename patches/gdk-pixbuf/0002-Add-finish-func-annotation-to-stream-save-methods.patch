@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Emmanuele Bassi <ebassi@gnome.org>
+Date: Wed, 25 Jun 2025 21:50:04 +0100
+Subject: [PATCH] Add finish-func annotation to stream save methods
+
+Both save_to_streamv_async() and save_to_stream_async() are finished by
+save_to_stream_finish().
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3239
+Packet: gdk-pixbuf-finish-functions
+Forwarded: not-needed
+Applied-Upstream: 2.43.3, commit:173b79a2bc97140484aa8d052de658ace30e448a
+
+diff --git a/gdk-pixbuf/gdk-pixbuf-io.c b/gdk-pixbuf/gdk-pixbuf-io.c
+index 5bd132defcf9b1083af00ef2bb485389345e2cf5..d783e9847031e2dea29b169f218c05225b39dfa6 100644
+--- a/gdk-pixbuf/gdk-pixbuf-io.c
++++ b/gdk-pixbuf/gdk-pixbuf-io.c
+@@ -3084,7 +3084,7 @@ save_to_stream_thread (GTask                 *task,
+ }
+ 
+ /**
+- * gdk_pixbuf_save_to_streamv_async:
++ * gdk_pixbuf_save_to_streamv_async: (finish-func gdk_pixbuf_save_to_stream_finish)
+  * @pixbuf: a `GdkPixbuf`
+  * @stream: a `GOutputStream` to which to save the pixbuf
+  * @type: name of file format
+@@ -3142,7 +3142,7 @@ gdk_pixbuf_save_to_streamv_async (GdkPixbuf           *pixbuf,
+ }
+ 
+ /**
+- * gdk_pixbuf_save_to_stream_async:
++ * gdk_pixbuf_save_to_stream_async: (finish-func gdk_pixbuf_save_to_stream_finish)
+  * @pixbuf: a `GdkPixbuf`
+  * @stream: a `GOutputStream` to which to save the pixbuf
+  * @type: name of file format

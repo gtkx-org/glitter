@@ -1,0 +1,366 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 00:59:57 +0100
+Subject: [PATCH] popover: Give the focus back when closing
+
+A popover that closes gave the focus to its parent, and when the parent
+can't take it, to whatever came next in the window. Remember the widget
+that had the focus when the popover opened and give it back, unless the
+focus has already left the popover. The menu bar did this for its own
+menus and does not have to any more.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3237
+Packet: gtk-popover-gives-focus-back
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpopover.c b/gtk/gtkpopover.c
+index 58a8f08e0b172e95a49256eb33d19a213a53580a..36c3737da78a24236663e204fe43637693a8cd47 100644
+--- a/gtk/gtkpopover.c
++++ b/gtk/gtkpopover.c
+@@ -181,6 +181,7 @@ typedef struct {
+ 
+   GtkWidget *child;
+   GtkWidget *contents_widget;
++  GtkWidget *previous_focus; /* weak, gets the focus back when the popover closes */
+   GtkCssNode *arrow_node;
+   GskRenderNode *arrow_render_node;
+ 
+@@ -1153,12 +1154,49 @@ gtk_popover_focus (GtkWidget        *widget,
+     }
+ }
+ 
++static void
++remember_focus (GtkPopover *popover)
++{
++  GtkPopoverPrivate *priv = gtk_popover_get_instance_private (popover);
++  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (popover));
++  GtkWidget *focus = root ? gtk_root_get_focus (root) : NULL;
++
++  if (focus && gtk_widget_is_ancestor (focus, GTK_WIDGET (popover)))
++    focus = NULL;
++
++  g_set_weak_pointer (&priv->previous_focus, focus);
++}
++
++static void
++restore_focus (GtkPopover *popover)
++{
++  GtkPopoverPrivate *priv = gtk_popover_get_instance_private (popover);
++  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (popover));
++  GtkWidget *focus = root ? gtk_root_get_focus (root) : NULL;
++  GtkWidget *previous_focus = priv->previous_focus;
++
++  g_clear_weak_pointer (&priv->previous_focus);
++
++  if (previous_focus &&
++      focus && gtk_widget_is_ancestor (focus, GTK_WIDGET (popover)) &&
++      gtk_widget_get_root (previous_focus) == root &&
++      gtk_widget_get_mapped (previous_focus) &&
++      gtk_widget_is_sensitive (previous_focus) &&
++      gtk_widget_get_focusable (previous_focus))
++    {
++      /* Not gtk_widget_grab_focus(), an entry would select its text */
++      gtk_root_set_focus (root, previous_focus);
++    }
++}
++
+ static void
+ gtk_popover_show (GtkWidget *widget)
+ {
+   GtkPopover *popover = GTK_POPOVER (widget);
+   GtkPopoverPrivate *priv = gtk_popover_get_instance_private (popover);
+ 
++  remember_focus (popover);
++
+   _gtk_widget_set_visible_flag (widget, TRUE);
+   gtk_widget_realize (widget);
+   if (!present_popup (popover))
+@@ -1179,6 +1217,7 @@ gtk_popover_hide (GtkWidget *widget)
+   gtk_popover_set_mnemonics_visible (GTK_POPOVER (widget), FALSE);
+   _gtk_widget_set_visible_flag (widget, FALSE);
+   gtk_widget_unmap (widget);
++  restore_focus (GTK_POPOVER (widget));
+   g_signal_emit (widget, signals[CLOSED], 0);
+ }
+ 
+@@ -1254,6 +1293,7 @@ gtk_popover_dispose (GObject *object)
+   GtkPopoverPrivate *priv = gtk_popover_get_instance_private (popover);
+ 
+   g_clear_object (&priv->default_widget);
++  g_clear_weak_pointer (&priv->previous_focus);
+   g_clear_pointer (&priv->child, gtk_widget_unparent);
+   g_clear_pointer (&priv->contents_widget, gtk_widget_unparent);
+   g_clear_pointer (&priv->arrow_render_node, gsk_render_node_unref);
+@@ -2427,6 +2467,8 @@ cascade_popdown (GtkPopover *popover)
+ {
+   GtkWidget *parent;
+   GtkWidget *new_focus;
++  GtkWidget *focus;
++  GtkRoot *root;
+ 
+   /* Do not trigger cascade close from non-modal popovers */
+   if (!gtk_popover_get_autohide (popover))
+@@ -2449,8 +2491,14 @@ cascade_popdown (GtkPopover *popover)
+       parent = gtk_widget_get_parent (parent);
+     }
+ 
+-    if (new_focus)
+-      gtk_widget_grab_focus (new_focus);
++  root = new_focus ? gtk_widget_get_root (new_focus) : NULL;
++  if (root == NULL)
++    return;
++
++  /* The focus has not gone back when the widget that had it is gone */
++  focus = gtk_root_get_focus (root);
++  if (focus == NULL || !gtk_widget_get_mapped (focus))
++    gtk_widget_grab_focus (new_focus);
+ }
+ 
+ /**
+diff --git a/gtk/gtkpopovermenubar.c b/gtk/gtkpopovermenubar.c
+index 1640b6592331608ab25b360411f0fbfe6665c5f1..837d7a5b09587b77fac621a5374e1d5a432ecb11 100644
+--- a/gtk/gtkpopovermenubar.c
++++ b/gtk/gtkpopovermenubar.c
+@@ -92,7 +92,6 @@ struct _GtkPopoverMenuBar
+   GtkMenuTracker *tracker;
+ 
+   GtkPopoverMenuBarItem *active_item;
+-  GtkWidget *previous_focus; /* weak, gets the focus back when the menus close */
+ };
+ 
+ typedef struct _GtkPopoverMenuBarClass GtkPopoverMenuBarClass;
+@@ -132,16 +131,6 @@ close_submenu (GtkPopoverMenuBarItem *item)
+   gtk_popover_popdown (item->popover);
+ }
+ 
+-static void
+-remember_focus (GtkPopoverMenuBar *bar)
+-{
+-  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (bar));
+-  GtkWidget *focus = root ? gtk_root_get_focus (root) : NULL;
+-
+-  if (focus && !gtk_widget_is_ancestor (focus, GTK_WIDGET (bar)))
+-    g_set_weak_pointer (&bar->previous_focus, focus);
+-}
+-
+ static void
+ set_active_item (GtkPopoverMenuBar     *bar,
+                  GtkPopoverMenuBarItem *item,
+@@ -157,18 +146,16 @@ set_active_item (GtkPopoverMenuBar     *bar,
+   else
+     was_popup = FALSE;
+ 
++  if (was_popup && changed)
++    close_submenu (bar->active_item);
++
+   if (changed)
+     {
+-      GtkPopoverMenuBarItem *old_item = bar->active_item;
++      if (bar->active_item)
++        gtk_widget_unset_state_flags (GTK_WIDGET (bar->active_item), GTK_STATE_FLAG_SELECTED);
+ 
+       bar->active_item = item;
+ 
+-      if (was_popup)
+-        close_submenu (old_item);
+-
+-      if (old_item)
+-        gtk_widget_unset_state_flags (GTK_WIDGET (old_item), GTK_STATE_FLAG_SELECTED);
+-
+       if (bar->active_item)
+         gtk_widget_set_state_flags (GTK_WIDGET (bar->active_item), GTK_STATE_FLAG_SELECTED, FALSE);
+     }
+@@ -177,15 +164,10 @@ set_active_item (GtkPopoverMenuBar     *bar,
+     {
+       GtkStateFlags state = gtk_widget_get_state_flags (GTK_WIDGET (bar));
+ 
+-      if (popup || (was_popup && changed))
+-        {
+-          if (!was_popup)
+-            g_clear_weak_pointer (&bar->previous_focus);
+-          remember_focus (bar);
+-          open_submenu (bar->active_item);
+-        }
+-      else if (changed && (state & GTK_STATE_FLAG_FOCUS_WITHIN))
++      if (changed && (state & GTK_STATE_FLAG_FOCUS_WITHIN))
+         gtk_widget_grab_focus (GTK_WIDGET (bar->active_item));
++      if (popup || (was_popup && changed))
++        open_submenu (bar->active_item);
+     }
+ }
+ 
+@@ -299,32 +281,6 @@ gtk_popover_menu_bar_item_init (GtkPopoverMenuBarItem *item)
+   gtk_widget_add_controller (GTK_WIDGET (item), controller);
+ }
+ 
+-/* A popover that closes moves the focus to its parent. Give it back to the
+- * widget that had it, unless another menu opens.
+- */
+-static gboolean
+-gtk_popover_menu_bar_item_grab_focus (GtkWidget *widget)
+-{
+-  GtkPopoverMenuBar *bar = GTK_POPOVER_MENU_BAR (gtk_widget_get_ancestor (widget, GTK_TYPE_POPOVER_MENU_BAR));
+-
+-  if (bar && !bar->active_item && bar->previous_focus)
+-    {
+-      GtkWidget *focus = bar->previous_focus;
+-
+-      g_clear_weak_pointer (&bar->previous_focus);
+-
+-      if (gtk_widget_get_mapped (focus) && gtk_widget_get_focusable (focus) &&
+-          gtk_widget_get_root (focus) == gtk_widget_get_root (widget))
+-        {
+-          /* Not gtk_widget_grab_focus(), an entry would select its text */
+-          gtk_root_set_focus (gtk_widget_get_root (focus), focus);
+-          return TRUE;
+-        }
+-    }
+-
+-  return GTK_WIDGET_CLASS (gtk_popover_menu_bar_item_parent_class)->grab_focus (widget);
+-}
+-
+ static void
+ gtk_popover_menu_bar_item_dispose (GObject *object)
+ {
+@@ -380,7 +336,6 @@ gtk_popover_menu_bar_item_class_init (GtkPopoverMenuBarItemClass *klass)
+   object_class->finalize = gtk_popover_menu_bar_item_finalize;
+ 
+   widget_class->root = gtk_popover_menu_bar_item_root;
+-  widget_class->grab_focus = gtk_popover_menu_bar_item_grab_focus;
+ 
+   klass->activate = gtk_popover_menu_bar_item_activate;
+ 
+@@ -438,11 +393,7 @@ popover_unmap (GtkPopover        *popover,
+                GtkPopoverMenuBar *bar)
+ {
+   if (bar->active_item && bar->active_item->popover == popover)
+-    {
+-      /* An item of the menu may have moved the focus */
+-      remember_focus (bar);
+-      set_active_item (bar, NULL, FALSE);
+-    }
++    set_active_item (bar, NULL, FALSE);
+ }
+ 
+ static void
+@@ -567,7 +518,6 @@ gtk_popover_menu_bar_dispose (GObject *object)
+ 
+   g_clear_pointer (&bar->tracker, gtk_menu_tracker_free);
+   g_clear_object (&bar->model);
+-  g_clear_weak_pointer (&bar->previous_focus);
+ 
+   while ((child = gtk_widget_get_first_child (GTK_WIDGET (bar))))
+     gtk_widget_unparent (child);
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 0c1f6d4adaa61c9afde6d460ecdf2ecc7174c951..20deacc3fe022e6e1c9b465d121ff84b5e96d157 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -18,6 +18,98 @@ static const char menu[] =
+   "</menu>"
+ "</interface>";
+ 
++static GtkWidget *
++open_popover (GtkWidget *parent,
++              GtkWidget *child)
++{
++  GtkWidget *popover = gtk_popover_new ();
++
++  gtk_popover_set_child (GTK_POPOVER (popover), child);
++  gtk_popover_set_autohide (GTK_POPOVER (popover), FALSE);
++  gtk_widget_set_parent (popover, parent);
++  gtk_popover_popup (GTK_POPOVER (popover));
++
++  return popover;
++}
++
++static void
++test_gives_focus_back (void)
++{
++  GtkWidget *window, *box, *first, *second, *outer_box, *outer_button, *outer, *button, *popover;
++  GtkRoot *root;
++
++  first = gtk_button_new ();
++  second = gtk_button_new ();
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_box_append (GTK_BOX (box), first);
++  gtk_box_append (GTK_BOX (box), second);
++  window = gtk_window_new ();
++  root = GTK_ROOT (window);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++
++  outer_button = gtk_button_new ();
++  outer_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_box_append (GTK_BOX (outer_box), gtk_button_new ());
++  gtk_box_append (GTK_BOX (outer_box), outer_button);
++  outer = open_popover (first, outer_box);
++
++  /* The parent can't take the focus */
++  button = gtk_button_new ();
++  g_assert_true (gtk_widget_grab_focus (second));
++  popover = open_popover (box, button);
++  g_assert_true (gtk_widget_grab_focus (button));
++  gtk_popover_popdown (GTK_POPOVER (popover));
++  g_assert_true (gtk_root_get_focus (root) == second);
++
++  /* The focus is in another popover */
++  g_assert_true (gtk_widget_grab_focus (outer_button));
++  gtk_popover_popup (GTK_POPOVER (popover));
++  g_assert_true (gtk_widget_grab_focus (button));
++  gtk_popover_popdown (GTK_POPOVER (popover));
++  g_assert_true (gtk_root_get_focus (root) == outer_button);
++
++  /* The focus has left the popover */
++  gtk_popover_popup (GTK_POPOVER (popover));
++  g_assert_true (gtk_widget_grab_focus (button));
++  g_assert_true (gtk_widget_grab_focus (first));
++  gtk_popover_popdown (GTK_POPOVER (popover));
++  g_assert_true (gtk_root_get_focus (root) == first);
++
++  gtk_widget_unparent (popover);
++  gtk_widget_unparent (outer);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_bar_focus (void)
++{
++  GtkWidget *window, *bar, *first, *second;
++  GMenu *model, *submenu;
++
++  submenu = g_menu_new ();
++  g_menu_append (submenu, "Entry", NULL);
++  model = g_menu_new ();
++  g_menu_append_submenu (model, "First", G_MENU_MODEL (submenu));
++  g_menu_append_submenu (model, "Second", G_MENU_MODEL (submenu));
++  bar = gtk_popover_menu_bar_new_from_model (G_MENU_MODEL (model));
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), bar);
++  gtk_window_present (GTK_WINDOW (window));
++
++  first = gtk_widget_get_first_child (bar);
++  second = gtk_widget_get_next_sibling (first);
++  g_assert_true (gtk_widget_grab_focus (first));
++  g_assert_true (gtk_widget_activate (first));
++  g_assert_true (gtk_widget_child_focus (bar, GTK_DIR_RIGHT));
++  gtk_popover_popdown (GTK_POPOVER (gtk_widget_get_last_child (second)));
++  g_assert_true (gtk_root_get_focus (GTK_ROOT (window)) == second);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (model);
++  g_object_unref (submenu);
++}
++
+ static void
+ test_set_model (void)
+ {
+@@ -881,6 +973,8 @@ main (int argc, char *argv[])
+ {
+   gtk_test_init (&argc, &argv);
+ 
++  g_test_add_func ("/popover/gives-focus-back", test_gives_focus_back);
++  g_test_add_func ("/popover/menu-bar/focus", test_bar_focus);
+   g_test_add_func ("/popover/menu/set-model", test_set_model);
+   g_test_add_func ("/popover/menu/change-old-model", test_change_old_model);
+   g_test_add_func ("/popover/menu/iconic-markup", test_iconic_markup);

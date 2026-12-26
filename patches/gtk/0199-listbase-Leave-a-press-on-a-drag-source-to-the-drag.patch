@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:07:41 +0100
+Subject: [PATCH] listbase: Leave a press on a drag source to the drag
+
+GtkDragSource waits a moment after the press before it begins a drag, to
+tell it from a click. In a list with a rubber band, a pointer that moved
+far enough in that time began the rubber band, which then ended the
+gesture of the drag source. Let the list wait while a drag source of the
+pressed item does, and let the drag source begin its drag at the end of
+the wait, when the pointer has already moved far enough.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3238
+Packet: gtk-drag-item-rubber-band
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdragsource.c b/gtk/gtkdragsource.c
+index a649bfb01ce500f1139fdeea5d9c109603b721e4..2fdb9c56352c98ca379c7b18b829c482f32266e7 100644
+--- a/gtk/gtkdragsource.c
++++ b/gtk/gtkdragsource.c
+@@ -179,6 +179,8 @@ static GdkContentProvider *gtk_drag_source_prepare (GtkDragSource *source,
+                                                     double         y);
+ 
+ static void gtk_drag_source_drag_begin (GtkDragSource *source);
++static void gtk_drag_source_update     (GtkGesture       *gesture,
++                                        GdkEventSequence *sequence);
+ 
+ G_DEFINE_TYPE (GtkDragSource, gtk_drag_source, GTK_TYPE_GESTURE_SINGLE);
+ 
+@@ -272,9 +274,16 @@ static gboolean
+ drag_timeout (gpointer user_data)
+ {
+   GtkDragSource *source = user_data;
++  GdkEventSequence *sequence;
+ 
+   source->timeout_id = 0;
+ 
++  /* The pointer may have moved far enough already */
++  sequence = gtk_gesture_single_get_current_sequence (GTK_GESTURE_SINGLE (source));
++  g_object_ref (source);
++  gtk_drag_source_update (GTK_GESTURE (source), sequence);
++  g_object_unref (source);
++
+   return G_SOURCE_REMOVE;
+ }
+ 
+@@ -630,6 +639,19 @@ gtk_drag_source_drag_begin (GtkDragSource *source)
+                     G_CALLBACK (gtk_drag_source_cancel_cb), source);
+ }
+ 
++/*< private >
++ * gtk_drag_source_is_waiting:
++ * @source: a `GtkDragSource`
++ *
++ * Returns whether the pointer is pressed, but not for
++ * long enough to begin a drag.
++ */
++gboolean
++gtk_drag_source_is_waiting (GtkDragSource *source)
++{
++  return source->timeout_id != 0 && gtk_gesture_is_recognized (GTK_GESTURE (source));
++}
++
+ /**
+  * gtk_drag_source_new:
+  *
+diff --git a/gtk/gtkdragsourceprivate.h b/gtk/gtkdragsourceprivate.h
+index 3018b96c91c992fda98dd5c9c1faf6f954b0baaa..36efd0a890367f77372931f56ce2caa06188b0c2 100644
+--- a/gtk/gtkdragsourceprivate.h
++++ b/gtk/gtkdragsourceprivate.h
+@@ -27,5 +27,7 @@ gboolean gtk_drag_check_threshold_double (GtkWidget *widget,
+                                           double     current_x,
+                                           double     current_y);
+ 
++gboolean gtk_drag_source_is_waiting (GtkDragSource *source);
++
+ G_END_DECLS
+ 
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 8cce9f04e9c972f50dcf41435b8d6799a775b2b7..deeb1639348fd814bfcee227a04e144143b5eedc 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -29,6 +29,7 @@
+ #include "gtkdragsourceprivate.h"
+ #include "gtkdropcontrollermotion.h"
+ #include "gtkgesturedrag.h"
++#include "gtkgestureprivate.h"
+ #include "gtkgizmoprivate.h"
+ #include "gtklistitemwidgetprivate.h"
+ #include "gtkmultiselection.h"
+@@ -1973,6 +1974,38 @@ get_selection_modifiers (GtkGesture *gesture,
+ #endif
+ }
+ 
++/* A press on an item with a drag source can still become a drag of the item */
++static gboolean
++gtk_list_base_drag_source_is_waiting (GtkListBase *self,
++                                      GtkGesture  *gesture)
++{
++  GdkEventSequence *sequence;
++  GtkWidget *widget;
++  gboolean waiting = FALSE;
++
++  sequence = gtk_gesture_get_last_updated_sequence (gesture);
++
++  for (widget = gtk_gesture_get_last_target (gesture, sequence);
++       widget != NULL && !waiting;
++       widget = widget == GTK_WIDGET (self) ? NULL : gtk_widget_get_parent (widget))
++    {
++      GListModel *controllers = gtk_widget_observe_controllers (widget);
++
++      for (guint i = 0; i < g_list_model_get_n_items (controllers) && !waiting; i++)
++        {
++          GtkEventController *controller = g_list_model_get_item (controllers, i);
++
++          waiting = GTK_IS_DRAG_SOURCE (controller) &&
++                    gtk_drag_source_is_waiting (GTK_DRAG_SOURCE (controller));
++          g_object_unref (controller);
++        }
++
++      g_object_unref (controllers);
++    }
++
++  return waiting;
++}
++
+ static void
+ gtk_list_base_drag_update (GtkGestureDrag *gesture,
+                            double          offset_x,
+@@ -1989,6 +2022,9 @@ gtk_list_base_drag_update (GtkGestureDrag *gesture,
+       if (!gtk_drag_check_threshold_double (GTK_WIDGET (self), 0, 0, offset_x, offset_y))
+         return;
+ 
++      if (gtk_list_base_drag_source_is_waiting (self, GTK_GESTURE (gesture)))
++        return;
++
+       gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+       gtk_list_base_start_rubberband (self, start_x, start_y);
+     }
+diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
+index 33abe0ef0375e40bc76d37a6497ee0fb34eeb2a3..8ab13e1897ff97c8739cb10611b09e75398d7e04 100644
+--- a/testsuite/gtk/gestures.c
++++ b/testsuite/gtk/gestures.c
+@@ -1530,6 +1530,100 @@ test_multitouch_interaction (void)
+   g_string_free (str, TRUE);
+ }
+ 
++static void
++setup_drag_item (GtkSignalListItemFactory *factory,
++                 GtkListItem              *item,
++                 GtkEventController       *source)
++{
++  GtkWidget *child = gtk_label_new ("Item");
++
++  gtk_widget_set_size_request (child, 100, 100);
++  gtk_widget_add_controller (child, g_object_ref (source));
++  gtk_list_item_set_child (item, child);
++}
++
++static GdkContentProvider *
++count_prepare (GtkDragSource *source,
++               double         x,
++               double         y,
++               int           *count)
++{
++  *count += 1;
++
++  return NULL;
++}
++
++static gboolean
++has_rubberband (GtkWidget *view)
++{
++  GtkWidget *child;
++
++  for (child = gtk_widget_get_first_child (view); child; child = gtk_widget_get_next_sibling (child))
++    {
++      if (g_str_equal (gtk_widget_get_css_name (child), "rubberband"))
++        return TRUE;
++    }
++
++  return FALSE;
++}
++
++static void
++set_done (gpointer data)
++{
++  gboolean *done = data;
++
++  *done = TRUE;
++}
++
++static void
++test_drag_item_with_rubberband (void)
++{
++  GtkWidget *window, *view, *child;
++  GtkStringList *list;
++  GtkListItemFactory *factory;
++  GtkGesture *source;
++  graphene_point_t point;
++  double x, y;
++  gboolean done = FALSE;
++  int n_prepared = 0;
++
++  source = GTK_GESTURE (gtk_drag_source_new ());
++  g_signal_connect (source, "prepare", G_CALLBACK (count_prepare), &n_prepared);
++  factory = gtk_signal_list_item_factory_new ();
++  g_signal_connect (factory, "setup", G_CALLBACK (setup_drag_item), source);
++
++  list = gtk_string_list_new ((const char *[]) { "Item", NULL });
++  view = gtk_list_view_new (GTK_SELECTION_MODEL (gtk_multi_selection_new (G_LIST_MODEL (list))), factory);
++  gtk_list_view_set_enable_rubberband (GTK_LIST_VIEW (view), TRUE);
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 200, 200);
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  show_toplevel (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  child = gtk_event_controller_get_widget (GTK_EVENT_CONTROLLER (source));
++  g_assert_true (gtk_widget_compute_point (child, window, &GRAPHENE_POINT_INIT (10, 10), &point));
++
++  gtk_native_get_surface_transform (GTK_NATIVE (window), &x, &y);
++
++  /* The pointer moves far enough right after the press */
++  point_update (&mouse_state, window, x + point.x, y + point.y);
++  point_press (&mouse_state, window, 1);
++  point_update (&mouse_state, window, x + point.x + 60, y + point.y + 60);
++  g_assert_false (has_rubberband (view));
++  g_assert_cmpint (n_prepared, ==, 0);
++
++  g_timeout_add_once (300, set_done, &done);
++  while (!done)
++    g_main_context_iteration (NULL, TRUE);
++  g_assert_cmpint (n_prepared, ==, 1);
++  g_assert_false (has_rubberband (view));
++
++  point_release (&mouse_state, 1);
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (source);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1544,6 +1638,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/gestures/claim/early-capture", test_early_claim_capture);
+   g_test_add_func ("/gestures/claim/late-capture", test_late_claim_capture);
+   g_test_add_func ("/gestures/group", test_group);
++  g_test_add_func ("/gestures/drag/item-with-rubberband", test_drag_item_with_rubberband);
+ #if 0
+   g_test_add_func ("/gestures/grabs/gestures-outside-grab", test_gestures_outside_grab);
+   g_test_add_func ("/gestures/grabs/gestures-inside-grab", test_gestures_inside_grab);

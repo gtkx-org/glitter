@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:15:07 +0100
+Subject: [PATCH] popover: Allow removing the popover when it closes
+
+Closing a popover also closes the popovers it is in, and then looks for
+the widget that takes the focus. Keep these widgets until that is done,
+so that a handler of GtkPopover::closed can remove them.
+
+Packet: gtk-popover-removed-when-closed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpopover.c b/gtk/gtkpopover.c
+index 36c3737da78a24236663e204fe43637693a8cd47..b6fc99612ea12e7f8dc7feafb3b1143c28f14e1c 100644
+--- a/gtk/gtkpopover.c
++++ b/gtk/gtkpopover.c
+@@ -2462,11 +2462,14 @@ gtk_popover_popup (GtkPopover *popover)
+   gtk_widget_set_visible (GTK_WIDGET (popover), TRUE);
+ }
+ 
++/* Takes the parent that the popover had before it closed. A handler
++ * of GtkPopover::closed can remove any of these widgets.
++ */
+ static void
+-cascade_popdown (GtkPopover *popover)
++cascade_popdown (GtkPopover *popover,
++                 GtkWidget  *parent)
+ {
+-  GtkWidget *parent;
+-  GtkWidget *new_focus;
++  GtkWidget *new_focus = NULL;
+   GtkWidget *focus;
+   GtkRoot *root;
+ 
+@@ -2474,8 +2477,9 @@ cascade_popdown (GtkPopover *popover)
+   if (!gtk_popover_get_autohide (popover))
+     return;
+ 
+-  parent = gtk_widget_get_parent (GTK_WIDGET (popover));
+-  new_focus = parent;
++  g_set_object (&new_focus, parent);
++  if (parent)
++    g_object_ref (parent);
+ 
+   while (parent)
+     {
+@@ -2484,21 +2488,25 @@ cascade_popdown (GtkPopover *popover)
+           if (!gtk_popover_get_cascade_popdown (GTK_POPOVER (parent)))
+             break;
+ 
+-          new_focus = gtk_widget_get_parent (parent);
++          g_set_object (&new_focus, gtk_widget_get_parent (parent));
+           gtk_widget_set_visible (parent, FALSE);
++          g_set_object (&parent, new_focus);
+         }
+-
+-      parent = gtk_widget_get_parent (parent);
++      else
++        g_set_object (&parent, gtk_widget_get_parent (parent));
+     }
+ 
+   root = new_focus ? gtk_widget_get_root (new_focus) : NULL;
+-  if (root == NULL)
+-    return;
++  if (root != NULL)
++    {
++      /* The focus has not gone back when the widget that had it is gone */
++      focus = gtk_root_get_focus (root);
++      if (focus == NULL || !gtk_widget_get_mapped (focus))
++        gtk_widget_grab_focus (new_focus);
++    }
+ 
+-  /* The focus has not gone back when the widget that had it is gone */
+-  focus = gtk_root_get_focus (root);
+-  if (focus == NULL || !gtk_widget_get_mapped (focus))
+-    gtk_widget_grab_focus (new_focus);
++  g_clear_object (&parent);
++  g_clear_object (&new_focus);
+ }
+ 
+ /**
+@@ -2513,14 +2521,22 @@ cascade_popdown (GtkPopover *popover)
+ void
+ gtk_popover_popdown (GtkPopover *popover)
+ {
++  GtkWidget *parent = NULL;
++
+   g_return_if_fail (GTK_IS_POPOVER (popover));
+ 
+   if (!gtk_widget_get_visible (GTK_WIDGET (popover)))
+     return;
+ 
++  g_object_ref (popover);
++  g_set_object (&parent, gtk_widget_get_parent (GTK_WIDGET (popover)));
++
+   gtk_widget_set_visible (GTK_WIDGET (popover), FALSE);
+ 
+-  cascade_popdown (popover);
++  cascade_popdown (popover, parent);
++
++  g_clear_object (&parent);
++  g_object_unref (popover);
+ }
+ 
+ GtkWidget *
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index c420599c2881bdf9913504d450fce38a5fbe35db..9137108a8b3452aa530173eab15276394da64fdc 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -110,6 +110,33 @@ test_bar_focus (void)
+   g_object_unref (submenu);
+ }
+ 
++static void
++test_removed_when_closed (void)
++{
++  GtkWidget *window, *button, *outer_button, *outer, *popover;
++
++  button = gtk_button_new ();
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), button);
++  gtk_window_present (GTK_WINDOW (window));
++
++  outer_button = gtk_button_new ();
++  outer = open_popover (button, outer_button);
++  gtk_popover_set_cascade_popdown (GTK_POPOVER (outer), TRUE);
++  popover = open_popover (outer_button, gtk_label_new (NULL));
++  gtk_popover_set_autohide (GTK_POPOVER (popover), TRUE);
++  g_signal_connect (outer, "closed", G_CALLBACK (gtk_widget_unparent), NULL);
++  g_signal_connect (popover, "closed", G_CALLBACK (gtk_widget_unparent), NULL);
++  g_object_add_weak_pointer (G_OBJECT (outer), (gpointer *) &outer);
++  g_object_add_weak_pointer (G_OBJECT (popover), (gpointer *) &popover);
++
++  gtk_popover_popdown (GTK_POPOVER (popover));
++  g_assert_null (popover);
++  g_assert_null (outer);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_set_model (void)
+ {
+@@ -1063,6 +1090,7 @@ main (int argc, char *argv[])
+ 
+   g_test_add_func ("/popover/gives-focus-back", test_gives_focus_back);
+   g_test_add_func ("/popover/menu-bar/focus", test_bar_focus);
++  g_test_add_func ("/popover/removed-when-closed", test_removed_when_closed);
+   g_test_add_func ("/popover/menu/set-model", test_set_model);
+   g_test_add_func ("/popover/menu/change-old-model", test_change_old_model);
+   g_test_add_func ("/popover/menu/iconic-markup", test_iconic_markup);
