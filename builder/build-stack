@@ -69,6 +69,7 @@ build_libjpeg-turbo() {
   make -C /work/build/libjpeg-turbo -j "$jobs" install
 }
 
+build_protobuf-c() { with_configure protobuf-c --disable-protoc; }
 build_lz4() {
   unpack lz4
   make -C /work/src/lz4/lib -j "$jobs" install PREFIX=$deps BUILD_SHARED=no
@@ -157,6 +158,20 @@ build_vte() {
   with_meson vte vte $prefix -Dgtk3=false -Dgir=true -Dvapi=false -Ddocs=false -Dapp=false -Dglade=false -Dterminfo=false \
     -Dicu=false -Dcpp_link_args=-Wl,--exclude-libs,liblz4.a:libpcre2-8.a:libsimdutf.a:libfmt.a
 }
+build_json-glib() {
+  with_meson json-glib json-glib $prefix -Dintrospection=disabled -Ddocumentation=disabled -Dtests=false -Dconformance=false \
+    -Dnls=disabled -Dinstalled_tests=false
+}
+# Its translations are the system's, as GLib's are
+build_libsoup() {
+  with_meson libsoup libsoup $prefix --localedir=/usr/share/locale -Dgssapi=disabled -Dntlm=disabled -Dbrotli=disabled \
+    -Dtls_check=false -Dintrospection=disabled -Dvapi=disabled -Ddocs=disabled -Dtests=false -Dsysprof=disabled
+}
+# It includes <cairo/cairo.h>, which Cairo's own flags do not cover
+build_libshumate() {
+  CFLAGS="$CFLAGS -I$prefix/include" with_meson libshumate libshumate $prefix -Dgir=true -Dvapi=false -Dgtk_doc=false -Dsysprof=disabled \
+    -Dc_link_args=-Wl,--exclude-libs,libprotobuf-c.a
+}
 
 build_loader() {
   local version
@@ -166,9 +181,9 @@ build_loader() {
 }
 
 all=(
-  libffi pcre2 libxml2 libyaml lz4 libjpeg-turbo tiff freetype fribidi pixman glib-headers-bootstrap gobject-introspection
+  libffi pcre2 libxml2 libyaml lz4 protobuf-c libjpeg-turbo tiff freetype fribidi pixman glib-headers-bootstrap gobject-introspection
   glib-headers glib wayland wayland-protocols fontconfig harfbuzz graphene gdk-pixbuf cairo pango gstreamer
-  gst-plugins-base gst-plugins-bad gtk libxmlb appstream libadwaita gtksourceview vte loader
+  gst-plugins-base gst-plugins-bad gtk libxmlb appstream libadwaita gtksourceview vte json-glib libsoup libshumate loader
 )
 [ $# -gt 0 ] || set -- "${all[@]}"
 mkdir -p /work/logs

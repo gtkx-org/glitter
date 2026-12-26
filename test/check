@@ -34,7 +34,8 @@ done
 # Only the test application prints what it finds
 is_ready() {
   [ "$command" != /usr/bin/glitter-probe ] ||
-    { grep -q '^the ellipsis' /tmp/application.log && grep -q '^the terminal .* a command$' /tmp/application.log; }
+    { grep -q '^the ellipsis' /tmp/application.log && grep -q '^the terminal .* a command$' /tmp/application.log &&
+      grep -q '^the map .* a tile$' /tmp/application.log && grep -q '^the map .* connection$' /tmp/application.log; }
 }
 
 # Start it with every symbol bound at once, to find those that the system lacks, and then as users start it
@@ -75,7 +76,11 @@ for bind_now in 1 ""; do
     echo "carries a VTE that loses output or takes an encoding that it does not support"
     exit 1
   fi
-  if grep CRITICAL /tmp/application.log; then exit 1; fi
+  if grep -q '^the map misses' /tmp/application.log; then
+    echo "carries a libshumate that does not download a tile or loses the protocol of an HTTPS connection"
+    exit 1
+  fi
+  if grep -E 'CRITICAL|invalid property id' /tmp/application.log; then exit 1; fi
 
   kill "$(cut -d/ -f3 <<< "$maps")"
   wait $! || true

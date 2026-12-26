@@ -35,15 +35,21 @@ NOTICE
   } > "$folder/$file"
 }
 
+# stage_groups <list> <folder>: copy the libraries that a list in loader/ names, each group into a folder of its own
+stage_groups() {
+  local group libraries library from
+  sed -n 's/^GROUP (\([a-z]*\), [0-9]*, \(.*\))$/\1 \2/p' "/glitter/loader/$1" | tr -d '",' | while read -r group libraries; do
+    mkdir "$2/$group"
+    from=$prefix
+    [ "$group" = glib ] && from=/opt/glib
+    for library in $libraries; do cp -L "$from/lib/$library" "$2/$group/"; done
+  done
+}
+
 rm -rf /work/stage /work/dist
 mkdir -p "$root/lib" "$root/share/glib-2.0/schemas" "$root/share/gtk-4.0" "$root/licenses" /work/dist
 
-sed -n 's/^GROUP (\([a-z]*\), [0-9]*, \(.*\))$/\1 \2/p' /glitter/loader/groups.def | tr -d '",' | while read -r group libraries; do
-  mkdir "$root/lib/$group"
-  from=$prefix
-  [ "$group" = glib ] && from=/opt/glib
-  for library in $libraries; do cp -L "$from/lib/$library" "$root/lib/$group/"; done
-done
+stage_groups groups.def "$root/lib"
 cp /opt/glib/libexec/gio-launch-desktop "$root/lib/glib/"
 cp -L $prefix/lib/libgtk-4.so.1 $prefix/lib/libadwaita-1.so.0 "$root/lib/"
 (cd $prefix/lib && cp --parents gtk-4.0/4.0.0/libmedia-gstreamer.so "$root/lib/")
@@ -56,7 +62,7 @@ cp -r $prefix/share/gtk-4.0/emoji "$root/share/gtk-4.0/"
 (cd $prefix/share && find locale \( -name gtk40.mo -o -name libadwaita.mo \) -exec cp --parents {} "$root/share/" \;)
 
 cp /glitter/VERSION /glitter/depends.json "$root/"
-mapfile -t components < <(jq -r 'to_entries[] | select(.value.license) | .key' /glitter/sources.json | grep -vxE 'gtksourceview|vte|lz4')
+mapfile -t components < <(jq -r 'to_entries[] | select(.value.license) | .key' /glitter/sources.json | grep -vxE 'gtksourceview|vte|lz4|libshumate|libsoup|json-glib|protobuf-c')
 write_notice "$root" NOTICE "Glitter $version contains the free software below, in part modified. The license texts are in licenses/.
 
 GTK, libadwaita, GLib, Pango, Cairo, FriBidi, AppStream and libxmlb are covered by the GNU Lesser General Public
@@ -96,9 +102,16 @@ and vte_get_encodings() lists none.
 VTE is covered by the GNU Lesser General Public License, version 3. You may replace the library in lib/ with a modified
 version of your own. The sources of fmt, simdutf and fast_float, which it contains, are in VTE's source archive." lz4 pcre2
 
+stage_optional libshumate libshumate-1.0.so.1 Shumate-1.0 shumate1 "libshumate in Glitter $version contains the free software below, in part modified. The license texts are in licenses/.
+
+libshumate, libsoup and json-glib are covered by the GNU Lesser General Public License. You may replace the libraries in
+lib/ with modified versions of your own." libsoup json-glib protobuf-c
+stage_groups libshumate.def "/work/stage/$name-libshumate/lib"
+strip --strip-unneeded "/work/stage/$name-libshumate/lib"/{json,soup}/*
+
 chmod -R u=rwX,go=rX /work/stage
 cd /work/stage
-for folder in "$name" "$name-gir" "$name-gtksourceview" "$name-vte"; do
+for folder in "$name" "$name-gir" "$name-gtksourceview" "$name-vte" "$name-libshumate"; do
   tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:?}" --owner=0 --group=0 --numeric-owner -cJf "/work/dist/$folder.tar.xz" "$folder"
   (cd /work/dist && sha256sum "$folder.tar.xz" > "$folder.tar.xz.sha256")
 done

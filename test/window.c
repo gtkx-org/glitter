@@ -1,7 +1,8 @@
 /* A window with the widgets that need Glitter's own data: settings schemas, emoji, translations and the schema of
- * GtkSourceView's language files. A terminal runs a command in it. */
+ * GtkSourceView's language files. A terminal runs a command in it, and a map downloads tiles. */
 #include <adwaita.h>
 #include <gtksourceview/gtksource.h>
+#include <shumate/shumate.h>
 #include <vte/vte.h>
 
 static void
@@ -76,6 +77,73 @@ new_terminal (void)
   return widget;
 }
 
+static gboolean
+serve_tile (GThreadedSocketService *service, GSocketConnection *connection)
+{
+  const char *response = "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nglitter";
+  char request[4096];
+
+  g_input_stream_read (g_io_stream_get_input_stream (G_IO_STREAM (connection)), request, sizeof request, NULL, NULL);
+  g_output_stream_write_all (g_io_stream_get_output_stream (G_IO_STREAM (connection)), response, strlen (response),
+                             NULL, NULL, NULL);
+
+  return TRUE;
+}
+
+/* The client has to speak the protocol that the connection agreed on. The system's glib-networking tells it which. The
+ * connection stays open without an answer, or else the client tries again. */
+static gboolean
+serve_https (GThreadedSocketService *service, GSocketConnection *connection, GObject *source, GTlsCertificate *certificate)
+{
+  const char *protocols[] = { "h2", NULL };
+  GIOStream *stream = g_tls_server_connection_new (G_IO_STREAM (connection), certificate, NULL);
+  char request[4] = "", *agreed;
+
+  g_object_set (stream, "advertised-protocols", protocols, NULL);
+  g_input_stream_read_all (g_io_stream_get_input_stream (stream), request, 3, NULL, NULL, NULL);
+  g_object_get (stream, "negotiated-protocol", &agreed, NULL);
+  g_print ("the map %s the protocol of its HTTPS connection\n",
+           g_str_equal (request, agreed ? "PRI" : "GET") ? "speaks" : "misses");
+  g_free (agreed);
+
+  return TRUE;
+}
+
+static ShumateDataSourceRequest *
+request_tile (const char *scheme, GCallback serve, gpointer data)
+{
+  GSocketService *service = g_threaded_socket_service_new (1);
+  guint16 port = g_socket_listener_add_any_inet_port (G_SOCKET_LISTENER (service), NULL, NULL);
+  char *url = g_strdup_printf ("%s://localhost:%d/{z}/{x}/{y}", scheme, port);
+  ShumateDataSource *source = SHUMATE_DATA_SOURCE (shumate_tile_downloader_new (url));
+
+  g_signal_connect (service, "run", serve, data);
+  g_free (url);
+
+  return shumate_data_source_start_request (source, 0, 0, 0, NULL);
+}
+
+static void
+on_tile_downloaded (ShumateDataSourceRequest *request)
+{
+  GBytes *tile = shumate_data_source_request_get_data (request);
+
+  g_print ("the map %s a tile\n", tile && g_bytes_get_size (tile) == 7 ? "downloads" : "misses");
+}
+
+static GtkWidget *
+new_map (void)
+{
+  const char *file = "/usr/lib/glitter-probe/localhost.pem";
+
+  g_signal_connect (request_tile ("http", G_CALLBACK (serve_tile), NULL), "notify::completed",
+                    G_CALLBACK (on_tile_downloaded), NULL);
+  g_tls_backend_set_default_database (g_tls_backend_get_default (), g_tls_file_database_new (file, NULL));
+  request_tile ("https", G_CALLBACK (serve_https), g_tls_certificate_new_from_file (file, NULL));
+
+  return GTK_WIDGET (shumate_simple_map_new ());
+}
+
 static void
 activate (GtkApplication *app)
 {
@@ -90,6 +158,7 @@ activate (GtkApplication *app)
   gtk_box_append (GTK_BOX (box), gtk_video_new_for_filename ("/etc/os-release"));
   gtk_box_append (GTK_BOX (box), new_source_view ());
   gtk_box_append (GTK_BOX (box), new_terminal ());
+  gtk_box_append (GTK_BOX (box), new_map ());
   gtk_widget_set_parent (gtk_emoji_chooser_new (), entry);
   adw_application_window_set_content (ADW_APPLICATION_WINDOW (window), box);
   gtk_window_present (GTK_WINDOW (window));

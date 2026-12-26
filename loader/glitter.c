@@ -18,14 +18,30 @@ typedef struct
   const char *libraries[6];
 } Group;
 
-static const Group groups[] = {
 #define GROUP(name, minimum, ...) { #name, minimum, { __VA_ARGS__ } },
+
+static const Group groups[] = {
 #include "groups.def"
-#undef GROUP
 };
 
-/* Libraries that have an archive of their own. An application that needs one unpacks it over the main archive. */
-static const char *const optional_libraries[] = { "libgtksourceview-5.so.0", "libvte-2.91-gtk4.so.0" };
+static const Group libshumate_groups[] = {
+#include "libshumate.def"
+};
+
+#undef GROUP
+
+/* Libraries that have an archive of their own, with the groups that only they need. An application that needs one
+ * unpacks it over the main archive. */
+static const struct
+{
+  const char *name;
+  const Group *groups;
+  size_t n_groups;
+} optional_libraries[] = {
+  { "libgtksourceview-5.so.0", NULL, 0 },
+  { "libvte-2.91-gtk4.so.0", NULL, 0 },
+  { "libshumate-1.0.so.1", libshumate_groups, N_ELEMENTS (libshumate_groups) },
+};
 
 static const char *const system_dirs[] = { "/usr/lib/" MULTIARCH, "/usr/lib64" };
 
@@ -114,6 +130,23 @@ open_library (const char *folder, const char *library)
   return handle != NULL;
 }
 
+static int
+open_groups (const char *libdir, const Group *list, size_t n_groups)
+{
+  for (size_t i = 0; i < n_groups; i++)
+    if (is_carried (&list[i]))
+      {
+        char *folder = join (libdir, list[i].name);
+
+        for (const char *const *library = list[i].libraries; *library; library++)
+          if (!open_library (folder, *library))
+            return 0;
+        free (folder);
+      }
+
+  return 1;
+}
+
 /* Returns the folder that holds a file, or an empty string when the file is gone. */
 static char *
 folder_of (const char *file)
@@ -150,7 +183,7 @@ own_copy (void)
 
 /* Opens a library that the copy or the application's own one has. A shared copy may lack one that the application needs. */
 static int
-open_optional_library (const char *root, const char *own, const char *library)
+open_optional_library (const char *root, const char *own, const char *library, const Group *list, size_t n_groups)
 {
   const char *const copies[] = { root, own };
 
@@ -159,7 +192,7 @@ open_optional_library (const char *root, const char *own, const char *library)
       char *libdir = join (copies[i], "lib");
       char *path = join (libdir, library);
       int found = access (path, F_OK) == 0;
-      int opened = found && open_library (libdir, library);
+      int opened = found && open_groups (libdir, list, n_groups) && open_library (libdir, library);
 
       free (path);
       free (libdir);
@@ -183,23 +216,14 @@ glitter_open (void)
     return "Glitter does not find its libraries";
   libdir = join (root, "lib");
 
-  for (size_t i = 0; i < N_ELEMENTS (groups); i++)
-    if (is_carried (&groups[i]))
-      {
-        char *folder = join (libdir, groups[i].name);
-
-        for (const char *const *library = groups[i].libraries; *library; library++)
-          if (!open_library (folder, *library))
-            return dlerror ();
-        free (folder);
-      }
-
-  if (!open_library (libdir, "libgtk-4.so.1") || !open_library (libdir, "libadwaita-1.so.0"))
+  if (!open_groups (libdir, groups, N_ELEMENTS (groups)) || !open_library (libdir, "libgtk-4.so.1") ||
+      !open_library (libdir, "libadwaita-1.so.0"))
     return dlerror ();
   free (libdir);
 
   for (size_t i = 0; i < N_ELEMENTS (optional_libraries); i++)
-    if (!open_optional_library (root, own, optional_libraries[i]))
+    if (!open_optional_library (root, own, optional_libraries[i].name, optional_libraries[i].groups,
+                                optional_libraries[i].n_groups))
       return dlerror ();
   free (own);
 

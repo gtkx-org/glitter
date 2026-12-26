@@ -33,12 +33,29 @@ const foldersOf = (root, executable) => {
     return foldersIn(stdout);
 };
 
-const optionalLibraries = ["libgtksourceview-5.so", "libvte-2.91-gtk4.so"];
+const optionalLibraries = [
+    { library: "libgtksourceview-5.so", file: "libgtksourceview-5.so.0" },
+    { library: "libvte-2.91-gtk4.so", file: "libvte-2.91-gtk4.so.0" },
+    { library: "libshumate-1.0.so", file: "libshumate-1.0.so.1" },
+];
+
+const libshumateLibraries = [
+    { library: "libjson-glib-1.0.so", file: "libjson-glib-1.0.so.0", group: "json" },
+    { library: "libsoup-3.0.so", file: "libsoup-3.0.so.0", group: "soup" },
+];
 
 const removeOptionalLibraries = (root) => {
-    for (const library of optionalLibraries) {
-        rmSync(`${root}/lib/${library}.0`);
+    for (const { file } of optionalLibraries) {
+        rmSync(`${root}/lib/${file}`);
     }
+    for (const { group } of libshumateLibraries) {
+        rmSync(`${root}/lib/${group}`, { recursive: true });
+    }
+};
+
+const hideSystemLibrary = (t, file) => {
+    renameSync(`${system}/${file}`, `${system}/${file}.moved`);
+    t.after(() => renameSync(`${system}/${file}.moved`, `${system}/${file}`));
 };
 
 const unpackLoader = () => {
@@ -71,9 +88,7 @@ test("carries a library that is too old on the system", () => {
 });
 
 test("carries a whole group when the system has only a part of it", (t) => {
-    const missing = `${system}/libcairo-script-interpreter.so.2`;
-    renameSync(missing, `${missing}.moved`);
-    t.after(() => renameSync(`${missing}.moved`, missing));
+    hideSystemLibrary(t, "libcairo-script-interpreter.so.2");
     const folders = foldersOf(own);
     assert.equal(folders.get("libcairo.so"), `${own}/lib/cairo`);
     assert.equal(folders.get("libcairo-gobject.so"), `${own}/lib/cairo`);
@@ -86,14 +101,14 @@ test("prefers a shared copy of the same release", () => {
     assert.equal(folders.get("libwayland-client.so"), `${shared}/lib/wayland`);
 });
 
-for (const library of optionalLibraries) {
+for (const { library, file } of optionalLibraries) {
     test(`opens ${library} when it is in the copy`, () => {
         assert.equal(foldersOf(own).get(library), `${own}/lib`);
     });
 
     test(`does not open ${library} when it is not in the copy`, () => {
         cpSync(own, copy, { recursive: true });
-        rmSync(`${copy}/lib/${library}.0`);
+        rmSync(`${copy}/lib/${file}`);
         assert.equal(foldersOf(copy).has(library), false);
     });
 
@@ -104,7 +119,7 @@ for (const library of optionalLibraries) {
 
     test(`opens the application's ${library} when the shared copy has none`, () => {
         cpSync(own, shared, { recursive: true });
-        rmSync(`${shared}/lib/${library}.0`);
+        rmSync(`${shared}/lib/${file}`);
         const folders = foldersOf(own);
         assert.equal(folders.get("libgtk-4.so"), `${shared}/lib`);
         assert.equal(folders.get(library), `${own}/lib`);
@@ -112,8 +127,35 @@ for (const library of optionalLibraries) {
 
     test(`throws when ${library} does not open`, () => {
         cpSync(own, copy, { recursive: true });
-        writeFileSync(`${copy}/lib/${library}.0`, "");
+        writeFileSync(`${copy}/lib/${file}`, "");
         assert.notEqual(run(copy, "").status, 0);
+    });
+}
+
+for (const { library, file, group } of libshumateLibraries) {
+    test(`uses the system's ${library} for libshumate`, () => {
+        assert.equal(foldersOf(own).get(library), system);
+    });
+
+    test(`carries ${library} for libshumate when the system has none`, (t) => {
+        hideSystemLibrary(t, file);
+        assert.equal(foldersOf(own).get(library), `${own}/lib/${group}`);
+    });
+
+    test(`carries ${library} from the copy that has libshumate`, (t) => {
+        hideSystemLibrary(t, file);
+        cpSync(own, shared, { recursive: true });
+        removeOptionalLibraries(shared);
+        const folders = foldersOf(own);
+        assert.equal(folders.get("libgtk-4.so"), `${shared}/lib`);
+        assert.equal(folders.get(library), `${own}/lib/${group}`);
+    });
+
+    test(`does not open ${library} without libshumate`, (t) => {
+        hideSystemLibrary(t, file);
+        cpSync(own, copy, { recursive: true });
+        rmSync(`${copy}/lib/libshumate-1.0.so.1`);
+        assert.equal(foldersOf(copy).has(library), false);
     });
 }
 

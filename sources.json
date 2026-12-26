@@ -49,6 +49,17 @@
       "subprojects/fast_float/LICENSE-BOOST"
     ]
   },
+  "libshumate": {
+    "version": "1.6.4",
+    "url": "https://download.gnome.org/sources/libshumate/1.6/libshumate-1.6.4.tar.xz",
+    "sha256": "5148bcf4392315b00c360a9223d9f3e899b4aacdbc208d9723da0eb617dae69a",
+    "git": "https://gitlab.gnome.org/GNOME/libshumate.git",
+    "tag": "1.6.4",
+    "license": "LGPL-2.1-or-later",
+    "licenseFiles": [
+      "COPYING"
+    ]
+  },
   "glib": {
     "version": "2.88.4",
     "url": "https://download.gnome.org/sources/glib/2.88/glib-2.88.4.tar.xz",
@@ -231,6 +242,33 @@
     "license": "BSD-2-Clause",
     "licenseFiles": [
       "lib/LICENSE"
+    ]
+  },
+  "libsoup": {
+    "version": "3.6.6",
+    "url": "https://download.gnome.org/sources/libsoup/3.6/libsoup-3.6.6.tar.xz",
+    "sha256": "51ed0ae06f9d5a40f401ff459e2e5f652f9a510b7730e1359ee66d14d4872740",
+    "license": "LGPL-2.0-or-later",
+    "licenseFiles": [
+      "COPYING"
+    ]
+  },
+  "json-glib": {
+    "version": "1.10.8",
+    "url": "https://download.gnome.org/sources/json-glib/1.10/json-glib-1.10.8.tar.xz",
+    "sha256": "55c5c141a564245b8f8fbe7698663c87a45a7333c2a2c56f06f811ab73b212dd",
+    "license": "LGPL-2.1-or-later",
+    "licenseFiles": [
+      "COPYING"
+    ]
+  },
+  "protobuf-c": {
+    "version": "1.5.2",
+    "url": "https://github.com/protobuf-c/protobuf-c/releases/download/v1.5.2/protobuf-c-1.5.2.tar.gz",
+    "sha256": "e2c86271873a79c92b58fef7ebf8de1aa0df4738347a8bd5d4e65a80a16d0d24",
+    "license": "BSD-2-Clause",
+    "licenseFiles": [
+      "LICENSE"
     ]
   },
   "libjpeg-turbo": {
