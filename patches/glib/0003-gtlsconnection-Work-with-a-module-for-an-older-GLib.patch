@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 04:28:14 +0100
+Subject: [PATCH] gtlsconnection: Work with a module for an older GLib
+
+glib-networking belongs to the system. Before 2.70 it reports the
+negotiated protocol only through the property, so the function returned
+NULL and libsoup used HTTP/1 on a connection that had agreed on HTTP/2.
+Each connection also logged a warning for every property that the module
+does not have.
+
+Forwarded: not-needed
+
+diff --git a/gio/gtlsconnection.c b/gio/gtlsconnection.c
+index b11f452d43e9d1ccc77d650b9a198cabe38b7f9a..2fe0a040dff83c635124b41da145b18f06b3c880 100644
+--- a/gio/gtlsconnection.c
++++ b/gio/gtlsconnection.c
+@@ -384,13 +384,13 @@ g_tls_connection_init (GTlsConnection *conn)
+ {
+ }
+ 
++/* The module may be for an older GLib and lack a property, which then keeps its default value. */
+ static void
+ g_tls_connection_get_property (GObject    *object,
+ 			       guint       prop_id,
+ 			       GValue     *value,
+ 			       GParamSpec *pspec)
+ {
+-  G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+ }
+ 
+ static void
+@@ -399,7 +399,6 @@ g_tls_connection_set_property (GObject      *object,
+ 			       const GValue *value,
+ 			       GParamSpec   *pspec)
+ {
+-  G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+ }
+ 
+ /**
+@@ -860,7 +859,17 @@ g_tls_connection_get_negotiated_protocol (GTlsConnection *conn)
+ 
+   class = G_TLS_CONNECTION_GET_CLASS (conn);
+   if (class->get_negotiated_protocol == NULL)
+-    return NULL;
++    {
++      gchar *protocol = NULL;
++      const gchar *interned;
++
++      /* A module for a GLib before 2.70 only has the property */
++      g_object_get (conn, "negotiated-protocol", &protocol, NULL);
++      interned = g_intern_string (protocol);
++      g_free (protocol);
++
++      return interned;
++    }
+ 
+   return class->get_negotiated_protocol (conn);
+ }

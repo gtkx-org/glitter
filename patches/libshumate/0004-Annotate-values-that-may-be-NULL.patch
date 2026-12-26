@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 04:07:39 +0100
+Subject: [PATCH] Annotate values that may be NULL
+
+shumate_tile_set_paintable() removes the paintable of a tile for NULL, and
+shumate_file_cache_get_tile_finish() returns NULL for a tile that is not in
+the cache.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1756
+Packet: libshumate-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/shumate/shumate-file-cache.c b/shumate/shumate-file-cache.c
+index 2fc37e5567409e2d49bb53f8ddf2f1574213ec5c..b6815503f3e4377d288714ce95a8eb3a28618550 100644
+--- a/shumate/shumate-file-cache.c
++++ b/shumate/shumate-file-cache.c
+@@ -894,7 +894,7 @@ on_get_tile_file_loaded (GObject      *source_object,
+  *
+  * @etag will be set to the data's ETag, if present.
+  *
+- * Returns: a #GBytes containing the tile data, or %NULL if the tile was not in
++ * Returns: (nullable): a #GBytes containing the tile data, or %NULL if the tile was not in
+  * the cache or an error occurred
+  */
+ GBytes *
+diff --git a/shumate/shumate-tile.c b/shumate/shumate-tile.c
+index f214017372c258eba57c5bad06c64a6ab0ce6fe5..04d8af606d4aebb5bc10aced74c526b10f588d7c 100644
+--- a/shumate/shumate-tile.c
++++ b/shumate/shumate-tile.c
+@@ -593,7 +593,7 @@ shumate_tile_get_paintable (ShumateTile *self)
+ /**
+  * shumate_tile_set_paintable:
+  * @self: the [class@Tile]
+- * @paintable: a [iface@Gdk.Paintable]
++ * @paintable: (nullable): a [iface@Gdk.Paintable], or %NULL to remove it
+  *
+  * Sets the [iface@Gdk.Paintable] representing this tile.
+  */

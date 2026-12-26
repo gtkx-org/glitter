@@ -13,15 +13,17 @@ podman run --rm --name glitter-package --security-opt label=disable --volume "$P
     case $(uname -m) in x86_64) export ARCH=amd64 archive=x64 ;; aarch64) export ARCH=arm64 archive=arm64 ;; esac
 
     rm -rf /work/test && mkdir -p $STAGE/glitter
-    for library in "" -gtksourceview -vte; do
+    for library in "" -gtksourceview -vte -libshumate; do
       tar xf "/glitter/dist/glitter-$VERSION-linux-$archive$library.tar.xz" -C $STAGE/glitter --strip-components=1
     done
     export DEPENDS=$(jq -cs "def lists: {depends: (map(.depends) | add), recommends: (map(.recommends) | add)};
       {deb: (map(.deb) | lists), rpm: (map(.rpm) | lists)}" $STAGE/glitter/depends*.json)
     cp /glitter/test/probe.lang $STAGE/
+    openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+      -keyout $STAGE/localhost.pem -out $STAGE/localhost.pem 2> /dev/null
     gcc -Wall -Werror -o $STAGE/probe /glitter/test/probe.c -ldl
     gcc -Wall -Werror -Wno-deprecated-declarations -shared -fPIC -o $STAGE/window.so /glitter/test/window.c \
-      $(pkg-config --cflags --libs libadwaita-1 gtksourceview-5 vte-2.91-gtk4 | sed "s/-I/-isystem /g") -Wl,--allow-shlib-undefined
+      $(pkg-config --cflags --libs libadwaita-1 gtksourceview-5 vte-2.91-gtk4 shumate-1.0 | sed "s/-I/-isystem /g") -Wl,--allow-shlib-undefined
     gcc -Wall -Werror -shared -fPIC -o $STAGE/system.so /glitter/test/system.c $(pkg-config --cflags --libs gtk4) -ldl \
       -Wl,--allow-shlib-undefined
     envsubst < /glitter/test/nfpm.yaml > /work/test/nfpm.yaml

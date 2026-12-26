@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 04:07:39 +0100
+Subject: [PATCH] path-layer: Insert nodes in the order that get_nodes returns
+
+shumate_path_layer_insert_node() counted the position from the end of the
+list that shumate_path_layer_get_nodes() returns, so nodes inserted at 0,
+1 and 2 came back in the opposite order.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2306
+Packet: libshumate-path-layer-insert-node
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/shumate/shumate-path-layer.c b/shumate/shumate-path-layer.c
+index a672690c35640c0ed9ad513bda89465ab44eb314..e4dd99b52a850bd07e7c129a061f91abdaffabe0 100644
+--- a/shumate/shumate-path-layer.c
++++ b/shumate/shumate-path-layer.c
+@@ -474,7 +474,12 @@ add_node (ShumatePathLayer *self,
+   if (prepend)
+     self->nodes = g_list_prepend (self->nodes, g_object_ref_sink (location));
+   else
+-    self->nodes = g_list_insert (self->nodes, g_object_ref_sink (location), position);
++    {
++      /* The list holds the nodes in the reverse order of shumate_path_layer_get_nodes() */
++      guint n_nodes = g_list_length (self->nodes);
++
++      self->nodes = g_list_insert (self->nodes, g_object_ref_sink (location), n_nodes - MIN (position, n_nodes));
++    }
+ 
+   gtk_widget_queue_draw (GTK_WIDGET (self));
+ }
+@@ -574,7 +579,8 @@ shumate_path_layer_remove_node (ShumatePathLayer *self,
+  * @location: a [iface@Location]
+  * @position: position in the list where the [iface@Location] object should be inserted
+  *
+- * Inserts a [iface@Location] object to the specified position.
++ * Inserts a [iface@Location] object to the specified position of the list that
++ * [method@PathLayer.get_nodes] returns, or to its end if the list is shorter.
+  */
+ void
+ shumate_path_layer_insert_node (ShumatePathLayer *self,
+diff --git a/tests/meson.build b/tests/meson.build
+index 3bf62ea1c25fdc5e9e521c63e93daa1eb68473e4..74198c43138eada8eca063dcc716af4a12e433dd 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -15,6 +15,7 @@ tests = {
+   'marker': { 'suite': 'no-valgrind' },
+   'marker-layer': { 'suite': 'no-valgrind' },
+   'memory-cache': {},
++  'path-layer': { 'suite': 'no-valgrind' },
+   'vector-expression': {},
+   'vector-index': {},
+   'vector-reader': {},
+diff --git a/tests/path-layer.c b/tests/path-layer.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a66f58974f307dd9035b65dbd383ab0f28ee6e9
+--- /dev/null
++++ b/tests/path-layer.c
+@@ -0,0 +1,50 @@
++#undef G_DISABLE_ASSERT
++
++#include <gtk/gtk.h>
++#include <shumate/shumate.h>
++
++static void
++assert_nodes (ShumatePathLayer *path_layer,
++              const char       *expected)
++{
++  g_autoptr(GList) nodes = shumate_path_layer_get_nodes (path_layer);
++  g_autoptr(GString) latitudes = g_string_new (NULL);
++
++  for (GList *l = nodes; l != NULL; l = l->next)
++    g_string_append_printf (latitudes, "%d ", (int) shumate_location_get_latitude (l->data));
++
++  g_assert_cmpstr (latitudes->str, ==, expected);
++}
++
++static void
++test_path_layer_insert_node (void)
++{
++  g_autoptr(ShumateViewport) viewport = shumate_viewport_new ();
++  g_autoptr(ShumatePathLayer) path_layer = g_object_ref_sink (shumate_path_layer_new (viewport));
++
++  shumate_path_layer_insert_node (path_layer, SHUMATE_LOCATION (shumate_coordinate_new_full (1, 0)), 0);
++  shumate_path_layer_insert_node (path_layer, SHUMATE_LOCATION (shumate_coordinate_new_full (2, 0)), 1);
++  shumate_path_layer_insert_node (path_layer, SHUMATE_LOCATION (shumate_coordinate_new_full (3, 0)), 2);
++  assert_nodes (path_layer, "1 2 3 ");
++
++  shumate_path_layer_insert_node (path_layer, SHUMATE_LOCATION (shumate_coordinate_new_full (4, 0)), 0);
++  assert_nodes (path_layer, "4 1 2 3 ");
++
++  shumate_path_layer_insert_node (path_layer, SHUMATE_LOCATION (shumate_coordinate_new_full (5, 0)), 2);
++  assert_nodes (path_layer, "4 1 5 2 3 ");
++
++  shumate_path_layer_insert_node (path_layer, SHUMATE_LOCATION (shumate_coordinate_new_full (6, 0)), 100);
++  shumate_path_layer_add_node (path_layer, SHUMATE_LOCATION (shumate_coordinate_new_full (7, 0)));
++  assert_nodes (path_layer, "4 1 5 2 3 6 7 ");
++}
++
++int
++main (int argc, char *argv[])
++{
++  g_test_init (&argc, &argv, NULL);
++  gtk_init ();
++
++  g_test_add_func ("/path-layer/insert-node", test_path_layer_insert_node);
++
++  return g_test_run ();
++}
