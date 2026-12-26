@@ -33,6 +33,7 @@ jobs:
         with:
           path: cache
           key: sources-${{ hashFiles('sources.json') }}
+          restore-keys: sources-
       - name: Build the archives
         run: JOBS=$(nproc) scripts/build
       - name: Build the test packages
@@ -67,6 +68,7 @@ jobs:
         with:
           path: cache
           key: sources-${{ hashFiles('sources.json') }}
+          restore-keys: sources-
       - name: Archive the sources
         run: scripts/archive-sources && scripts/archive-flatpak
       - name: Build the modules for a Flatpak and run a program on them

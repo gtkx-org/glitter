@@ -37,9 +37,9 @@ done
 # Only the test application prints what it finds
 is_ready() {
   [ "$command" != /usr/bin/glitter-probe ] ||
-    { grep -q '^the ellipsis' /tmp/application.log && grep -q '^the terminal .* a command$' /tmp/application.log &&
-      grep -q '^the map .* a tile$' /tmp/application.log && grep -q '^the map .* connection$' /tmp/application.log &&
-      grep -q '^the scale' /tmp/application.log; }
+    { grep -q 'the ellipsis' /tmp/application.log && grep -q 'the terminal .* a command$' /tmp/application.log &&
+      grep -q 'the map .* a tile$' /tmp/application.log && grep -q 'the map .* connection$' /tmp/application.log &&
+      grep -q 'the scale' /tmp/application.log; }
 }
 
 # Start it with every symbol bound at once, to find those that the system lacks, and then as users start it
@@ -68,23 +68,23 @@ for bind_now in 1 ""; do
     echo "uses a GStreamer that is too old"
     exit 1
   fi
-  if grep -q '/glitter/lib/pango/' <<< "$libraries" && grep -q '^the ellipsis lacks' /tmp/application.log; then
+  if grep -q '/glitter/lib/pango/' <<< "$libraries" && grep -q 'the ellipsis lacks' /tmp/application.log; then
     echo "carries a Pango that ignores the line height of an ellipsis"
     exit 1
   fi
-  if grep -q '^the source view misses' /tmp/application.log; then
+  if grep -q 'the source view misses' /tmp/application.log; then
     echo "carries a GtkSourceView that does not find its data"
     exit 1
   fi
-  if grep -qE '^the terminal (misses|takes)' /tmp/application.log; then
+  if grep -qE 'the terminal (misses|takes)' /tmp/application.log; then
     echo "carries a VTE that loses output or takes an encoding that it does not support"
     exit 1
   fi
-  if grep -q '^the map misses' /tmp/application.log; then
+  if grep -q 'the map misses' /tmp/application.log; then
     echo "carries a libshumate that does not download a tile or loses the protocol of an HTTPS connection"
     exit 1
   fi
-  if grep -q '^the scale misses' /tmp/application.log; then
+  if grep -q 'the scale misses' /tmp/application.log; then
     echo "carries a libshumate that does not find the units of its map scale"
     exit 1
   fi
