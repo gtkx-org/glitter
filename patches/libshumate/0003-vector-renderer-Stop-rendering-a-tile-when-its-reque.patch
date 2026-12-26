@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 04:07:39 +0100
+Subject: [PATCH] vector-renderer: Stop rendering a tile when its request is
+ cancelled
+
+Cancelling shumate_map_source_fill_tile_async() did not reach the job that
+renders the tile, so the tile was rendered and changed after that.
+
+Packet: libshumate-vector-renderer-cancel
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/shumate/shumate-vector-renderer.c b/shumate/shumate-vector-renderer.c
+index 2c17a3c817d223509cb0b706b8ff29f172efe31a..05f90732fea6f6048dd5e7e4b2efc431ffb435f6 100644
+--- a/shumate/shumate-vector-renderer.c
++++ b/shumate/shumate-vector-renderer.c
+@@ -1124,7 +1124,7 @@ begin_render (ShumateVectorRenderer  *self,
+       job->cancellable_handle = g_cancellable_connect (
+         g_task_get_cancellable (task),
+         G_CALLBACK (chain_cancel),
+-        job, NULL
++        job->cancellable, NULL
+       );
+     }
+ 
+diff --git a/tests/vector-renderer.c b/tests/vector-renderer.c
+index 0be68dbebcda19556e9dc5ae20027e69280cdb6d..51d53085a0bdf4de02527c3379dd584766f96fc4 100644
+--- a/tests/vector-renderer.c
++++ b/tests/vector-renderer.c
+@@ -34,6 +34,100 @@ test_vector_renderer_render (void)
+   g_assert_nonnull (symbols);
+ }
+ 
++typedef struct {
++  ShumateDataSource parent_instance;
++} TestDataSource;
++
++typedef struct {
++  ShumateDataSourceClass parent_class;
++} TestDataSourceClass;
++
++static GType test_data_source_get_type (void);
++
++G_DEFINE_TYPE (TestDataSource, test_data_source, SHUMATE_TYPE_DATA_SOURCE)
++
++static ShumateDataSourceRequest *
++test_data_source_start_request (ShumateDataSource *self,
++                                int                x,
++                                int                y,
++                                int                zoom_level,
++                                GCancellable      *cancellable)
++{
++  ShumateDataSourceRequest *req = shumate_data_source_request_new (x, y, zoom_level);
++  g_autoptr(GBytes) data = g_resources_lookup_data ("/org/gnome/shumate/Tests/0.pbf", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
++
++  shumate_data_source_request_emit_data (req, data, TRUE);
++
++  return req;
++}
++
++static void
++test_data_source_class_init (TestDataSourceClass *klass)
++{
++  SHUMATE_DATA_SOURCE_CLASS (klass)->start_request = test_data_source_start_request;
++}
++
++static void
++test_data_source_init (TestDataSource *self)
++{
++}
++
++static void
++on_tile_filled (GObject      *source,
++                GAsyncResult *result,
++                gpointer      user_data)
++{
++  GAsyncResult **out = user_data;
++
++  *out = g_object_ref (result);
++}
++
++static void
++fill_tile (ShumateTile *tile,
++           gboolean     cancel,
++           GError     **error)
++{
++  g_autoptr(GBytes) style_json = g_resources_lookup_data ("/org/gnome/shumate/Tests/style.json", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
++  g_autoptr(ShumateVectorRenderer) renderer = shumate_vector_renderer_new ("", g_bytes_get_data (style_json, NULL), NULL);
++  g_autoptr(ShumateDataSource) data_source = g_object_new (test_data_source_get_type (), NULL);
++  g_autoptr(GCancellable) cancellable = g_cancellable_new ();
++  g_autoptr(GAsyncResult) result = NULL;
++
++  shumate_vector_renderer_set_data_source (renderer, "-", data_source);
++  shumate_map_source_fill_tile_async (SHUMATE_MAP_SOURCE (renderer), tile, cancellable, on_tile_filled, &result);
++  if (cancel)
++    g_cancellable_cancel (cancellable);
++
++  while (result == NULL)
++    g_main_context_iteration (NULL, TRUE);
++
++  shumate_map_source_fill_tile_finish (SHUMATE_MAP_SOURCE (renderer), result, error);
++}
++
++static void
++test_vector_renderer_fill_tile (void)
++{
++  g_autoptr(GError) error = NULL;
++  g_autoptr(ShumateTile) tile = g_object_ref_sink (shumate_tile_new_full (0, 0, 512, 0));
++
++  fill_tile (tile, FALSE, &error);
++
++  g_assert_no_error (error);
++  g_assert_nonnull (shumate_tile_get_paintable (tile));
++}
++
++static void
++test_vector_renderer_fill_tile_cancelled (void)
++{
++  g_autoptr(GError) error = NULL;
++  g_autoptr(ShumateTile) tile = g_object_ref_sink (shumate_tile_new_full (0, 0, 512, 0));
++
++  fill_tile (tile, TRUE, &error);
++
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
++  g_assert_null (shumate_tile_get_paintable (tile));
++}
++
+ void
+ test_vector_renderer_global_state (void)
+ {
+@@ -76,6 +170,8 @@ main (int argc, char *argv[])
+   g_test_init (&argc, &argv, NULL);
+ 
+   g_test_add_func ("/vector-renderer/render", test_vector_renderer_render);
++  g_test_add_func ("/vector-renderer/fill-tile", test_vector_renderer_fill_tile);
++  g_test_add_func ("/vector-renderer/fill-tile-cancelled", test_vector_renderer_fill_tile_cancelled);
+   g_test_add_func ("/vector-renderer/global-state", test_vector_renderer_global_state);
+ 
+   return g_test_run ();
