@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:56:23 +0100
+Subject: [PATCH] pathpoint: Take the point to copy as const
+
+gsk_path_point_copy() only reads the point.
+
+Packet: gsk-path-point-copy-const
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gskpathpoint.c b/gsk/gskpathpoint.c
+index 8fc85dd49e7e0c967b8fc2f8c0979b35287df506..11e3f7da12ced13be31ce98d04a5f267147ef0b0 100644
+--- a/gsk/gskpathpoint.c
++++ b/gsk/gskpathpoint.c
+@@ -62,7 +62,7 @@ G_DEFINE_BOXED_TYPE (GskPathPoint, gsk_path_point,
+  * Since: 4.14
+  */
+ GskPathPoint *
+-gsk_path_point_copy (GskPathPoint *point)
++gsk_path_point_copy (const GskPathPoint *point)
+ {
+   GskPathPoint *copy;
+ 
+diff --git a/gsk/gskpathpoint.h b/gsk/gskpathpoint.h
+index 661a26f48a2f499f3789631e8ccccff0fda8545f..c656ffc19b011f6750d58e3833ecef85edab381a 100644
+--- a/gsk/gskpathpoint.h
++++ b/gsk/gskpathpoint.h
+@@ -50,7 +50,7 @@ GDK_AVAILABLE_IN_4_14
+ GType                   gsk_path_point_get_type        (void) G_GNUC_CONST;
+ 
+ GDK_AVAILABLE_IN_4_14
+-GskPathPoint *          gsk_path_point_copy            (GskPathPoint       *point);
++GskPathPoint *          gsk_path_point_copy            (const GskPathPoint *point);
+ 
+ GDK_AVAILABLE_IN_4_14
+ void                    gsk_path_point_free            (GskPathPoint       *point);

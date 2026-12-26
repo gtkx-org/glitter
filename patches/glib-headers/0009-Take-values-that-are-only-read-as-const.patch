@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:54:41 +0100
+Subject: [PATCH] Take values that are only read as const
+
+g_task_return_value() copies its value, and g_time_val_to_iso8601() only
+reads its time.
+
+Packet: glib-const-arguments
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gio/gtask.c b/gio/gtask.c
+index ef539cd54f9812ec171698b1da88e0df71e3b7a4..69dd4f822701722e0363aaf636ab8d0283fd91e5 100644
+--- a/gio/gtask.c
++++ b/gio/gtask.c
+@@ -2244,8 +2244,8 @@ value_free (gpointer value)
+  * Since: 2.64
+  */
+ void
+-g_task_return_value (GTask  *task,
+-                     GValue *result)
++g_task_return_value (GTask        *task,
++                     const GValue *result)
+ {
+   GValue *value;
+ 
+diff --git a/gio/gtask.h b/gio/gtask.h
+index 9fabddce1d8e200b5ba57f63dfa72c12211c2bd2..c8ba2928d79db0acdeb97c591f55476962b5682f 100644
+--- a/gio/gtask.h
++++ b/gio/gtask.h
+@@ -183,7 +183,7 @@ void          g_task_return_new_error_literal  (GTask           *task,
+                                                 const char      *message);
+ GIO_AVAILABLE_IN_2_64
+ void          g_task_return_value              (GTask           *task,
+-                                                GValue          *result);
++                                                const GValue    *result);
+ 
+ GIO_AVAILABLE_IN_2_36
+ gboolean      g_task_return_error_if_cancelled (GTask           *task);
+diff --git a/glib/gtimer.c b/glib/gtimer.c
+index be6d8298d80421c9da7ec7899f20af02d48de89c..f63eda1790baf3e7bb2d8c394507abfff9bf6ebe 100644
+--- a/glib/gtimer.c
++++ b/glib/gtimer.c
+@@ -594,7 +594,7 @@ G_GNUC_END_IGNORE_DEPRECATIONS
+  */
+ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+ gchar *
+-g_time_val_to_iso8601 (GTimeVal *time_)
++g_time_val_to_iso8601 (const GTimeVal *time_)
+ {
+   gchar *retval;
+   struct tm *tm;
+diff --git a/glib/gtimer.h b/glib/gtimer.h
+index 439ffad9807c900c7740702ee99141fe1cee50ca..6b02d4252de0aad3c3873172c4966c988ff63520 100644
+--- a/glib/gtimer.h
++++ b/glib/gtimer.h
+@@ -72,7 +72,7 @@ GLIB_DEPRECATED_IN_2_62_FOR(g_date_time_new_from_iso8601)
+ gboolean g_time_val_from_iso8601 (const gchar *iso_date,
+ 				  GTimeVal    *time_);
+ GLIB_DEPRECATED_IN_2_62_FOR(g_date_time_format)
+-gchar*   g_time_val_to_iso8601   (GTimeVal    *time_) G_GNUC_MALLOC;
++gchar*   g_time_val_to_iso8601   (const GTimeVal *time_) G_GNUC_MALLOC;
+ G_GNUC_END_IGNORE_DEPRECATIONS
+ 
+ G_END_DECLS

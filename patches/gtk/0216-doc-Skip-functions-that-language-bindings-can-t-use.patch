@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:56:23 +0100
+Subject: [PATCH] doc: Skip functions that language bindings can't use
+
+gtk_event_controller_set_static_name() expects a static string, and
+gtk_widget_add_mnemonic_label() a caller that removes the label in time.
+gtk_distribute_natural_allocation() changes the sizes that it is given,
+and gtk_list_store_reorder() reads an array whose length bindings can't
+check.
+
+Packet: gtk-skipped-functions
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkliststore.c b/gtk/deprecated/gtkliststore.c
+index ec8367444e50ade59867dfda48c91311c65424b2..aa9434f3ee2ac49f36eff722220419951087936f 100644
+--- a/gtk/deprecated/gtkliststore.c
++++ b/gtk/deprecated/gtkliststore.c
+@@ -1723,7 +1723,7 @@ gtk_list_store_reorder_func (GSequenceIter *a,
+ }
+ 
+ /**
+- * gtk_list_store_reorder:
++ * gtk_list_store_reorder: (skip)
+  * @store: A `GtkListStore`.
+  * @new_order: (array zero-terminated=1): an array of integers mapping the new
+  *   position of each child to its old position before the re-ordering,
+diff --git a/gtk/gtkeventcontroller.c b/gtk/gtkeventcontroller.c
+index f0c41e9c368318986de1d3da241d694c9e8fc86d..741e07eec291479206ed177f352499fbbd677c06 100644
+--- a/gtk/gtkeventcontroller.c
++++ b/gtk/gtkeventcontroller.c
+@@ -598,7 +598,7 @@ gtk_event_controller_set_name (GtkEventController *controller,
+ }
+ 
+ /**
+- * gtk_event_controller_set_static_name:
++ * gtk_event_controller_set_static_name: (skip)
+  * @controller: a `GtkEventController`
+  * @name: (nullable): a name for @controller, must be a static string
+  *
+diff --git a/gtk/gtksizerequest.c b/gtk/gtksizerequest.c
+index f2da279435f67c74c387f9a23803ef5c989df06b..8d7dc3b52cf4189079bdeba6a6dfdacc5eb40007 100644
+--- a/gtk/gtksizerequest.c
++++ b/gtk/gtksizerequest.c
+@@ -750,7 +750,7 @@ compare_gap (gconstpointer p1,
+ }
+ 
+ /**
+- * gtk_distribute_natural_allocation:
++ * gtk_distribute_natural_allocation: (skip)
+  * @extra_space: Extra space to redistribute among children after subtracting
+  *   minimum sizes and any child padding from the overall allocation
+  * @n_requested_sizes: Number of requests to fit into the allocation
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index 8630bbefdda922d5f2312734732e1cddce4b89a7..3294c5cf3fbe3778ddc565542c4cffd9d3b047b9 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -10046,7 +10046,7 @@ gtk_widget_list_mnemonic_labels (GtkWidget *widget)
+ }
+ 
+ /**
+- * gtk_widget_add_mnemonic_label:
++ * gtk_widget_add_mnemonic_label: (skip)
+  * @widget: a widget
+  * @label: a widget that acts as a mnemonic label for @widget
+  *

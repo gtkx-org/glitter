@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:54:32 +0100
+Subject: [PATCH] Annotate parameters that return a value and ownership
+
+The introspection data described these parameters as input values, and
+two values that change owner as borrowed.
+
+Packet: glib-direction-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/glib/giochannel.c b/glib/giochannel.c
+index 844b2df5546991694ba3371e9b09a025870dfe8c..f5f4919e0f3cc3fe6156db7b8fb7450bede712e2 100644
+--- a/glib/giochannel.c
++++ b/glib/giochannel.c
+@@ -1700,7 +1700,7 @@ g_io_channel_read_line (GIOChannel  *channel,
+  * @buffer: a #GString into which the line will be written.
+  *          If @buffer already contains data, the old data will
+  *          be overwritten.
+- * @terminator_pos: (nullable): location to store position of line terminator, or %NULL
++ * @terminator_pos: (out) (optional): location to store position of line terminator, or %NULL
+  * @error: a location to store an error of type #GConvertError
+  *         or #GIOChannelError
+  *
+diff --git a/glib/gunidecomp.c b/glib/gunidecomp.c
+index 7ae883c30117efb23b97e9c03bfb2499115e293c..93895e371431462a6fd333864d70b27d5b213e75 100644
+--- a/glib/gunidecomp.c
++++ b/glib/gunidecomp.c
+@@ -199,11 +199,11 @@ find_decomposition (gunichar ch,
+ /**
+  * g_unicode_canonical_decomposition:
+  * @ch: a Unicode character.
+- * @result_len: location to store the length of the return value.
++ * @result_len: (out): location to store the length of the return value.
+  *
+  * Computes the canonical decomposition of a Unicode character.  
+  * 
+- * Returns: a newly allocated string of Unicode characters.
++ * Returns: (transfer full) (array length=result_len): a newly allocated string of Unicode characters.
+  *   @result_len is set to the resulting length of the string.
+  *
+  * Deprecated: 2.30: Use the more flexible g_unichar_fully_decompose()
+diff --git a/gobject/gobject.c b/gobject/gobject.c
+index 3eb0a2fb1380d749dec8690e35ce4709565dcc5c..77be5931195b567d153a6afa838db370fdc07ff4 100644
+--- a/gobject/gobject.c
++++ b/gobject/gobject.c
+@@ -3203,7 +3203,7 @@ g_object_get_is_valid_property (GObject          *object,
+  * @object: a #GObject
+  * @n_properties: the number of properties
+  * @names: (array length=n_properties): the names of each property to get
+- * @values: (array length=n_properties): the values of each property to get
++ * @values: (out caller-allocates) (array length=n_properties) (transfer full): the values of each property to get
+  *
+  * Gets @n_properties properties for an @object.
+  * Obtained properties will be set to @values. All properties must be valid.
+diff --git a/gobject/gsignal.c b/gobject/gsignal.c
+index 27484b3a0c85c2b56ade455664329a69d0e1ea95..43300727609bcfd9288cf8001b3f0601a32a7b84 100644
+--- a/gobject/gsignal.c
++++ b/gobject/gsignal.c
+@@ -4172,7 +4172,7 @@ g_signal_accumulator_first_wins (GSignalInvocationHint *ihint,
+ 
+ /**
+  * g_clear_signal_handler:
+- * @handler_id_ptr: A pointer to a handler ID (of type #gulong) of the handler to be disconnected.
++ * @handler_id_ptr: (inout): A pointer to a handler ID (of type #gulong) of the handler to be disconnected.
+  * @instance: (type GObject.Object): The instance to remove the signal handler from.
+  *   This pointer may be %NULL or invalid, if the handler ID is zero.
+  *
+diff --git a/gobject/gvaluetypes.c b/gobject/gvaluetypes.c
+index 0d0e591eaeec7d6803612ea28e8c0adcae4be2d0..93070c2682a895c700896dd97dad06b06ca80bd1 100644
+--- a/gobject/gvaluetypes.c
++++ b/gobject/gvaluetypes.c
+@@ -1093,7 +1093,7 @@ g_value_set_interned_string (GValue *value,
+ /**
+  * g_value_set_string_take_ownership:
+  * @value: a valid #GValue of type %G_TYPE_STRING
+- * @v_string: (nullable): duplicated unowned string to be set
++ * @v_string: (nullable) (transfer full): duplicated unowned string to be set
+  *
+  * This is an internal function introduced mainly for C marshallers.
+  *

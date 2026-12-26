@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:57:00 +0100
+Subject: [PATCH] widget: Skip the deprecated functions that return text
+
+They return nothing to a caller that passes a function or an array, which
+language bindings always do for the array. The functions that take a
+format replace them.
+
+Packet: vte-skipped-functions
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/vtegtk.cc b/src/vtegtk.cc
+index 3e9da9773054d9135e463a8958b4b85838a0ef41..f1a2e1efdbb75c42e566e7210ba62c67f13d5bca 100644
+--- a/src/vtegtk.cc
++++ b/src/vtegtk.cc
+@@ -4980,7 +4980,7 @@ catch (...)
+ }
+ 
+ /**
+- * vte_terminal_get_text:
++ * vte_terminal_get_text: (skip)
+  * @terminal: a #VteTerminal
+  * @is_selected: (scope call) (nullable) (closure user_data): a #VteSelectionFunc callback. Deprecated: 0.44: Always pass %NULL here.
+  * @user_data: user data to be passed to the callback
+@@ -5011,7 +5011,7 @@ vte_terminal_get_text(VteTerminal *terminal,
+ }
+ 
+ /**
+- * vte_terminal_get_text_include_trailing_spaces:
++ * vte_terminal_get_text_include_trailing_spaces: (skip)
+  * @terminal: a #VteTerminal
+  * @is_selected: (scope call) (nullable) (closure user_data): a #VteSelectionFunc callback. Deprecated: 0.44: Always pass %NULL here.
+  * @user_data: user data to be passed to the callback
+@@ -5040,7 +5040,7 @@ vte_terminal_get_text_include_trailing_spaces(VteTerminal *terminal,
+ }
+ 
+ /**
+- * vte_terminal_get_text_range:
++ * vte_terminal_get_text_range: (skip)
+  * @terminal: a #VteTerminal
+  * @start_row: first row to search for data
+  * @start_col: first column to search for data

@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:58:10 +0100
+Subject: [PATCH] scale: Look up the units in the library's text domain
+
+The header for applications looks up translations in the application's
+text domain, which has none for the units, so the scale showed them in
+English.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3256
+Packet: libshumate-scale-text-domain
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/shumate/shumate-inspector-page.c b/shumate/shumate-inspector-page.c
+index 009e1e6f5c72a5de07595ac2e1afafca6b851ca1..f4723100b146a94a0ad634544b46d055eb339d38 100644
+--- a/shumate/shumate-inspector-page.c
++++ b/shumate/shumate-inspector-page.c
+@@ -15,7 +15,7 @@
+  * License along with this library; if not, see <https://www.gnu.org/licenses/>.
+  */
+ 
+-#include <glib/gi18n.h>
++#include <glib/gi18n-lib.h>
+ 
+ #include "shumate-inspector-page-private.h"
+ #include "shumate-inspector-settings-private.h"
+diff --git a/shumate/shumate-scale.c b/shumate/shumate-scale.c
+index 2a1665d58341a6c39c23f63ba86a9bea6a1e7bc9..04af747aa0804713b70860638fc7141d3376b2b5 100644
+--- a/shumate/shumate-scale.c
++++ b/shumate/shumate-scale.c
+@@ -40,7 +40,7 @@
+ #include "shumate-utils-private.h"
+ 
+ #include <glib-object.h>
+-#include <glib/gi18n.h>
++#include <glib/gi18n-lib.h>
+ #include <math.h>
+ #include <string.h>
+ 
+diff --git a/tests/meson.build b/tests/meson.build
+index 74198c43138eada8eca063dcc716af4a12e433dd..8fc6df8eca775e18eb0a9551979f47686e5a3128 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -16,6 +16,7 @@ tests = {
+   'marker-layer': { 'suite': 'no-valgrind' },
+   'memory-cache': {},
+   'path-layer': { 'suite': 'no-valgrind' },
++  'scale': { 'suite': 'no-valgrind' },
+   'vector-expression': {},
+   'vector-index': {},
+   'vector-reader': {},
+diff --git a/tests/scale.c b/tests/scale.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..868eae1c46e5499f8228406fb90825f55e18dab2
+--- /dev/null
++++ b/tests/scale.c
+@@ -0,0 +1,39 @@
++#undef G_DISABLE_ASSERT
++
++#include <gtk/gtk.h>
++#include <shumate/shumate.h>
++#include <libintl.h>
++#include <locale.h>
++
++static void
++test_scale_translated_unit (void)
++{
++  g_autoptr(ShumateScale) scale = NULL;
++  g_autoptr(ShumateViewport) viewport = shumate_viewport_new ();
++  g_autofree char *localedir = g_test_build_filename (G_TEST_BUILT, "..", "po", NULL);
++  GtkWidget *label;
++
++  if (!setlocale (LC_MESSAGES, "en_US.UTF-8"))
++    {
++      g_test_skip ("No en_US.UTF-8 locale");
++      return;
++    }
++
++  scale = g_object_ref_sink (shumate_scale_new (NULL));
++  bindtextdomain (GETTEXT_PACKAGE, localedir);
++  shumate_scale_set_viewport (scale, viewport);
++
++  label = gtk_widget_get_first_child (GTK_WIDGET (scale));
++  g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (label)), ==, "1\u00a0м");
++}
++
++int
++main (int argc, char *argv[])
++{
++  g_setenv ("LANGUAGE", "ru", TRUE);
++  gtk_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/scale/translated-unit", test_scale_translated_unit);
++
++  return g_test_run ();
++}

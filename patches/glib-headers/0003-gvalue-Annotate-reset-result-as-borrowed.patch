@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 13 Oct 2026 18:02:23 +0200
+Subject: [PATCH] gvalue: Annotate reset result as borrowed
+
+g_value_reset() returns the GValue passed in, so ownership of the
+storage stays with the caller. Annotate the return value as borrowed
+to prevent introspection consumers from treating it as newly owned.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/757
+Packet: glib-backported-annotations
+Forwarded: not-needed
+Applied-Upstream: 2.91.0, commit:4c7b3f488fd973a2cc9f08cab1fa2dab621ff1bb
+
+diff --git a/gobject/gvalue.c b/gobject/gvalue.c
+index 9d974fac4c1d9b03ad8b8faec6e93d7aa7e2f9b1..c6027e47e62664fb8e55d4c1632fa0a1213260c3 100644
+--- a/gobject/gvalue.c
++++ b/gobject/gvalue.c
+@@ -146,7 +146,7 @@ g_value_copy (const GValue *src_value,
+  * Clears the current value in @value and resets it to the default value
+  * (as if the value had just been initialized).
+  *
+- * Returns: the #GValue structure that has been passed in
++ * Returns: (transfer none): the #GValue structure that has been passed in
+  */
+ GValue*
+ g_value_reset (GValue *value)

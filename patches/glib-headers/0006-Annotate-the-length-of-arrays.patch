@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:54:24 +0100
+Subject: [PATCH] Annotate the length of arrays
+
+The introspection data described these arrays as a pointer to one
+element, or left out the parameter or the field that holds their length.
+
+Packet: glib-array-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gio/gfileattribute.h b/gio/gfileattribute.h
+index 0ce609819244354b24d1c0fd38fe15934b04af55..e5882639dd104cd62d252a3ebea189207b9d10d1 100644
+--- a/gio/gfileattribute.h
++++ b/gio/gfileattribute.h
+@@ -48,7 +48,7 @@ struct _GFileAttributeInfo
+ 
+ /**
+  * GFileAttributeInfoList:
+- * @infos: an array of #GFileAttributeInfos.
++ * @infos: (array length=n_infos): an array of #GFileAttributeInfos.
+  * @n_infos: the number of values in the array.
+  *
+  * Acts as a lightweight registry for possible valid file attributes.
+diff --git a/gio/giotypes.h b/gio/giotypes.h
+index e6e67c5c2d71bb5b774224a593e15e97cec18591..751347ed8a167518813c3c2286f684e03a1351bc 100644
+--- a/gio/giotypes.h
++++ b/gio/giotypes.h
+@@ -429,7 +429,7 @@ struct _GOutputVector {
+ /**
+  * GOutputMessage:
+  * @address: (nullable): a #GSocketAddress, or %NULL
+- * @vectors: pointer to an array of output vectors
++ * @vectors: (array length=num_vectors): pointer to an array of output vectors
+  * @num_vectors: the number of output vectors pointed to by @vectors.
+  * @bytes_sent: initialize to 0. Will be set to the number of bytes
+  *     that have been sent
+diff --git a/gio/gsettings.h b/gio/gsettings.h
+index e7e955fad8b5d43969ce3804957375b23c51d72f..a94aa717d08249b90511017c084fe2f76b165158 100644
+--- a/gio/gsettings.h
++++ b/gio/gsettings.h
+@@ -55,6 +55,17 @@ struct _GSettingsClass
+                                         const gchar  *key);
+   gboolean    (*writable_change_event) (GSettings    *settings,
+                                         GQuark        key);
++  /**
++   * GSettingsClass::change_event:
++   * @settings: the object on which the signal is emitted
++   * @keys: (array length=n_keys) (nullable): the keys that have changed, or
++   *   %NULL if all of them may have
++   * @n_keys: the length of @keys, or `0`
++   *
++   * The default handler of [signal@Gio.Settings::change-event].
++   *
++   * Returns: %TRUE to stop other handlers from being invoked for the event
++   */
+   gboolean    (*change_event)          (GSettings    *settings,
+                                         const GQuark *keys,
+                                         gint          n_keys);
+diff --git a/glib/giochannel.c b/glib/giochannel.c
+index e54aea25684a46d478b802b10c0fde5feaaeade3..844b2df5546991694ba3371e9b09a025870dfe8c 100644
+--- a/glib/giochannel.c
++++ b/glib/giochannel.c
+@@ -2171,7 +2171,7 @@ g_io_channel_read_unichar (GIOChannel  *channel,
+ /**
+  * g_io_channel_write_chars:
+  * @channel: a #GIOChannel
+- * @buf: (array) (element-type guint8): a buffer to write data from
++ * @buf: (array length=count) (element-type guint8): a buffer to write data from
+  * @count: the size of the buffer. If -1, the buffer
+  *         is taken to be a nul-terminated string.
+  * @bytes_written: (out): The number of bytes written. This can be nonzero
+diff --git a/glib/grand.c b/glib/grand.c
+index 302b74b777b9cfe8f10a7574d1c7f205792ffb01..b6fdec8d8f10f9dba33629ce122f365a55f401a7 100644
+--- a/glib/grand.c
++++ b/glib/grand.c
+@@ -136,7 +136,7 @@ g_rand_new_with_seed (guint32 seed)
+ 
+ /**
+  * g_rand_new_with_seed_array: (constructor)
+- * @seed: an array of seeds to initialize the random number generator
++ * @seed: (array length=seed_length): an array of seeds to initialize the random number generator
+  * @seed_length: an array of seeds to initialize the random number
+  *     generator
+  * 
+@@ -323,7 +323,7 @@ g_rand_set_seed (GRand   *rand,
+ /**
+  * g_rand_set_seed_array:
+  * @rand_: a #GRand
+- * @seed: array to initialize with
++ * @seed: (array length=seed_length): array to initialize with
+  * @seed_length: length of array
+  *
+  * Initializes the random number generator by an array of longs.
+diff --git a/glib/gtestutils.c b/glib/gtestutils.c
+index 6867640f81dce8d60ddc00928b8f5ae320dd7768..f2dc8b234b85ecbad9f30541079129ff45acf887 100644
+--- a/glib/gtestutils.c
++++ b/glib/gtestutils.c
+@@ -4543,6 +4543,9 @@ g_test_log_buffer_free (GTestLogBuffer *tbuffer)
+ 
+ /**
+  * g_test_log_buffer_push:
++ * @tbuffer: the buffer
++ * @n_bytes: the length of @bytes
++ * @bytes: (array length=n_bytes): the data to decode
+  *
+  * Internal function for gtester to decode test log messages, no ABI guarantees provided.
+  */
+diff --git a/glib/gunidecomp.c b/glib/gunidecomp.c
+index 27b28e5b3b1b50273f11d1b236a2c15131f87664..7ae883c30117efb23b97e9c03bfb2499115e293c 100644
+--- a/glib/gunidecomp.c
++++ b/glib/gunidecomp.c
+@@ -709,7 +709,7 @@ g_unichar_compose (gunichar  a,
+  * g_unichar_fully_decompose:
+  * @ch: a Unicode character.
+  * @compat: whether perform canonical or compatibility decomposition
+- * @result: (optional) (out caller-allocates): location to store decomposed result, or %NULL
++ * @result: (optional) (out caller-allocates) (array length=result_len): location to store decomposed result, or %NULL
+  * @result_len: length of @result
+  *
+  * Computes the canonical or compatibility decomposition of a
+diff --git a/glib/gutf8.c b/glib/gutf8.c
+index 95c683b5cdd4cb051fef4473c3ef4f52cb1c23f7..17726e930d04908cbd525aee9f6c795b7bffc3f0 100644
+--- a/glib/gutf8.c
++++ b/glib/gutf8.c
+@@ -805,7 +805,7 @@ g_utf8_get_char_validated (const gchar *p,
+  * but does no error checking on the input. A trailing nul character (U+0000)
+  * will be added to the string after the converted text.
+  * 
+- * Returns: (transfer full): a pointer to a newly allocated UCS-4 string.
++ * Returns: (transfer full) (array length=items_written zero-terminated=1): a pointer to a newly allocated UCS-4 string.
+  *   This value must be freed with [func@GLib.free].
+  */
+ gunichar *
+@@ -931,7 +931,7 @@ try_malloc_n (gsize n_blocks, gsize n_block_bytes, GError **error)
+  * A trailing nul character (U+0000) will be added to the string after the
+  * converted text.
+  * 
+- * Returns: (transfer full): a pointer to a newly allocated UCS-4 string.
++ * Returns: (transfer full) (array length=items_written zero-terminated=1): a pointer to a newly allocated UCS-4 string.
+  *   This value must be freed with [func@GLib.free].
+  */
+ gunichar *
+@@ -1246,7 +1246,7 @@ g_utf16_to_utf8 (const gunichar2  *str,
+  *
+  * The result will be nul-terminated.
+  * 
+- * Returns: (transfer full): a pointer to a newly allocated UCS-4 string.
++ * Returns: (transfer full) (array length=items_written zero-terminated=1): a pointer to a newly allocated UCS-4 string.
+  *   This value must be freed with [func@GLib.free].
+  */
+ gunichar *
+@@ -1384,7 +1384,7 @@ g_utf16_to_ucs4 (const gunichar2  *str,
+  *
+  * A nul character (U+0000) will be added to the result after the converted text.
+  *
+- * Returns: (transfer full): a pointer to a newly allocated UTF-16 string.
++ * Returns: (transfer full) (array length=items_written zero-terminated=1) (element-type guint16): a pointer to a newly allocated UTF-16 string.
+  *   This value must be freed with [func@GLib.free].
+  */
+ gunichar2 *
+@@ -1500,7 +1500,7 @@ g_utf8_to_utf16 (const gchar *str,
+  *
+  * A nul character (U+0000) will be added to the result after the converted text.
+  * 
+- * Returns: (transfer full): a pointer to a newly allocated UTF-16 string.
++ * Returns: (transfer full) (array length=items_written zero-terminated=1) (element-type guint16): a pointer to a newly allocated UTF-16 string.
+  *   This value must be freed with [func@GLib.free].
+  */
+ gunichar2 *
+diff --git a/gobject/gvaluearray.c b/gobject/gvaluearray.c
+index 8c6b81d2b5920770bdd3bd4d424c887dfc610618..aa51537a43fcbf8bbdebc5265a56efe2bb68286f 100644
+--- a/gobject/gvaluearray.c
++++ b/gobject/gvaluearray.c
+@@ -32,7 +32,7 @@
+ /**
+  * GValueArray:
+  * @n_values: number of values contained in the array
+- * @values: array of values
++ * @values: (array length=n_values): array of values
+  *
+  * A `GValueArray` is a container structure to hold an array of generic values.
+  *

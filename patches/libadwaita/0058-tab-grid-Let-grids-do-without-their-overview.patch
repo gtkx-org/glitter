@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:49:32 +0100
+Subject: [PATCH] tab-grid: Let grids do without their overview
+
+An application can keep the tab grids of an overview and show them
+elsewhere when the overview is gone. They still asked the overview for
+its other grid then.
+
+Notice when the overview goes away, and skip what needs it. Test
+included.
+
+Packet: adw-tab-grid-kept-grids
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab-grid.c b/src/adw-tab-grid.c
+index 8eb30150b5af49b185d8cd10d151be0c37b30950..c181d2d8c71a644912fcd2de549614e1e08d7da1 100644
+--- a/src/adw-tab-grid.c
++++ b/src/adw-tab-grid.c
+@@ -422,6 +422,9 @@ get_focused_column (AdwTabGrid *self)
+ static inline AdwTabGrid *
+ get_other_tab_grid (AdwTabGrid *self)
+ {
++  if (!self->tab_overview)
++    return NULL;
++
+   if (self->pinned)
+     return adw_tab_overview_get_tab_grid (self->tab_overview);
+   else
+@@ -447,7 +450,7 @@ get_max_n_columns (AdwTabGrid *self)
+       n_tabs++;
+   }
+ 
+-  for (l = other_grid->tabs; l; l = l->next) {
++  for (l = other_grid ? other_grid->tabs : NULL; l; l = l->next) {
+     TabInfo *info = l->data;
+ 
+     other_max_columns += info->appear_progress;
+@@ -897,8 +900,11 @@ static void
+ set_tab_resize_mode (AdwTabGrid    *self,
+                      TabResizeMode  mode)
+ {
++  AdwTabGrid *other_grid = get_other_tab_grid (self);
++
+   set_tab_resize_mode_do (self, mode);
+-  set_tab_resize_mode_do (get_other_tab_grid (self), mode);
++  if (other_grid)
++    set_tab_resize_mode_do (other_grid, mode);
+ }
+ 
+ /* Hover */
+@@ -981,7 +987,8 @@ activate_tab (AdwTabGrid *self)
+     return;
+ 
+   adw_tab_view_set_selected_page (self->view, info->page);
+-  adw_tab_overview_set_open (self->tab_overview, FALSE);
++  if (self->tab_overview)
++    adw_tab_overview_set_open (self->tab_overview, FALSE);
+ }
+ 
+ /* Scrolling */
+@@ -2569,12 +2576,14 @@ begin_drag (AdwTabGrid *self,
+   GdkDrag *drag;
+   TabInfo *detached_info;
+   GtkWidget *detached_tab;
++  AdwTabGrid *other_grid = get_other_tab_grid (self);
+ 
+   native = gtk_widget_get_native (GTK_WIDGET (self));
+   surface = gtk_native_get_surface (native);
+ 
+   self->hovering = TRUE;
+-  get_other_tab_grid (self)->hovering = TRUE;
++  if (other_grid)
++    other_grid->hovering = TRUE;
+   self->pressed_tab = NULL;
+ 
+   detached_info = self->reordered_tab;
+@@ -2825,11 +2834,14 @@ reset_setup_menu_cb (AdwTabGrid *self)
+ static void
+ touch_menu_notify_visible_cb (AdwTabGrid *self)
+ {
++  AdwTabGrid *other_grid = get_other_tab_grid (self);
++
+   if (!self->context_menu || gtk_widget_get_visible (self->context_menu))
+     return;
+ 
+   self->hovering = FALSE;
+-  get_other_tab_grid (self)->hovering = FALSE;
++  if (other_grid)
++    other_grid->hovering = FALSE;
+   update_hover (self);
+ 
+   g_clear_handle_id (&self->view_reset_setup_menu_id, g_source_remove);
+@@ -3008,7 +3020,8 @@ released_cb (AdwTabGrid *self,
+   }
+ 
+   adw_tab_view_set_selected_page (self->view, info->page);
+-  adw_tab_overview_set_open (self->tab_overview, FALSE);
++  if (self->tab_overview)
++    adw_tab_overview_set_open (self->tab_overview, FALSE);
+ }
+ 
+ /* Overrides */
+@@ -3157,23 +3170,23 @@ adw_tab_grid_focus (GtkWidget        *widget,
+   if (!info) {
+     AdwTabGrid *grid = get_other_tab_grid (self);
+ 
+-    if (self->pinned && direction == GTK_DIR_DOWN) {
++    if (grid && self->pinned && direction == GTK_DIR_DOWN) {
+       int column = get_focused_column (self);
+ 
+       return adw_tab_grid_focus_first_row (grid, column);
+     }
+ 
+-    if (self->pinned && direction == end)
++    if (grid && self->pinned && direction == end)
+       return adw_tab_grid_focus_first_row (grid, 0) ||
+              gtk_widget_keynav_failed (widget, direction);
+ 
+-    if (!self->pinned && direction == GTK_DIR_UP) {
++    if (grid && !self->pinned && direction == GTK_DIR_UP) {
+       int column = get_focused_column (self);
+ 
+       return adw_tab_grid_focus_last_row (grid, column);
+     }
+ 
+-    if (!self->pinned && direction == start)
++    if (grid && !self->pinned && direction == start)
+       return adw_tab_grid_focus_last_row (grid, -1) ||
+              gtk_widget_keynav_failed (widget, direction);
+ 
+@@ -3265,7 +3278,7 @@ adw_tab_grid_dispose (GObject *object)
+   g_clear_handle_id (&self->reset_drop_target_tab_id, g_source_remove);
+ 
+   self->drag_gesture = NULL;
+-  self->tab_overview = NULL;
++  g_clear_weak_pointer (&self->tab_overview);
+   adw_tab_grid_set_view (self, NULL);
+ 
+   g_clear_object (&self->filter);
+@@ -3338,7 +3351,7 @@ adw_tab_grid_set_property (GObject      *object,
+     break;
+ 
+   case PROP_TAB_OVERVIEW:
+-    self->tab_overview = g_value_get_object (value);
++    g_set_weak_pointer (&self->tab_overview, g_value_get_object (value));
+     break;
+ 
+   case PROP_VIEW:
+diff --git a/tests/test-tab-overview.c b/tests/test-tab-overview.c
+index 06a78385add3b1f60e34262e6403b220962a7b63..db4c53008cb1aa440559419867e5bf21af0252d1 100644
+--- a/tests/test-tab-overview.c
++++ b/tests/test-tab-overview.c
+@@ -364,6 +364,56 @@ test_adw_tab_overview_thumbnail_outlives_page (void)
+   g_assert_finalize_object (paintable);
+ }
+ 
++static void
++keep_grids (GtkWidget *widget,
++            GPtrArray *kept)
++{
++  GtkWidget *child;
++
++  if (!g_strcmp0 (G_OBJECT_TYPE_NAME (widget), "AdwTabGrid"))
++    g_ptr_array_add (kept, g_object_ref (widget));
++
++  for (child = gtk_widget_get_first_child (widget); child; child = gtk_widget_get_next_sibling (child))
++    keep_grids (child, kept);
++}
++
++static void
++test_adw_tab_overview_keep_grids (void)
++{
++  AdwTabOverview *overview = g_object_ref_sink (ADW_TAB_OVERVIEW (adw_tab_overview_new ()));
++  AdwTabView *view = ADW_TAB_VIEW (adw_tab_view_new ());
++  GPtrArray *kept = g_ptr_array_new_with_free_func (g_object_unref);
++  guint i;
++
++  adw_tab_view_append (view, gtk_button_new ());
++  adw_tab_view_set_page_pinned (view, adw_tab_view_append (view, gtk_button_new ()), TRUE);
++  adw_tab_overview_set_child (overview, GTK_WIDGET (view));
++  adw_tab_overview_set_view (overview, view);
++
++  keep_grids (GTK_WIDGET (overview), kept);
++  g_assert_cmpuint (kept->len, ==, 2);
++  g_assert_finalize_object (overview);
++
++  for (i = 0; i < kept->len; i++) {
++    GtkWidget *grid = g_ptr_array_index (kept, i);
++    GtkWidget *window = gtk_window_new ();
++    AdwTabOverview *grid_overview;
++
++    g_object_get (grid, "tab-overview", &grid_overview, NULL);
++    g_assert_null (grid_overview);
++
++    /* The grid can still be shown elsewhere */
++    gtk_window_set_child (GTK_WINDOW (window), grid);
++    gtk_window_present (GTK_WINDOW (window));
++    gtk_test_widget_wait_for_draw (window);
++    g_assert_cmpint (gtk_widget_get_width (grid), >, 0);
++
++    gtk_window_destroy (GTK_WINDOW (window));
++  }
++
++  g_ptr_array_unref (kept);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -382,6 +432,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/TabOverview/show_end_title_buttons", test_adw_tab_overview_show_end_title_buttons);
+   g_test_add_func ("/Adwaita/TabOverview/actions", test_adw_tab_overview_actions);
+   g_test_add_func ("/Adwaita/TabOverview/thumbnail_outlives_page", test_adw_tab_overview_thumbnail_outlives_page);
++  g_test_add_func ("/Adwaita/TabOverview/keep_grids", test_adw_tab_overview_keep_grids);
+ 
+   return g_test_run ();
+ }

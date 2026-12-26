@@ -1,0 +1,1017 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:55:02 +0100
+Subject: [PATCH] Skip functions that language bindings can't use
+
+They take or return raw memory, static storage or untyped data, end what
+the binding's own value releases, or fill an array that the introspection
+data describes as one element.
+
+Packet: glib-skipped-functions
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gio/gactionmap.c b/gio/gactionmap.c
+index d443b840435929dea317ec1b493256d3f5e4b89f..f82e36f681bb72cdc0cc6dc135b239f332b460fd 100644
+--- a/gio/gactionmap.c
++++ b/gio/gactionmap.c
+@@ -157,7 +157,7 @@ g_action_map_remove_action (GActionMap  *action_map,
+  **/
+ 
+ /**
+- * g_action_map_add_action_entries:
++ * g_action_map_add_action_entries: (skip)
+  * @action_map: an action map
+  * @entries: (array length=n_entries) (element-type GActionEntry): a pointer to
+  *   the first item in an array of [struct@Gio.ActionEntry] structs
+@@ -278,7 +278,7 @@ g_action_map_add_action_entries (GActionMap         *action_map,
+ }
+ 
+ /**
+- * g_action_map_remove_action_entries:
++ * g_action_map_remove_action_entries: (skip)
+  * @action_map: The [iface@Gio.ActionMap]
+  * @entries: (array length=n_entries) (element-type GActionEntry): a pointer to
+  *   the first item in an array of [struct@Gio.ActionEntry] structs
+diff --git a/gio/gapplication.c b/gio/gapplication.c
+index 38f1241b8bbe646458450703c7d3fb6e50029d5c..4d3af9db7f5940f2d0e16ab58042fa0fc09eddb5 100644
+--- a/gio/gapplication.c
++++ b/gio/gapplication.c
+@@ -670,7 +670,7 @@ add_packed_option (GApplication *application,
+ }
+ 
+ /**
+- * g_application_add_main_option_entries:
++ * g_application_add_main_option_entries: (skip)
+  * @application: a #GApplication
+  * @entries: (array zero-terminated=1) (element-type GOptionEntry): the
+  *   main options for the application
+diff --git a/gio/gasyncinitable.c b/gio/gasyncinitable.c
+index 08ede5b1f6b1311c50e8052f4e499a1a582da1b4..9cdaab846eae44a9ccc0fbaef5fcbea5d2c7bc4c 100644
+--- a/gio/gasyncinitable.c
++++ b/gio/gasyncinitable.c
+@@ -352,7 +352,7 @@ g_async_initable_new_async (GType                object_type,
+ }
+ 
+ /**
+- * g_async_initable_newv_async:
++ * g_async_initable_newv_async: (skip)
+  * @object_type: a #GType supporting #GAsyncInitable.
+  * @n_parameters: the number of parameters in @parameters
+  * @parameters: the parameters to use to construct the object
+diff --git a/gio/gdatagrambased.c b/gio/gdatagrambased.c
+index 81b3d182a4a55856650fb1f155fe60920635b619..fc07f25bfbdb4c04575f7aefb815e6a3ace3c9f4 100644
+--- a/gio/gdatagrambased.c
++++ b/gio/gdatagrambased.c
+@@ -96,7 +96,7 @@ g_datagram_based_default_init (GDatagramBasedInterface *iface)
+ }
+ 
+ /**
+- * g_datagram_based_receive_messages:
++ * g_datagram_based_receive_messages: (skip)
+  * @datagram_based: a #GDatagramBased
+  * @messages: (array length=num_messages): an array of #GInputMessage structs
+  * @num_messages: the number of elements in @messages
+@@ -207,7 +207,7 @@ g_datagram_based_receive_messages (GDatagramBased  *datagram_based,
+ }
+ 
+ /**
+- * g_datagram_based_send_messages:
++ * g_datagram_based_send_messages: (skip)
+  * @datagram_based: a #GDatagramBased
+  * @messages: (array length=num_messages): an array of #GOutputMessage structs
+  * @num_messages: the number of elements in @messages
+diff --git a/gio/gdbusintrospection.c b/gio/gdbusintrospection.c
+index df5daa32cefa89f768c2fa54f8144f4b57ec262d..a2e0691219e70c4c97b732540288fa76039bc20c 100644
+--- a/gio/gdbusintrospection.c
++++ b/gio/gdbusintrospection.c
+@@ -2056,7 +2056,7 @@ g_dbus_interface_info_lookup_property (GDBusInterfaceInfo *info,
+ /* ---------------------------------------------------------------------------------------------------- */
+ 
+ /**
+- * g_dbus_interface_info_cache_build:
++ * g_dbus_interface_info_cache_build: (skip)
+  * @info: A #GDBusInterfaceInfo.
+  *
+  * Builds a lookup-cache to speed up
+@@ -2104,7 +2104,7 @@ g_dbus_interface_info_cache_build (GDBusInterfaceInfo *info)
+ }
+ 
+ /**
+- * g_dbus_interface_info_cache_release:
++ * g_dbus_interface_info_cache_release: (skip)
+  * @info: A GDBusInterfaceInfo
+  *
+  * Decrements the usage count for the cache for @info built by
+diff --git a/gio/gfile.c b/gio/gfile.c
+index 4f5a0be0a00e05b3cc5101f0c5f06fdebf81d90e..06b52bb72ad8d29af5f80551b14dacd29e298953 100644
+--- a/gio/gfile.c
++++ b/gio/gfile.c
+@@ -5101,7 +5101,7 @@ g_file_query_writable_namespaces (GFile         *file,
+ }
+ 
+ /**
+- * g_file_set_attribute:
++ * g_file_set_attribute: (skip)
+  * @file: input #GFile
+  * @attribute: a string containing the attribute's name
+  * @type: The type of the attribute
+diff --git a/gio/gfileinfo.c b/gio/gfileinfo.c
+index fe79239e790924e82fc6258e956ddf73ca9b8370..efc1690c7e8e651e0e3d00ff9bed5188e308897d 100644
+--- a/gio/gfileinfo.c
++++ b/gio/gfileinfo.c
+@@ -1192,7 +1192,7 @@ _g_file_info_set_attribute_by_id (GFileInfo                 *info,
+ }
+ 
+ /**
+- * g_file_info_set_attribute:
++ * g_file_info_set_attribute: (skip)
+  * @info: a #GFileInfo.
+  * @attribute: a file attribute key.
+  * @type: a #GFileAttributeType
+diff --git a/gio/gmemoryinputstream.c b/gio/gmemoryinputstream.c
+index de164542d87a55c0d26caba83d291e54eda509e8..59718fe86134167edfa9379964bdf7f6c7f24a49 100644
+--- a/gio/gmemoryinputstream.c
++++ b/gio/gmemoryinputstream.c
+@@ -182,7 +182,7 @@ g_memory_input_stream_new (void)
+ }
+ 
+ /**
+- * g_memory_input_stream_new_from_data:
++ * g_memory_input_stream_new_from_data: (skip)
+  * @data: (array length=len) (element-type guint8) (transfer full): input data
+  * @len: length of the data, may be -1 if @data is a nul-terminated string
+  * @destroy: (nullable): function that is called to free @data, or %NULL
+@@ -231,7 +231,7 @@ g_memory_input_stream_new_from_bytes (GBytes  *bytes)
+ }
+ 
+ /**
+- * g_memory_input_stream_add_data:
++ * g_memory_input_stream_add_data: (skip)
+  * @stream: a #GMemoryInputStream
+  * @data: (array length=len) (element-type guint8) (transfer full): input data
+  * @len: length of the data, may be -1 if @data is a nul-terminated string
+diff --git a/gio/gmemoryoutputstream.c b/gio/gmemoryoutputstream.c
+index bf080852c1d0992718d21ffc97bd8bcfbef24a1b..97f83c7cf87727ac20037119d6298106d3d98a97 100644
+--- a/gio/gmemoryoutputstream.c
++++ b/gio/gmemoryoutputstream.c
+@@ -404,7 +404,7 @@ g_memory_output_stream_new_resizable (void)
+ }
+ 
+ /**
+- * g_memory_output_stream_get_data:
++ * g_memory_output_stream_get_data: (skip)
+  * @ostream: a #GMemoryOutputStream
+  *
+  * Gets any loaded data from the @ostream.
+@@ -473,7 +473,7 @@ g_memory_output_stream_get_data_size (GMemoryOutputStream *ostream)
+ }
+ 
+ /**
+- * g_memory_output_stream_steal_data:
++ * g_memory_output_stream_steal_data: (skip)
+  * @ostream: a #GMemoryOutputStream
+  *
+  * Gets any loaded data from the @ostream. Ownership of the data
+diff --git a/gio/gresource.c b/gio/gresource.c
+index f2a00cc529f71f722cfe7f41e496f6ae62c33567..8f1427bf2bd362ada3281a898a2985464f9659b0 100644
+--- a/gio/gresource.c
++++ b/gio/gresource.c
+@@ -1512,7 +1512,7 @@ register_lazy_static_resources (void)
+ }
+ 
+ /**
+- * g_static_resource_init:
++ * g_static_resource_init: (skip)
+  * @static_resource: pointer to a static [struct@Gio.StaticResource]
+  *
+  * Initializes a [struct@Gio.Resource] from static data using a
+diff --git a/gio/gsimpleactiongroup.c b/gio/gsimpleactiongroup.c
+index cd768a0a1af0d19ea5665e70a5b226f95975e1ed..f3ed02e241320f2441935bc91870b50d1770e738 100644
+--- a/gio/gsimpleactiongroup.c
++++ b/gio/gsimpleactiongroup.c
+@@ -378,7 +378,7 @@ g_simple_action_group_remove (GSimpleActionGroup *simple,
+ 
+ 
+ /**
+- * g_simple_action_group_add_entries:
++ * g_simple_action_group_add_entries: (skip)
+  * @simple: a #GSimpleActionGroup
+  * @entries: (array length=n_entries): a pointer to the first item in
+  *           an array of #GActionEntry structs
+diff --git a/gio/gsocket.c b/gio/gsocket.c
+index 44e9352630891b90d7bbd7f2df2ae4db6563457b..6b4c8e41da264a3cced8724e9f082c9ae1e08031 100644
+--- a/gio/gsocket.c
++++ b/gio/gsocket.c
+@@ -5373,7 +5373,7 @@ g_socket_send_message_with_timeout (GSocket                *socket,
+ }
+ 
+ /**
+- * g_socket_send_messages:
++ * g_socket_send_messages: (skip)
+  * @socket: a #GSocket
+  * @messages: (array length=num_messages): an array of #GOutputMessage structs
+  * @num_messages: the number of elements in @messages
+@@ -5878,7 +5878,7 @@ g_socket_receive_message_with_timeout (GSocket                 *socket,
+ }
+ 
+ /**
+- * g_socket_receive_messages:
++ * g_socket_receive_messages: (skip)
+  * @socket: a #GSocket
+  * @messages: (array length=num_messages): an array of #GInputMessage structs
+  * @num_messages: the number of elements in @messages
+diff --git a/gio/gtask.c b/gio/gtask.c
+index 69dd4f822701722e0363aaf636ab8d0283fd91e5..8edea40cdce00ddabed9a496934bed468e51f536 100644
+--- a/gio/gtask.c
++++ b/gio/gtask.c
+@@ -1146,7 +1146,7 @@ void
+ }
+ 
+ /**
+- * g_task_set_static_name:
++ * g_task_set_static_name: (skip)
+  * @task: a #GTask
+  * @name: (nullable): a human readable name for the task. Must be a string literal
+  *
+diff --git a/gio/gunixmounts.c b/gio/gunixmounts.c
+index c0247227cc50a68bfff8b2e4b794ff051a9f58a3..e6b9760edb3c92d95310f9500da9e827f35d5f4a 100644
+--- a/gio/gunixmounts.c
++++ b/gio/gunixmounts.c
+@@ -2716,7 +2716,7 @@ g_unix_mount_monitor_new (void)
+ 
+ /* GUnixMount {{{1 */
+ /**
+- * g_unix_mount_free:
++ * g_unix_mount_free: (skip)
+  * @mount_entry: a [struct@GioUnix.MountEntry]
+  * 
+  * Frees a Unix mount.
+diff --git a/girepository/gibaseinfo.c b/girepository/gibaseinfo.c
+index 1b3d3b85b6faf6a37bf697221b413917176dc9c9..372448ccf50963439cacb021bf2103e3960b1e1c 100644
+--- a/girepository/gibaseinfo.c
++++ b/girepository/gibaseinfo.c
+@@ -440,7 +440,7 @@ gi_info_init (GIRealInfo   *info,
+ }
+ 
+ /**
+- * gi_base_info_clear:
++ * gi_base_info_clear: (skip)
+  * @info: (type GIRepository.BaseInfo): a #GIBaseInfo
+  *
+  * Clears memory allocated internally by a stack-allocated
+diff --git a/glib/deprecated/gcompletion.c b/glib/deprecated/gcompletion.c
+index 73192894fea7f405d0b5b442f57626672d826ada..792f4dfe7387053b3e04d426281db433881dd8e9 100644
+--- a/glib/deprecated/gcompletion.c
++++ b/glib/deprecated/gcompletion.c
+@@ -277,7 +277,7 @@ completion_check_cache (GCompletion* cmp,
+ }
+ 
+ /**
+- * g_completion_complete_utf8:
++ * g_completion_complete_utf8: (skip)
+  * @cmp: the #GCompletion
+  * @prefix: the prefix string, typically used by the user, which is compared
+  *    with each of the items
+diff --git a/glib/deprecated/grel.c b/glib/deprecated/grel.c
+index aae9dc73140347f67e6a5a2d288ce8d4bb39f49d..93015fefcdfd58d27f649a316b9c35a0a8d8a503 100644
+--- a/glib/deprecated/grel.c
++++ b/glib/deprecated/grel.c
+@@ -554,7 +554,7 @@ g_relation_exists (GRelation   *relation, ...)
+ }
+ 
+ /**
+- * g_tuples_destroy:
++ * g_tuples_destroy: (skip)
+  * @tuples: the tuple data to free.
+  *
+  * Frees the records which were returned by g_relation_select(). This
+diff --git a/glib/gbytes.c b/glib/gbytes.c
+index 4f7323b182189fc285cb8743e2529b100ca3b2d6..93af1c7cc30bf680923e28e06bd5311cf5335600 100644
+--- a/glib/gbytes.c
++++ b/glib/gbytes.c
+@@ -588,7 +588,7 @@ g_bytes_unref_to_array (GBytes *bytes)
+ }
+ 
+ /**
+- * g_bytes_get_region:
++ * g_bytes_get_region: (skip)
+  * @bytes: a [struct@GLib.Bytes]
+  * @element_size: a non-zero element size
+  * @offset: an offset to the start of the region within the @bytes
+diff --git a/glib/gdate.c b/glib/gdate.c
+index ed25ec308c22afeec14ef751334aa67fadec297d..184a9bb42c5ae9fe111d2eaebbdcf3e87e80af16 100644
+--- a/glib/gdate.c
++++ b/glib/gdate.c
+@@ -858,7 +858,7 @@ g_date_days_between (const GDate *d1,
+ }
+ 
+ /**
+- * g_date_clear:
++ * g_date_clear: (skip)
+  * @date: pointer to one or more dates to clear
+  * @n_dates: number of dates to clear
+  *
+@@ -2624,7 +2624,7 @@ win32_strftime_helper (const GDate     *d,
+ #endif
+ 
+ /**
+- * g_date_strftime:
++ * g_date_strftime: (skip)
+  * @s: destination buffer
+  * @slen: buffer size
+  * @format: format string
+diff --git a/glib/gdir.c b/glib/gdir.c
+index 7531bc78a1e5f4396ff82ecb9cfa447441228a8f..e7c15d3ada6a06d619d068e577ad88253a130fb0 100644
+--- a/glib/gdir.c
++++ b/glib/gdir.c
+@@ -309,7 +309,7 @@ g_dir_actually_close (GDir *dir)
+ }
+ 
+ /**
+- * g_dir_close:
++ * g_dir_close: (skip)
+  * @dir: (transfer full): a #GDir* created by g_dir_open()
+  *
+  * Closes the directory immediately and decrements the reference count.
+diff --git a/glib/gerror.c b/glib/gerror.c
+index 7a1a15e1775f88ec3cb3f0622fd67bd1e0934af3..8355f43559c257e18713b2ebb2a9e666781e94f8 100644
+--- a/glib/gerror.c
++++ b/glib/gerror.c
+@@ -103,7 +103,7 @@ error_domain_register (GQuark            error_quark,
+ }
+ 
+ /**
+- * g_error_domain_register_static:
++ * g_error_domain_register_static: (skip)
+  * @error_type_name: static string to create a #GQuark from
+  * @error_type_private_size: size of the private error data in bytes
+  * @error_type_init: (scope forever): function initializing fields of the private error data
+diff --git a/glib/gmain.c b/glib/gmain.c
+index 2a68313a2c303f1e8ccb2c4862dbb259b1b16a0b..757ee241748dfb94dec18acd97d888d1199d0486 100644
+--- a/glib/gmain.c
++++ b/glib/gmain.c
+@@ -1430,7 +1430,7 @@ g_source_get_context (GSource *source)
+ }
+ 
+ /**
+- * g_source_add_poll:
++ * g_source_add_poll: (skip)
+  * @source:a #GSource 
+  * @fd: a #GPollFD structure holding information about a file
+  *      descriptor to watch.
+@@ -1475,7 +1475,7 @@ g_source_add_poll (GSource *source,
+ }
+ 
+ /**
+- * g_source_remove_poll:
++ * g_source_remove_poll: (skip)
+  * @source:a #GSource 
+  * @fd: a #GPollFD structure previously passed to [method@GLib.Source.add_poll].
+  *
+@@ -2110,7 +2110,7 @@ g_source_set_name (GSource    *source,
+ }
+ 
+ /**
+- * g_source_set_static_name:
++ * g_source_set_static_name: (skip)
+  * @source: a #GSource
+  * @name: debug name for the source
+  *
+@@ -4698,7 +4698,7 @@ g_main_context_poll_unlocked (GMainContext *context,
+ }
+ 
+ /**
+- * g_main_context_add_poll:
++ * g_main_context_add_poll: (skip)
+  * @context: (nullable): a #GMainContext (or %NULL for the global-default
+  *   main context)
+  * @fd: a #GPollFD structure holding information about a file
+@@ -4773,7 +4773,7 @@ g_main_context_add_poll_unlocked (GMainContext *context,
+ }
+ 
+ /**
+- * g_main_context_remove_poll:
++ * g_main_context_remove_poll: (skip)
+  * @context: (nullable): a #GMainContext (if %NULL, the global-default
+  *   main context will be used)
+  * @fd: a #GPollFD descriptor previously added with
+diff --git a/glib/gmessages.c b/glib/gmessages.c
+index cfea3d7843524322d25db22655f8f747fde09fb2..91999173fa3b9930c168341d98f8b535d88f4df1 100644
+--- a/glib/gmessages.c
++++ b/glib/gmessages.c
+@@ -1934,7 +1934,7 @@ g_log_structured_standard (const gchar    *log_domain,
+ }
+ 
+ /**
+- * g_log_set_writer_func:
++ * g_log_set_writer_func: (skip)
+  * @func: log writer function, which must not be `NULL`
+  * @user_data: (closure func): user data to pass to @func
+  * @user_data_free: (destroy func): function to free @user_data once it’s
+diff --git a/glib/gnode.c b/glib/gnode.c
+index 8026b876a69315b5394e2694e442d471e366a19e..698e2797a48f55391a7b9fe7d6dc671876fd314f 100644
+--- a/glib/gnode.c
++++ b/glib/gnode.c
+@@ -89,7 +89,7 @@ g_nodes_free (GNode *node)
+ }
+ 
+ /**
+- * g_node_destroy:
++ * g_node_destroy: (skip)
+  * @root: the root of the tree/subtree to destroy
+  *
+  * Removes @root and its children from the tree, freeing any memory
+diff --git a/glib/goption.c b/glib/goption.c
+index bb2de6f7730ebab13a9f463500d6782266342e02..9d66b973b98c81936a65dfde959032bc4c0a7bbf 100644
+--- a/glib/goption.c
++++ b/glib/goption.c
+@@ -2249,7 +2249,7 @@ g_option_group_unref (GOptionGroup *group)
+ }
+ 
+ /**
+- * g_option_group_add_entries:
++ * g_option_group_add_entries: (skip)
+  * @group: a #GOptionGroup
+  * @entries: (array zero-terminated=1): a %NULL-terminated array of #GOptionEntrys
+  *
+diff --git a/glib/gpoll.c b/glib/gpoll.c
+index 44c1167cc750a6dbb2438d3280f652b2f96ccb97..b45d0a71643be336fa3c149a52703cee613cc4e3 100644
+--- a/glib/gpoll.c
++++ b/glib/gpoll.c
+@@ -89,7 +89,7 @@ extern gboolean _g_main_poll_debug;
+ #ifdef HAVE_POLL
+ 
+ /**
+- * g_poll:
++ * g_poll: (skip)
+  * @fds: file descriptors to poll
+  * @nfds: the number of file descriptors in @fds
+  * @timeout: amount of time to wait, in milliseconds, or -1 to wait forever
+diff --git a/glib/gquark.c b/glib/gquark.c
+index 0b6863a230a56948480967d69900b2da34d7a5c6..67a8e56f030d13ab8242ddb71b748f99e83505b5 100644
+--- a/glib/gquark.c
++++ b/glib/gquark.c
+@@ -227,7 +227,7 @@ g_quark_from_string (const gchar *string)
+ }
+ 
+ /**
+- * g_quark_from_static_string:
++ * g_quark_from_static_string: (skip)
+  * @string: (nullable): a string
+  *
+  * Gets the #GQuark identifying the given (static) string. If the
+@@ -349,7 +349,7 @@ g_intern_string (const gchar *string)
+ }
+ 
+ /**
+- * g_intern_static_string:
++ * g_intern_static_string: (skip)
+  * @string: (nullable): a static string
+  *
+  * Returns a canonical representation for @string. Interned strings
+diff --git a/glib/gqueue.c b/glib/gqueue.c
+index 07805ff27827519e344a56a9d8f0ea09d9bb924d..672dc566f0de42f184b002b5a8daad022a5429f8 100644
+--- a/glib/gqueue.c
++++ b/glib/gqueue.c
+@@ -65,7 +65,7 @@ g_queue_free (GQueue *queue)
+ }
+ 
+ /**
+- * g_queue_free_full:
++ * g_queue_free_full: (skip)
+  * @queue: a pointer to a #GQueue
+  * @free_func: the function to be called to free each element's data
+  *
+diff --git a/glib/grefstring.c b/glib/grefstring.c
+index 1a053135cdcb1bc15bfd913ecba3b2d57fd7ab3e..9cd4df1aedaee1dafb4a149677b6a7c565ec0ebe 100644
+--- a/glib/grefstring.c
++++ b/glib/grefstring.c
+@@ -75,7 +75,7 @@ G_STATIC_ASSERT (offsetof (GRefStringImpl, s) % (2 * G_ALIGNOF (size_t)) == 0);
+ #define G_REF_STRING_IMPL_TO_STR(str) (str->s)
+ 
+ /**
+- * g_ref_string_new:
++ * g_ref_string_new: (skip)
+  * @str: (not nullable): a NUL-terminated string
+  *
+  * Creates a new reference counted string and copies the contents of @str
+@@ -108,7 +108,7 @@ g_ref_string_new (const char *str)
+ }
+ 
+ /**
+- * g_ref_string_new_len:
++ * g_ref_string_new_len: (skip)
+  * @str: (not nullable): a string
+  * @len: length of @str to use, or -1 if @str is nul-terminated
+  *
+@@ -167,7 +167,7 @@ interned_str_equal (gconstpointer v1,
+ }
+ 
+ /**
+- * g_ref_string_new_intern:
++ * g_ref_string_new_intern: (skip)
+  * @str: (not nullable): a NUL-terminated string
+  *
+  * Creates a new reference counted string and copies the content of @str
+@@ -212,7 +212,7 @@ g_ref_string_new_intern (const char *str)
+ }
+ 
+ /**
+- * g_ref_string_acquire:
++ * g_ref_string_acquire: (skip)
+  * @str: a reference counted string
+  *
+  * Acquires a reference on a string.
+@@ -232,7 +232,7 @@ g_ref_string_acquire (char *str)
+ }
+ 
+ /**
+- * g_ref_string_release:
++ * g_ref_string_release: (skip)
+  * @str: a reference counted string
+  *
+  * Releases a reference on a string; if it was the last reference, the
+@@ -293,7 +293,7 @@ retry:
+ }
+ 
+ /**
+- * g_ref_string_length:
++ * g_ref_string_length: (skip)
+  * @str: a reference counted string
+  *
+  * Retrieves the length of @str.
+diff --git a/glib/gstrfuncs.c b/glib/gstrfuncs.c
+index f0c305d30e039859c44c2d1332982d465ae27b68..9efd7bc28968b1b94ed12a2f2d5db4de03c16df2 100644
+--- a/glib/gstrfuncs.c
++++ b/glib/gstrfuncs.c
+@@ -449,7 +449,7 @@ g_strnfill (gsize length,
+ }
+ 
+ /**
+- * g_stpcpy:
++ * g_stpcpy: (skip)
+  * @dest: destination buffer
+  * @src: source string
+  *
+@@ -856,7 +856,7 @@ g_ascii_strtod (const gchar *nptr,
+ 
+ 
+ /**
+- * g_ascii_dtostr:
++ * g_ascii_dtostr: (skip)
+  * @buffer: a buffer to place the resulting string in
+  * @buf_len: the length of the buffer
+  * @d: the value to convert
+@@ -885,7 +885,7 @@ g_ascii_dtostr (gchar       *buffer,
+ #pragma GCC diagnostic ignored "-Wformat-nonliteral"
+ 
+ /**
+- * g_ascii_formatd:
++ * g_ascii_formatd: (skip)
+  * @buffer: a buffer to place the resulting string in
+  * @buf_len: the length of the buffer
+  * @format: the `printf()`-style format to use for the
+@@ -1422,7 +1422,7 @@ g_strlcat (gchar       *dest,
+ 
+ #else /* ! HAVE_STRLCPY */
+ /**
+- * g_strlcpy:
++ * g_strlcpy: (skip)
+  * @dest: destination buffer
+  * @src: source buffer
+  * @dest_size: length of @dest in bytes
+@@ -1481,7 +1481,7 @@ g_strlcpy (gchar       *dest,
+ }
+ 
+ /**
+- * g_strlcat:
++ * g_strlcat: (skip)
+  * @dest: destination buffer, already containing one nul-terminated string
+  * @src: source buffer
+  * @dest_size: length of @dest buffer in bytes (not length of existing string
+@@ -1605,7 +1605,7 @@ g_ascii_strup (const gchar *str,
+ }
+ 
+ /**
+- * g_strdown:
++ * g_strdown: (skip)
+  * @string: the string to convert
+  *
+  * Converts a string to lower case.
+@@ -1636,7 +1636,7 @@ g_strdown (gchar *string)
+ }
+ 
+ /**
+- * g_strup:
++ * g_strup: (skip)
+  * @string: the string to convert
+  *
+  * Converts a string to upper case.
+@@ -1667,7 +1667,7 @@ g_strup (gchar *string)
+ }
+ 
+ /**
+- * g_strreverse:
++ * g_strreverse: (skip)
+  * @string: the string to reverse
+  *
+  * Reverses all of the bytes in a string. For example,
+@@ -2000,7 +2000,7 @@ g_strncasecmp (const gchar *s1,
+ }
+ 
+ /**
+- * g_strdelimit:
++ * g_strdelimit: (skip)
+  * @string: the string to convert
+  * @delimiters: (nullable): a string containing the current delimiters, or
+  *   `NULL` to use the standard delimiters defined in [const@GLib.STR_DELIMITERS]
+@@ -2048,7 +2048,7 @@ g_strdelimit (gchar       *string,
+ }
+ 
+ /**
+- * g_strcanon:
++ * g_strcanon: (skip)
+  * @string: a nul-terminated array of bytes
+  * @valid_chars: bytes permitted in @string
+  * @substitutor: replacement character for disallowed bytes
+@@ -2293,7 +2293,7 @@ g_strescape (const gchar *source,
+ }
+ 
+ /**
+- * g_strchug:
++ * g_strchug: (skip)
+  * @string: a string to remove the leading whitespace from
+  *
+  * Removes leading whitespace from a string, by moving the rest
+@@ -2325,7 +2325,7 @@ g_strchug (gchar *string)
+ }
+ 
+ /**
+- * g_strchomp:
++ * g_strchomp: (skip)
+  * @string: a string to remove the trailing whitespace from
+  *
+  * Removes trailing whitespace from a string.
+diff --git a/glib/gthread.c b/glib/gthread.c
+index 8354c01e5d150f26423c2444f0f815b0c0944f55..f15f747b819b1619d73b8832290c8b8a944598d4 100644
+--- a/glib/gthread.c
++++ b/glib/gthread.c
+@@ -902,7 +902,7 @@ g_thread_n_created (void)
+ }
+ 
+ /**
+- * g_thread_new:
++ * g_thread_new: (skip)
+  * @name: (nullable): an (optional) name for the new thread
+  * @func: (closure data) (scope async): a function to execute in the new thread
+  * @data: (nullable): an argument to supply to the new thread
+@@ -956,7 +956,7 @@ g_thread_new (const gchar *name,
+ }
+ 
+ /**
+- * g_thread_try_new:
++ * g_thread_try_new: (skip)
+  * @name: (nullable): an (optional) name for the new thread
+  * @func: (closure data) (scope async): a function to execute in the new thread
+  * @data: (nullable): an argument to supply to the new thread
+@@ -998,7 +998,7 @@ g_thread_new_internal (const gchar *name,
+ }
+ 
+ /**
+- * g_thread_exit:
++ * g_thread_exit: (skip)
+  * @retval: the return value of this thread
+  *
+  * Terminates the current thread.
+diff --git a/glib/gtree.c b/glib/gtree.c
+index 087094bc22221a8a066d9759382ee247509607ff..d61769b8bc5fca92e45c5db73010d6cf65dc6606 100644
+--- a/glib/gtree.c
++++ b/glib/gtree.c
+@@ -406,7 +406,7 @@ g_tree_unref (GTree *tree)
+ }
+ 
+ /**
+- * g_tree_destroy:
++ * g_tree_destroy: (skip)
+  * @tree: a #GTree
+  * 
+  * Removes all keys and values from the #GTree and decreases its
+diff --git a/glib/guri.c b/glib/guri.c
+index 2fb95a3316d39aafbb4b94b64606aba792a49e23..96d572deab04243fb6a1f9aecfa17eccb9a03206 100644
+--- a/glib/guri.c
++++ b/glib/guri.c
+@@ -2113,7 +2113,7 @@ G_STATIC_ASSERT (sizeof (GUriParamsIter) == sizeof (RealIter));
+ G_STATIC_ASSERT (G_ALIGNOF (GUriParamsIter) >= G_ALIGNOF (RealIter));
+ 
+ /**
+- * g_uri_params_iter_init:
++ * g_uri_params_iter_init: (skip)
+  * @iter: an uninitialized #GUriParamsIter
+  * @params: a `%`-encoded string containing `attribute=value`
+  *   parameters
+@@ -2599,7 +2599,7 @@ g_uri_get_flags (GUri *uri)
+ }
+ 
+ /**
+- * g_uri_unescape_segment:
++ * g_uri_unescape_segment: (skip)
+  * @escaped_string: (nullable): A string, may be %NULL
+  * @escaped_string_end: (nullable): Pointer to end of @escaped_string,
+  *   may be %NULL
+diff --git a/glib/gutf8.c b/glib/gutf8.c
+index 17726e930d04908cbd525aee9f6c795b7bffc3f0..bef4b9f96dc7660223ac013cff7e84c139631e48 100644
+--- a/glib/gutf8.c
++++ b/glib/gutf8.c
+@@ -126,7 +126,7 @@ static const gchar utf8_skip_data[256] = {
+ const gchar * const g_utf8_skip = utf8_skip_data;
+ 
+ /**
+- * g_utf8_find_prev_char:
++ * g_utf8_find_prev_char: (skip)
+  * @str: pointer to the beginning of a UTF-8 encoded string
+  * @p: pointer to some position within @str
+  * 
+@@ -154,7 +154,7 @@ g_utf8_find_prev_char (const gchar *str,
+ }
+ 
+ /**
+- * g_utf8_find_next_char:
++ * g_utf8_find_next_char: (skip)
+  * @p: a pointer to a position within a UTF-8 encoded string
+  * @end: (nullable): a pointer to the byte following the end of the string,
+  *     or `NULL` to indicate that the string is nul-terminated
+@@ -192,7 +192,7 @@ g_utf8_find_next_char (const gchar *p,
+ }
+ 
+ /**
+- * g_utf8_prev_char:
++ * g_utf8_prev_char: (skip)
+  * @p: a pointer to a position within a UTF-8 encoded string
+  *
+  * Finds the previous UTF-8 character in the string before @p.
+@@ -397,7 +397,7 @@ g_utf8_offset_to_pointer  (const gchar *str,
+ }
+ 
+ /**
+- * g_utf8_pointer_to_offset:
++ * g_utf8_pointer_to_offset: (skip)
+  * @str: a UTF-8 encoded string
+  * @pos: a pointer to a position within @str
+  * 
+@@ -430,7 +430,7 @@ g_utf8_pointer_to_offset (const gchar *str,
+ 
+ 
+ /**
+- * g_utf8_strncpy:
++ * g_utf8_strncpy: (skip)
+  * @dest: (transfer none): buffer to fill with characters from @src
+  * @src: UTF-8 encoded string
+  * @n: character count
+@@ -1826,7 +1826,7 @@ out:
+ }
+ 
+ /**
+- * g_utf8_validate:
++ * g_utf8_validate: (skip)
+  * @str: (array length=max_len) (element-type guint8): a pointer to character data
+  * @max_len: max bytes to validate, or `-1` to go until nul
+  * @end: (out) (optional) (transfer none): return location for end of valid data
+@@ -1862,7 +1862,7 @@ g_utf8_validate (const char   *str,
+ }
+ 
+ /**
+- * g_utf8_validate_len:
++ * g_utf8_validate_len: (skip)
+  * @str: (array length=max_len) (element-type guint8): a pointer to character data
+  * @max_len: max bytes to validate
+  * @end: (out) (optional) (transfer none): return location for end of valid data
+diff --git a/glib/gvariant-core.c b/glib/gvariant-core.c
+index 69680f45e9cab80908c5039d50e47de8fdeeaaa9..a33e6bd98ef2aa80053db29d689c0a92849c329f 100644
+--- a/glib/gvariant-core.c
++++ b/glib/gvariant-core.c
+@@ -1083,7 +1083,7 @@ g_variant_get_size (GVariant *value)
+ }
+ 
+ /**
+- * g_variant_get_data:
++ * g_variant_get_data: (skip)
+  * @value: a #GVariant instance
+  *
+  * Returns a pointer to the serialized form of a #GVariant instance.
+diff --git a/glib/gvariant-parser.c b/glib/gvariant-parser.c
+index 2f1d3db9f6e9a41b6d7f9cf00e987c1957461930..93d45d11885969c55abcd0022657c574d6821f21 100644
+--- a/glib/gvariant-parser.c
++++ b/glib/gvariant-parser.c
+@@ -2487,7 +2487,7 @@ parse (TokenStream  *stream,
+ }
+ 
+ /**
+- * g_variant_parse:
++ * g_variant_parse: (skip)
+  * @type: (nullable): a #GVariantType, or %NULL
+  * @text: a string containing a GVariant in text form
+  * @limit: (nullable): a pointer to the end of @text, or %NULL
+diff --git a/glib/gvarianttype.c b/glib/gvarianttype.c
+index 41d5503e2f4b03f83bc6c8d222020d1072a35116..be52f4f6463b24eb1a65d185f74e0bb98365053f 100644
+--- a/glib/gvarianttype.c
++++ b/glib/gvarianttype.c
+@@ -287,7 +287,7 @@ variant_type_string_scan_internal (const gchar  *string,
+ }
+ 
+ /**
+- * g_variant_type_string_scan:
++ * g_variant_type_string_scan: (skip)
+  * @string: a pointer to any string
+  * @limit: (nullable): the end of @string
+  * @endptr: (out) (optional): location to store the end pointer
+diff --git a/gobject/genums.c b/gobject/genums.c
+index 1623502e226de27a0dbd7bbf5954e2e0c9ffe961..fc81e40bfb1bd7574f70c616be256fa81f7b1e4a 100644
+--- a/gobject/genums.c
++++ b/gobject/genums.c
+@@ -141,7 +141,7 @@ value_flags_enum_lcopy_value (const GValue *value,
+ }
+ 
+ /**
+- * g_enum_register_static:
++ * g_enum_register_static: (skip)
+  * @name: A nul-terminated string used as the name of the new type.
+  * @const_static_values: (array zero-terminated=1): An array of
+  *  #GEnumValue structs for the possible enumeration values. The array is
+@@ -185,7 +185,7 @@ g_enum_register_static (const gchar	 *name,
+ }
+ 
+ /**
+- * g_flags_register_static:
++ * g_flags_register_static: (skip)
+  * @name: A nul-terminated string used as the name of the new type.
+  * @const_static_values: (array zero-terminated=1): An array of
+  *  #GFlagsValue structs for the possible flags values. The array is
+diff --git a/gobject/gobject.c b/gobject/gobject.c
+index 77be5931195b567d153a6afa838db370fdc07ff4..1c33a5163770fb739b1425cdb6f9439c2191de34 100644
+--- a/gobject/gobject.c
++++ b/gobject/gobject.c
+@@ -4550,7 +4550,7 @@ g_clear_object (GObject **object_ptr)
+ }
+ 
+ /**
+- * g_object_get_qdata:
++ * g_object_get_qdata: (skip)
+  * @object: The GObject to get a stored user data pointer from
+  * @quark: A #GQuark, naming the user data pointer
+  * 
+@@ -4707,7 +4707,7 @@ g_object_set_qdata_full (GObject       *object,
+ }
+ 
+ /**
+- * g_object_steal_qdata:
++ * g_object_steal_qdata: (skip)
+  * @object: The GObject to get a stored user data pointer from
+  * @quark: A #GQuark, naming the user data pointer
+  *
+@@ -4760,7 +4760,7 @@ g_object_steal_qdata (GObject *object,
+ }
+ 
+ /**
+- * g_object_get_data:
++ * g_object_get_data: (skip)
+  * @object: #GObject containing the associations
+  * @key: name of the key for that association
+  * 
+@@ -4780,7 +4780,7 @@ g_object_get_data (GObject     *object,
+ }
+ 
+ /**
+- * g_object_set_data:
++ * g_object_set_data: (skip)
+  * @object: #GObject containing the associations.
+  * @key: name of the key
+  * @data: (nullable): data to associate with that key
+@@ -4925,7 +4925,7 @@ g_object_set_data_full (GObject       *object,
+ }
+ 
+ /**
+- * g_object_steal_data:
++ * g_object_steal_data: (skip)
+  * @object: #GObject containing the associations
+  * @key: name of the key
+  *
+diff --git a/gobject/gparam.c b/gobject/gparam.c
+index 7ad8e76aedca1f6fdd9b099ffa6a3679bbac78a5..e4c80f7b1111ab27b244ca2e51ffe9d21ba20191 100644
+--- a/gobject/gparam.c
++++ b/gobject/gparam.c
+@@ -499,7 +499,7 @@ g_param_spec_internal (GType        param_type,
+ }
+ 
+ /**
+- * g_param_spec_get_qdata:
++ * g_param_spec_get_qdata: (skip)
+  * @pspec: a valid #GParamSpec
+  * @quark: a #GQuark, naming the user data pointer
+  *
+@@ -517,7 +517,7 @@ g_param_spec_get_qdata (GParamSpec *pspec,
+ }
+ 
+ /**
+- * g_param_spec_set_qdata:
++ * g_param_spec_set_qdata: (skip)
+  * @pspec: the #GParamSpec to set store a user data pointer
+  * @quark: a #GQuark, naming the user data pointer
+  * @data: (nullable): an opaque user data pointer
+@@ -567,7 +567,7 @@ g_param_spec_set_qdata_full (GParamSpec    *pspec,
+ }
+ 
+ /**
+- * g_param_spec_steal_qdata:
++ * g_param_spec_steal_qdata: (skip)
+  * @pspec: the #GParamSpec to get a stored user data pointer from
+  * @quark: a #GQuark, naming the user data pointer
+  *
+diff --git a/gobject/gparam.h b/gobject/gparam.h
+index 147ff53a200f4e2bf3ae9a49f97a1725691bb9a3..221f9a50ddffc3c75e892ba4eb670fe2197eb74d 100644
+--- a/gobject/gparam.h
++++ b/gobject/gparam.h
+@@ -172,7 +172,7 @@ typedef enum
+ } GParamFlags;
+ 
+ /**
+- * G_PARAM_STATIC_STRINGS:
++ * G_PARAM_STATIC_STRINGS: (skip)
+  * 
+  * #GParamFlags value alias for %G_PARAM_STATIC_NAME | %G_PARAM_STATIC_NICK | %G_PARAM_STATIC_BLURB.
+  * 
+diff --git a/gobject/gtype.c b/gobject/gtype.c
+index 22a998222ef18a29822db2206bba9d508692b83d..b6f60198978a65e516bb94058356601cbba4910b 100644
+--- a/gobject/gtype.c
++++ b/gobject/gtype.c
+@@ -1913,7 +1913,7 @@ g_type_create_instance (GType type)
+ }
+ 
+ /**
+- * g_type_free_instance:
++ * g_type_free_instance: (skip)
+  * @instance: an instance of a type
+  *
+  * Frees an instance of a type, returning it to the instance pool for
+@@ -2585,7 +2585,7 @@ g_type_register_static (GType            parent_type,
+ }
+ 
+ /**
+- * g_type_register_dynamic:
++ * g_type_register_dynamic: (skip)
+  * @parent_type: type from which this type will be derived
+  * @type_name: 0-terminated string used as the name of the new type
+  * @plugin: #GTypePlugin structure to retrieve the #GTypeInfo from
+@@ -2666,7 +2666,7 @@ g_type_add_interface_static (GType                 instance_type,
+ }
+ 
+ /**
+- * g_type_add_interface_dynamic:
++ * g_type_add_interface_dynamic: (skip)
+  * @instance_type: #GType value of an instantiatable type
+  * @interface_type: #GType value of an interface type
+  * @plugin: #GTypePlugin structure to retrieve the #GInterfaceInfo from
+diff --git a/gobject/gtypemodule.c b/gobject/gtypemodule.c
+index b7f61c674702e8d11a7bdb91cd8724e881331865..e0d0833ae247ebb09792bd9f1b571285b0557c23 100644
+--- a/gobject/gtypemodule.c
++++ b/gobject/gtypemodule.c
+@@ -522,7 +522,7 @@ g_type_module_add_interface (GTypeModule          *module,
+ }
+ 
+ /**
+- * g_type_module_register_enum:
++ * g_type_module_register_enum: (skip)
+  * @module: (nullable): a #GTypeModule
+  * @name: name for the type
+  * @const_static_values: an array of #GEnumValue structs for the
+@@ -564,7 +564,7 @@ g_type_module_register_enum (GTypeModule      *module,
+ }
+ 
+ /**
+- * g_type_module_register_flags:
++ * g_type_module_register_flags: (skip)
+  * @module: (nullable): a #GTypeModule
+  * @name: name for the type
+  * @const_static_values: an array of #GFlagsValue structs for the
+diff --git a/gobject/gvaluetypes.c b/gobject/gvaluetypes.c
+index 93070c2682a895c700896dd97dad06b06ca80bd1..a41f30a74b65f62340a783f831c3136b8061bf5b 100644
+--- a/gobject/gvaluetypes.c
++++ b/gobject/gvaluetypes.c
+@@ -1044,7 +1044,7 @@ g_value_set_string (GValue	*value,
+ }
+ 
+ /**
+- * g_value_set_static_string:
++ * g_value_set_static_string: (skip)
+  * @value: a valid #GValue of type %G_TYPE_STRING
+  * @v_string: (nullable): static string to be set
+  *
+@@ -1068,7 +1068,7 @@ g_value_set_static_string (GValue      *value,
+ }
+ 
+ /**
+- * g_value_set_interned_string:
++ * g_value_set_interned_string: (skip)
+  * @value: a valid #GValue of type %G_TYPE_STRING
+  * @v_string: (nullable): static string to be set
+  *

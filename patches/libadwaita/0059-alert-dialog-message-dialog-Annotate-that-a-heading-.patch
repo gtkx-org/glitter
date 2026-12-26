@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 05:56:39 +0100
+Subject: [PATCH] alert-dialog, message-dialog: Annotate that a heading is
+ required
+
+The setters of the heading don't accept NULL.
+
+Packet: adw-dialog-heading-annotation
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-alert-dialog.c b/src/adw-alert-dialog.c
+index 27275244fce9bc7d11fef70a30ef7366b04818cb..a6c37d469dd198fa949e932ebcdcc1aff221d19b 100644
+--- a/src/adw-alert-dialog.c
++++ b/src/adw-alert-dialog.c
+@@ -1457,7 +1457,7 @@ adw_alert_dialog_get_heading (AdwAlertDialog *self)
+ /**
+  * adw_alert_dialog_set_heading:
+  * @self: an alert dialog
+- * @heading: (nullable): the heading of @self
++ * @heading: the heading of @self
+  *
+  * Sets the heading of @self.
+  *
+diff --git a/src/adw-message-dialog.c b/src/adw-message-dialog.c
+index 9436b1cfdd97e5a84febf66aa76882607fba1042..66e261ca0ebcc0e9508f78b50566a5d3fdb9f06e 100644
+--- a/src/adw-message-dialog.c
++++ b/src/adw-message-dialog.c
+@@ -1522,7 +1522,7 @@ adw_message_dialog_get_heading (AdwMessageDialog *self)
+ /**
+  * adw_message_dialog_set_heading:
+  * @self: a message dialog
+- * @heading: (nullable): the heading of @self
++ * @heading: the heading of @self
+  *
+  * Sets the heading of @self.
+  *
