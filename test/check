@@ -62,6 +62,11 @@ for bind_now in 1 ""; do
     echo "carries a Pango that ignores the line height of an ellipsis"
     exit 1
   fi
+  if grep -q '/glitter/lib/libgtksourceview-5' <<< "$libraries" &&
+    ! grep -q '^the source view highlights' /tmp/application.log; then
+    echo "carries a GtkSourceView that does not find its data"
+    exit 1
+  fi
   if grep CRITICAL /tmp/application.log; then exit 1; fi
 
   kill "$(cut -d/ -f3 <<< "$maps")"

@@ -10,6 +10,31 @@ case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; esac
 name=glitter-$version-linux-$arch
 root=/work/stage/$name
 
+# write_notice <folder> <file> <introduction> <component>...: write the notice and the licenses of what a folder holds
+write_notice() {
+  local folder=$1 file=$2 introduction=$3 component license
+  shift 3
+  for component in "$@"; do
+    mkdir -p "$folder/licenses/$component"
+    jq -r --arg name "$component" '.[$name].licenseFiles[]' /glitter/sources.json | while read -r license; do
+      cp -L "/work/src/$component/$license" "$folder/licenses/$component/"
+    done
+  done
+  {
+    cat <<NOTICE
+$introduction
+
+The exact sources, with all patches and the scripts that build them, are in glitter-$version-sources.tar, which is
+published beside this archive.
+
+NOTICE
+    for component in "$@"; do
+      jq -r --arg name "$component" \
+        '.[$name] | "\($name) \(.version)\n  License: \(.license)\n  Source: \(.url)\n"' /glitter/sources.json
+    done
+  } > "$folder/$file"
+}
+
 rm -rf /work/stage /work/dist
 mkdir -p "$root/lib" "$root/share/glib-2.0/schemas" "$root/share/gtk-4.0" "$root/licenses" /work/dist
 
@@ -31,32 +56,35 @@ cp -r $prefix/share/gtk-4.0/emoji "$root/share/gtk-4.0/"
 (cd $prefix/share && find locale \( -name gtk40.mo -o -name libadwaita.mo \) -exec cp --parents {} "$root/share/" \;)
 
 cp /glitter/VERSION /glitter/depends.json "$root/"
-jq -r 'to_entries[] | select(.value.license) | .key as $name | .value.licenseFiles[] | "\($name) \(.)"' /glitter/sources.json |
-  while read -r component file; do
-    mkdir -p "$root/licenses/$component"
-    cp -L "/work/src/$component/$file" "$root/licenses/$component/"
-  done
-{
-  cat <<NOTICE
-Glitter $version contains the free software below, in part modified. The license texts are in licenses/.
+mapfile -t components < <(jq -r 'to_entries[] | select(.value.license) | .key' /glitter/sources.json | grep -vx gtksourceview)
+write_notice "$root" NOTICE "Glitter $version contains the free software below, in part modified. The license texts are in licenses/.
 
 GTK, libadwaita, GLib, Pango, Cairo, FriBidi, AppStream and libxmlb are covered by the GNU Lesser General Public
-License. You may replace the libraries in lib/ with modified versions of your own.
-
-The exact sources, with all patches and the scripts that build them, are in glitter-$version-sources.tar, which is
-published beside this archive.
-
-NOTICE
-  jq -r 'to_entries[] | select(.value.license) | "\(.key) \(.value.version)\n  License: \(.value.license)\n  Source: \(.value.url)\n"' \
-    /glitter/sources.json
-} > "$root/NOTICE"
+License. You may replace the libraries in lib/ with modified versions of your own." \
+  "${components[@]}"
 
 mkdir "/work/stage/$name-gir"
 cp $deps/share/gir-1.0/*.gir $prefix/share/gir-1.0/*.gir "/work/stage/$name-gir/"
 
+# An optional library is unpacked over the main archive, so its files are named after it, except for the licenses
+optional=/work/stage/$name-gtksourceview
+mkdir -p "$optional/lib/girepository-1.0" "$optional/share/gir-1.0"
+cp -L $prefix/lib/libgtksourceview-5.so.0 "$optional/lib/"
+strip --strip-unneeded "$optional/lib/libgtksourceview-5.so.0"
+cp $prefix/lib/girepository-1.0/GtkSource-5.typelib "$optional/lib/girepository-1.0/"
+mv "/work/stage/$name-gir/GtkSource-5.gir" "$optional/share/gir-1.0/"
+cp -r $prefix/share/gtksourceview-5 "$optional/share/"
+(cd $prefix/share && cp --parents icons/hicolor/scalable/actions/*.svg "$optional/share/")
+(cd $prefix/share && find locale -name gtksourceview-5.mo -exec cp --parents {} "$optional/share/" \;)
+cp /glitter/depends-gtksourceview.json "$optional/"
+write_notice "$optional" NOTICE-gtksourceview "GtkSourceView in Glitter $version contains the free software below, in part modified. The license texts are in licenses/.
+
+GtkSourceView is covered by the GNU Lesser General Public License. You may replace the library in lib/ with a modified
+version of your own." gtksourceview libxml2 pcre2
+
 chmod -R u=rwX,go=rX /work/stage
 cd /work/stage
-for folder in "$name" "$name-gir"; do
+for folder in "$name" "$name-gir" "$name-gtksourceview"; do
   tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:?}" --owner=0 --group=0 --numeric-owner -cJf "/work/dist/$folder.tar.xz" "$folder"
   (cd /work/dist && sha256sum "$folder.tar.xz" > "$folder.tar.xz.sha256")
 done

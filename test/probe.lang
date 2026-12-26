@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A language outside the library, which GtkSourceView checks against the schema in its data -->
+<language id="probe" name="Probe" version="2.0" section="Other">
+  <styles>
+    <style id="keyword" name="Keyword" map-to="def:keyword"/>
+  </styles>
+  <definitions>
+    <context id="probe">
+      <include>
+        <context id="keyword" style-ref="keyword" class="keyword">
+          <keyword>glitter</keyword>
+        </context>
+      </include>
+    </context>
+  </definitions>
+</language>

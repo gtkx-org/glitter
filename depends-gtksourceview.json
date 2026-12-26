@@ -1,0 +1,10 @@
+{
+  "deb": {
+    "depends": [],
+    "recommends": []
+  },
+  "rpm": {
+    "depends": [],
+    "recommends": []
+  }
+}
