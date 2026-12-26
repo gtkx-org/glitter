@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 03:44:51 +0100
+Subject: [PATCH] textview: Don't measure wrapped text without a width
+
+A view that has a layout measures its lines while the application is
+idle, also when it never got a size, as on a hidden page of a stack. Its
+text was wrapped after every word then, which took long for a long text,
+and made the stack ask for the height of that.
+
+Wait for a width. The view starts again when it gets one. Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3196
+Packet: gtk-text-view-hidden-wrapped
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 2c071341c8f08a4a1a054ed49a5ab7f7d42ad161..24e9b24c1c224fe689dab848b2631ea693040481 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -5099,6 +5099,15 @@ incremental_validate_callback (gpointer data)
+ 
+   DV(g_print(G_STRLOC"\n"));
+ 
++  /* Lines can't be wrapped before there is a width. The allocation
++   * that brings one invalidates the layout, which gets us here again.
++   */
++  if (text_view->priv->wrap_mode != GTK_WRAP_NONE && SCREEN_WIDTH (text_view) <= 0)
++    {
++      text_view->priv->incremental_validate_idle = 0;
++      return FALSE;
++    }
++
+   gtk_text_layout_validate (text_view->priv->layout, 2000);
+ 
+   gtk_text_view_update_adjustments (text_view);
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index e84d974e4351cb49f56b877c5ef1940e0479249d..6d980dd3d3cef963214f3d769e342ed7f0db5f26 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -704,6 +704,41 @@ test_font_dialog_button_set_level (void)
+   g_object_unref (button);
+ }
+ 
++static void
++test_text_view_measure_hidden (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *stack = gtk_stack_new ();
++  GtkWidget *view = gtk_text_view_new ();
++  GString *text = g_string_new (NULL);
++  int hidden_height, height;
++
++  for (guint i = 0; i < 300; i++)
++    g_string_append (text, "word ");
++  gtk_text_buffer_set_text (gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)), text->str, -1);
++  gtk_text_view_set_wrap_mode (GTK_TEXT_VIEW (view), GTK_WRAP_WORD);
++  gtk_stack_add_child (GTK_STACK (stack), gtk_label_new ("Shown"));
++  gtk_stack_add_child (GTK_STACK (stack), view);
++
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 200);
++  gtk_window_set_child (GTK_WINDOW (window), stack);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++  while (g_main_context_iteration (NULL, FALSE));
++  gtk_widget_measure (view, GTK_ORIENTATION_VERTICAL, -1, &hidden_height, NULL, NULL, NULL);
++
++  gtk_stack_set_visible_child (GTK_STACK (stack), view);
++  gtk_test_widget_wait_for_draw (window);
++  while (g_main_context_iteration (NULL, FALSE));
++  gtk_widget_measure (view, GTK_ORIENTATION_VERTICAL, -1, &height, NULL, NULL, NULL);
++
++  g_assert_cmpint (height, >, 0);
++  g_assert_cmpint (hidden_height, <=, height);
++
++  g_string_free (text, TRUE);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+ 
+ static void
+@@ -894,6 +929,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/regression/textview/reset-buffer", NULL, test_text_view_reset_buffer);
+   g_test_add_data_func ("/regression/textview/reset-buffer-property", GINT_TO_POINTER (1), test_text_view_reset_buffer);
+   g_test_add_func ("/regression/textview/detached-layout-cursor", test_text_view_detached_layout_cursor);
++  g_test_add_func ("/regression/textview/measure-hidden", test_text_view_measure_hidden);
+   g_test_add_func ("/regression/textview/overwrite-without-buffer", test_text_view_overwrite_without_buffer);
+   g_test_add_data_func ("/regression/columnviewsorter/dispose-twice", GSIZE_TO_POINTER (GTK_TYPE_COLUMN_VIEW_SORTER), test_dispose_twice);
+   g_test_add_data_func ("/regression/tooltip/dispose-twice", GSIZE_TO_POINTER (GTK_TYPE_TOOLTIP), test_dispose_twice);

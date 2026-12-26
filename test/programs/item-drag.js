@@ -1,4 +1,5 @@
-// In a list with a rubber band, a pointer that moves right after the press drags an item that has a drag source.
+// In a list with a rubber band, a pointer that moves right after the press drags an item that has a drag source. The drag
+// begins with a motion, because some compositors place its icon and find its target only then.
 import Gdk from "gi://Gdk?version=4.0";
 import GObject from "gi://GObject";
 import Gtk from "gi://Gtk?version=4.0";
@@ -46,9 +47,12 @@ const dragItem = async (kind, hasSource, delay, steps) => {
         moveBy(200 / steps, 160 / steps);
         await wait(8);
     }
+    await wait(200);
+    const beganEarly = isDragged || hasRubberBand(view);
+    moveBy(1, 1);
     await until(() => isDragged || hasRubberBand(view), "a drag or a rubber band begins");
     await drawFrames(window);
-    const result = { isDragged, hasRubberBand: hasRubberBand(view) };
+    const result = { isDragged, hasRubberBand: hasRubberBand(view), beganEarly };
     holdButton(false);
     await drawFrames(window);
     window.destroy();
@@ -60,10 +64,12 @@ run(async () => {
         for (const delay of [5, 90, 150]) {
             for (const steps of [1, 20]) {
                 const how = `${kind.$gtype.name}, ${delay} ms after the press, ${steps === 1 ? "in one step" : "smoothly"}`;
-                check(how, await dragItem(kind, true, delay, steps), { isDragged: true, hasRubberBand: false });
+                const { beganEarly, ...result } = await dragItem(kind, true, delay, steps);
+                check(how, result, { isDragged: true, hasRubberBand: false });
+                if (delay === 5 && steps === 1) check(`${how}, then without a motion`, beganEarly, false);
             }
         }
         const how = `${kind.$gtype.name}, an item without a drag source`;
-        check(how, await dragItem(kind, false, 5, 20), { isDragged: false, hasRubberBand: true });
+        check(how, await dragItem(kind, false, 5, 20), { isDragged: false, hasRubberBand: true, beganEarly: true });
     }
 });

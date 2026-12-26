@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Luk=C3=A1=C5=A1=20Tyrychtr?= <ltyrycht@redhat.com>
+Date: Sat, 26 Dec 2026 03:36:21 +0100
+Subject: [PATCH] gtkcheckbutton: Recalculate a11y label on use-underline
+ change
+
+Whether the mnemonic characters are mnemonic characters or not should be
+respected in the a11y label in all cases, not only at first.
+
+Test added for Glitter.
+
+Packet: gtk-check-button-label-underline
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9747
+Applied-Upstream: main, commit:d2e0c108b6938bf477921a50241455370c97b0c7
+
+diff --git a/gtk/gtkcheckbutton.c b/gtk/gtkcheckbutton.c
+index 4af75a57bc41986c8346dc11f34c0d142f65e580..09630ce4fd6f5127b14e6e1dfa0432a6fa5404d7 100644
+--- a/gtk/gtkcheckbutton.c
++++ b/gtk/gtkcheckbutton.c
+@@ -1184,7 +1184,14 @@ gtk_check_button_set_use_underline (GtkCheckButton *self,
+ 
+   priv->use_underline = setting;
+   if (priv->child_type == LABEL_CHILD && priv->child != NULL)
+-    gtk_label_set_use_underline (GTK_LABEL (priv->child), priv->use_underline);
++    {
++      gtk_label_set_use_underline (GTK_LABEL (priv->child), priv->use_underline);
++
++      const char *text = gtk_label_get_text (GTK_LABEL (priv->child));
++      gtk_accessible_update_property (GTK_ACCESSIBLE (self),
++                                      GTK_ACCESSIBLE_PROPERTY_LABEL, text,
++                                      -1);
++    }
+ 
+   g_object_notify_by_pspec (G_OBJECT (self), props[PROP_USE_UNDERLINE]);
+ }
+diff --git a/testsuite/a11y/checkbutton.c b/testsuite/a11y/checkbutton.c
+index bcfb00758bdd2b073d65bf9c330a4348fad2d005..2fc52c1a401b15b09f5fe1e8efd6e747535b38b6 100644
+--- a/testsuite/a11y/checkbutton.c
++++ b/testsuite/a11y/checkbutton.c
+@@ -41,6 +41,23 @@ check_button_label (void)
+   g_object_unref (button);
+ }
+ 
++static void
++check_button_label_underline (void)
++{
++  GtkWidget *button = gtk_check_button_new_with_label ("_Hello");
++  g_object_ref_sink (button);
++
++  gtk_test_accessible_assert_property (button, GTK_ACCESSIBLE_PROPERTY_LABEL, "_Hello");
++
++  gtk_check_button_set_use_underline (GTK_CHECK_BUTTON (button), TRUE);
++  gtk_test_accessible_assert_property (button, GTK_ACCESSIBLE_PROPERTY_LABEL, "Hello");
++
++  gtk_check_button_set_use_underline (GTK_CHECK_BUTTON (button), FALSE);
++  gtk_test_accessible_assert_property (button, GTK_ACCESSIBLE_PROPERTY_LABEL, "_Hello");
++
++  g_object_unref (button);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -49,6 +66,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/checkbutton/role", check_button_role);
+   g_test_add_func ("/a11y/checkbutton/checked", check_button_checked);
+   g_test_add_func ("/a11y/checkbutton/label", check_button_label);
++  g_test_add_func ("/a11y/checkbutton/label-underline", check_button_label_underline);
+ 
+   return g_test_run ();
+ }

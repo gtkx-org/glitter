@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 03:38:08 +0100
+Subject: [PATCH] listbase: Show the header above the first item at the start
+
+A list starts with its first item at the top of the view. With section
+headers this put the header of the first section out of view, so that the
+list started scrolled.
+
+Until something else sets the anchor, start at the top of the list. Test
+included.
+
+Packet: gtk-list-header-at-start
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index deeb1639348fd814bfcee227a04e144143b5eedc..3ba2af7bc00f6abee84a5b0ca80ac93867258372 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -80,6 +80,8 @@ struct _GtkListBasePrivate
+   double anchor_align_across;
+   GtkPackType anchor_side_along;
+   GtkPackType anchor_side_across;
++  /* nothing has moved the anchor from the start, which includes the header above the first item */
++  gboolean anchor_at_start;
+   /* the item to scroll to once the list has a size */
+   GtkListItemTracker *pending_scroll;
+   GtkScrollInfo *pending_scroll_info;
+@@ -2229,6 +2231,7 @@ gtk_list_base_update_adjustments (GtkListBase *self)
+     {
+       value_across = 0;
+       value_along = 0;
++      priv->anchor_at_start = TRUE;
+     }
+   else
+     {
+@@ -2244,6 +2247,8 @@ gtk_list_base_update_adjustments (GtkListBase *self)
+             value_along += area.height;
+           value_across -= priv->anchor_align_across * page_across;
+           value_along -= priv->anchor_align_along * page_along;
++          if (pos == 0 && priv->anchor_at_start)
++            value_along = 0;
+         }
+       else
+         {
+@@ -2447,6 +2452,7 @@ gtk_list_base_set_anchor (GtkListBase *self,
+   priv->anchor_side_across = anchor_side_across;
+   priv->anchor_align_along = anchor_align_along;
+   priv->anchor_side_along = anchor_side_along;
++  priv->anchor_at_start = FALSE;
+ 
+   gtk_widget_queue_allocate (GTK_WIDGET (self));
+ }
+@@ -2479,6 +2485,7 @@ gtk_list_base_set_anchor_max_widgets (GtkListBase *self,
+                                       guint        n_above_below)
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  gboolean anchor_at_start = priv->anchor_at_start;
+ 
+   priv->center_widgets = n_center;
+   priv->above_below_widgets = n_above_below;
+@@ -2489,6 +2496,7 @@ gtk_list_base_set_anchor_max_widgets (GtkListBase *self,
+                             priv->anchor_side_across,
+                             priv->anchor_align_along,
+                             priv->anchor_side_along);
++  priv->anchor_at_start = anchor_at_start;
+ }
+ 
+ GtkSelectionModel *
+@@ -2516,6 +2524,7 @@ gtk_list_base_set_model (GtkListBase       *self,
+       priv->model = g_object_ref (model);
+       gtk_list_item_manager_set_model (priv->item_manager, model);
+       gtk_list_base_set_anchor (self, 0, 0.0, GTK_PACK_START, 0.0, GTK_PACK_START);
++      priv->anchor_at_start = TRUE;
+     }
+   else
+     {
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index a4b2d49188dbc441f9357fa782a4965b21614982..04cb6da90e1b26efff48736cf219164db9f2c3ea 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -491,6 +491,56 @@ test_header (gconstpointer tab_behavior)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++static void
++test_header_at_start (gconstpointer filled_later)
++{
++  GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++  GtkStringList *list = gtk_string_list_new (NULL);
++  GtkSortListModel *sections;
++  GtkWidget *window, *scrolled_window, *view;
++  GtkAdjustment *adjustment;
++  double header_height;
++
++  if (!filled_later)
++    fill_list (list, 50);
++  sections = gtk_sort_list_model_new (g_object_ref (G_LIST_MODEL (list)), NULL);
++  gtk_sort_list_model_set_section_sorter (sections, GTK_SORTER (gtk_custom_sorter_new (NULL, NULL, NULL)));
++  g_signal_connect (factory, "setup", G_CALLBACK (setup_header), NULL);
++
++  view = gtk_list_view_new (GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (sections))), create_factory ());
++  gtk_list_view_set_header_factory (GTK_LIST_VIEW (view), factory);
++  g_object_unref (factory);
++  scrolled_window = gtk_scrolled_window_new ();
++  gtk_widget_set_size_request (scrolled_window, 200, 200);
++  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scrolled_window), view);
++  adjustment = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (scrolled_window));
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), scrolled_window);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  if (filled_later)
++    {
++      fill_list (list, 50);
++      gtk_test_widget_wait_for_draw (window);
++    }
++  g_assert_cmpfloat (gtk_adjustment_get_upper (adjustment), >, gtk_adjustment_get_page_size (adjustment));
++  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), ==, 0);
++
++  /* The header stays out of view when it is scrolled away */
++  header_height = gtk_widget_get_height (gtk_widget_get_first_child (view));
++  g_assert_cmpfloat (header_height, >, 0);
++  gtk_adjustment_set_value (adjustment, header_height);
++  gtk_test_widget_wait_for_draw (window);
++  gtk_widget_queue_resize (view);
++  gtk_test_widget_wait_for_draw (window);
++  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), ==, header_height);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (list);
++}
++
+ static void
+ test_empty_cell_fixed_width (void)
+ {
+@@ -654,6 +704,9 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/listview/focus/header/tab-all", GINT_TO_POINTER (GTK_LIST_TAB_ALL), test_header);
+   g_test_add_data_func ("/listview/focus/header/tab-item", GINT_TO_POINTER (GTK_LIST_TAB_ITEM), test_header);
+ 
++  g_test_add_data_func ("/listview/header/at-start", GINT_TO_POINTER (FALSE), test_header_at_start);
++  g_test_add_data_func ("/listview/header/at-start-filled-later", GINT_TO_POINTER (TRUE), test_header_at_start);
++
+   g_test_add_func ("/columnview/empty-cell/fixed-width", test_empty_cell_fixed_width);
+   g_test_add_func ("/columnview/column-order", test_column_order);
+ 

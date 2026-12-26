@@ -51,11 +51,8 @@ export const check = (what, value, expected) => {
 };
 
 /** Runs an async program. It ends with an error when a check or the program fails. */
-export const run = (program) => {
+export const runProgram = (program) => {
     Gtk.init();
-    [session] = call("/org/gnome/Mutter/RemoteDesktop", REMOTE, "CreateSession").deepUnpack();
-    notify("Start");
-    notify("NotifyPointerMotionRelative", "(dd)", -5000, -5000);
     const loop = new GLib.MainLoop(null, false);
     program()
         .catch((error) => {
@@ -65,6 +62,14 @@ export const run = (program) => {
         .finally(() => loop.quit());
     loop.run();
     System.exit(failed ? 1 : 0);
+};
+
+/** Runs an async program with the pointer and the keyboard of Mutter. */
+export const run = (program) => {
+    [session] = call("/org/gnome/Mutter/RemoteDesktop", REMOTE, "CreateSession").deepUnpack();
+    notify("Start");
+    notify("NotifyPointerMotionRelative", "(dd)", -5000, -5000);
+    runProgram(program);
 };
 
 /** Opens a window at the origin of the screen. Without a keyboard, no window gets the keyboard focus. */

@@ -1,13 +1,14 @@
 #!/bin/bash
 # pointer [program]...: run the programs in test/programs, which use lists and menus with a pointer and a keyboard, with
-# the package that test/package built, on Debian 13 and each in a headless Mutter
+# the package that test/package built, on Debian 13 and each in a headless Mutter or Sway
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 scripts/base-image debian13
 podman run --rm --name glitter-test-pointer --security-opt label=disable --volume "$PWD/test:/test:ro" \
   --volume "$PWD/build/test:/package:ro" localhost/glitter-base-debian13 bash -c '
-    { apt-get update && apt-get install -y --no-install-recommends mutter gjs gir1.2-gtk-4.0 dbus-daemon &&
+    { apt-get update && apt-get install -y --no-install-recommends mutter sway gjs gir1.2-gtk-4.0 dbus-daemon \
+        gcc libc6-dev libwayland-dev &&
       apt-get install -y /package/*.deb; } > /tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }
     /test/programs/run "$(dirname "$(find / -name "libgtk-4.so.1" -path "*/glitter/*" 2> /dev/null | head -1)")" "$@"
   ' pointer "$@"

@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 03:40:17 +0100
+Subject: [PATCH] tab-bar: Let tabs do without their bar
+
+An application can keep the tabs of a bar, which go on following the
+pages when the bar is gone. They still asked the bar for its other tabs
+and for the focus then.
+
+Notice when the bar goes away, and skip what needs it. Test included.
+
+Packet: adw-tab-bar-kept-tabs
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab-box.c b/src/adw-tab-box.c
+index e08763a754d0485a7c6635184f58b107622dc677..fd0b191f8816c7a4da34c7fe9a71be546daf4219 100644
+--- a/src/adw-tab-box.c
++++ b/src/adw-tab-box.c
+@@ -451,7 +451,7 @@ update_separators (AdwTabBox *self)
+ 
+   /* We have a separator between pinned and non-pinned tabs, and we need to
+    * sync it same as the ones within each tab box */
+-  if (!self->pinned) {
++  if (!self->pinned && self->tab_bar) {
+     AdwTabBox *box = adw_tab_bar_get_pinned_tab_box (self->tab_bar);
+ 
+     l = g_list_last (box->tabs);
+@@ -520,7 +520,7 @@ update_separators (AdwTabBox *self)
+ 
+   /* Since the first non-pinned separator depends on pinned tabs, we need to
+    * notify the non-pinned box. We don't need to do the opposite though. */
+-  if (self->pinned) {
++  if (self->pinned && self->tab_bar) {
+     AdwTabBox *box = adw_tab_bar_get_tab_box (self->tab_bar);
+ 
+     update_separators (box);
+@@ -1753,7 +1753,7 @@ select_page (AdwTabBox  *self,
+     return;
+   }
+ 
+-  if (adw_tab_bar_tabs_have_visible_focus (self->tab_bar))
++  if (self->tab_bar && adw_tab_bar_tabs_have_visible_focus (self->tab_bar))
+     gtk_widget_grab_focus (self->selected_tab->container);
+ 
+   gtk_widget_set_focus_child (GTK_WIDGET (self),
+@@ -3004,7 +3004,7 @@ handle_click (AdwTabBox  *self,
+     }
+   }
+ 
+-  can_grab_focus = adw_tab_bar_tabs_have_visible_focus (self->tab_bar);
++  can_grab_focus = self->tab_bar && adw_tab_bar_tabs_have_visible_focus (self->tab_bar);
+ 
+   if (info == self->selected_tab)
+     can_grab_focus = TRUE;
+@@ -3574,7 +3574,7 @@ adw_tab_box_dispose (GObject *object)
+   g_clear_handle_id (&self->remove_placeholder_scroll_id, g_source_remove);
+ 
+   self->drag_gesture = NULL;
+-  self->tab_bar = NULL;
++  g_clear_weak_pointer (&self->tab_bar);
+   adw_tab_box_set_view (self, NULL);
+   set_hadjustment (self, NULL);
+ 
+@@ -3651,7 +3651,7 @@ adw_tab_box_set_property (GObject      *object,
+     break;
+ 
+   case PROP_TAB_BAR:
+-    self->tab_bar = g_value_get_object (value);
++    g_set_weak_pointer (&self->tab_bar, g_value_get_object (value));
+     break;
+ 
+   case PROP_VIEW:
+diff --git a/tests/test-tab-bar.c b/tests/test-tab-bar.c
+index e6410fd428d8a4882c5a1c8d8ef3fc64c6630758..fdb279c054e305c540615f9c3f83ec7740e908e6 100644
+--- a/tests/test-tab-bar.c
++++ b/tests/test-tab-bar.c
+@@ -259,6 +259,58 @@ find_tab_box (GtkWidget *widget)
+   return NULL;
+ }
+ 
++static void
++keep_tab_boxes (GtkWidget *widget,
++                GPtrArray *kept)
++{
++  GtkWidget *child;
++
++  if (!g_strcmp0 (G_OBJECT_TYPE_NAME (widget), "AdwTabBox") ||
++      !g_strcmp0 (G_OBJECT_TYPE_NAME (widget), "AdwTab"))
++    g_ptr_array_add (kept, g_object_ref (widget));
++
++  for (child = gtk_widget_get_first_child (widget); child; child = gtk_widget_get_next_sibling (child))
++    keep_tab_boxes (child, kept);
++}
++
++static void
++test_adw_tab_bar_keep_tabs (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *content = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  AdwTabBar *bar = g_object_ref_sink (adw_tab_bar_new ());
++  AdwTabView *view = adw_tab_view_new ();
++  GPtrArray *kept = g_ptr_array_new_with_free_func (g_object_unref);
++  AdwTabPage *pages[3];
++  guint i;
++
++  for (i = 0; i < G_N_ELEMENTS (pages); i++)
++    pages[i] = adw_tab_view_append (view, gtk_label_new (NULL));
++  adw_tab_view_set_page_pinned (view, pages[0], TRUE);
++
++  adw_tab_bar_set_view (bar, view);
++  gtk_box_append (GTK_BOX (content), GTK_WIDGET (bar));
++  gtk_box_append (GTK_BOX (content), GTK_WIDGET (view));
++  gtk_window_set_child (GTK_WINDOW (window), content);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  keep_tab_boxes (GTK_WIDGET (bar), kept);
++  g_assert_cmpuint (kept->len, >, 0);
++  gtk_box_remove (GTK_BOX (content), GTK_WIDGET (bar));
++  gtk_test_widget_wait_for_draw (window);
++  g_assert_finalize_object (bar);
++
++  /* The tabs still follow the view */
++  for (i = 0; i < G_N_ELEMENTS (pages); i++) {
++    adw_tab_view_set_selected_page (view, pages[i]);
++    gtk_test_widget_wait_for_draw (window);
++  }
++
++  g_ptr_array_unref (kept);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ /* The distance from the start edge of the bar to the first tab */
+ static double
+ get_start_offset (GtkWidget *box)
+@@ -368,6 +420,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/TabBar/tabs_revealed", test_adw_tab_bar_tabs_revealed);
+   g_test_add_func ("/Adwaita/TabBar/expand_tabs", test_adw_tab_bar_expand_tabs);
+   g_test_add_func ("/Adwaita/TabBar/inverted", test_adw_tab_bar_inverted);
++  g_test_add_func ("/Adwaita/TabBar/keep_tabs", test_adw_tab_bar_keep_tabs);
+   g_test_add_data_func ("/Adwaita/TabBar/selected_visible/ltr", GINT_TO_POINTER (GTK_TEXT_DIR_LTR), test_adw_tab_bar_selected_visible);
+   g_test_add_data_func ("/Adwaita/TabBar/selected_visible/rtl", GINT_TO_POINTER (GTK_TEXT_DIR_RTL), test_adw_tab_bar_selected_visible);
+   g_test_add_data_func ("/Adwaita/TabBar/scroll/ltr", GINT_TO_POINTER (GTK_TEXT_DIR_LTR), test_adw_tab_bar_scroll);
