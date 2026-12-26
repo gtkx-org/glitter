@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 11:27:39 +0100
+Subject: [PATCH] contentserializer: Accept values without a texture or a file
+
+A GValue with a type that has a serializer can hold NULL. There is no
+data for a texture or a pixbuf then, and a file has no path to write.
+
+Packet: gtk-serialize-empty-values
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/gdkcontentserializer.c b/gdk/gdkcontentserializer.c
+index 294ce19ab471ba2ef43a472006b2fb632fe1ffc2..95859520a64a21bcf1303404be7e48702c1a9928 100644
+--- a/gdk/gdkcontentserializer.c
++++ b/gdk/gdkcontentserializer.c
+@@ -689,7 +689,7 @@ pixbuf_serializer (GdkContentSerializer *serializer)
+     {
+       GdkTexture *texture = g_value_get_object (value);
+ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+-      pixbuf = gdk_pixbuf_get_from_texture (texture);
++      pixbuf = texture ? gdk_pixbuf_get_from_texture (texture) : NULL;
+ G_GNUC_END_IGNORE_DEPRECATIONS
+     }
+   else
+@@ -697,6 +697,12 @@ G_GNUC_END_IGNORE_DEPRECATIONS
+       g_assert_not_reached ();
+     }
+ 
++  if (pixbuf == NULL)
++    {
++      serialize_not_found (serializer);
++      return;
++    }
++
+   gdk_pixbuf_save_to_stream_async (pixbuf,
+                                    gdk_content_serializer_get_output_stream (serializer),
+                                    name,
+@@ -771,6 +777,12 @@ texture_serializer (GdkContentSerializer *serializer)
+ {
+   GTask *task;
+ 
++  if (g_value_get_object (gdk_content_serializer_get_value (serializer)) == NULL)
++    {
++      serialize_not_found (serializer);
++      return;
++    }
++
+   task = g_task_new (serializer,
+                      gdk_content_serializer_get_cancellable (serializer),
+                      texture_serializer_finish,
+@@ -962,7 +974,8 @@ file_text_serializer (GdkContentSerializer *serializer)
+       path = g_string_free (str, FALSE);
+     }
+ 
+-  g_assert (path != NULL);
++  if (path == NULL)
++    path = g_strdup ("");
+ 
+   g_output_stream_write_all_async (gdk_content_serializer_get_output_stream (serializer),
+                                    path,
+diff --git a/testsuite/gdk/contentserializer.c b/testsuite/gdk/contentserializer.c
+index 71a00b90a3e6f6bcedd40936f74b742dea5f952c..5570a407572ecae867288afdcd7c8912c50ac4eb 100644
+--- a/testsuite/gdk/contentserializer.c
++++ b/testsuite/gdk/contentserializer.c
+@@ -639,6 +639,51 @@ test_override_serializer (void)
+   g_value_unset (&value);
+ }
+ 
++static void
++serialize_empty_done (GObject      *source,
++                      GAsyncResult *result,
++                      gpointer      user_data)
++{
++  GAsyncResult **res = user_data;
++
++  *res = g_object_ref (result);
++  g_main_context_wakeup (NULL);
++}
++
++static gboolean
++serialize_empty (GType       type,
++                 const char *mime_type)
++{
++  GOutputStream *stream;
++  GValue value = G_VALUE_INIT;
++  GAsyncResult *result = NULL;
++  gboolean ret;
++
++  g_value_init (&value, type);
++  stream = g_memory_output_stream_new_resizable ();
++  gdk_content_serialize_async (stream, mime_type, &value, G_PRIORITY_DEFAULT, NULL, serialize_empty_done, &result);
++
++  while (result == NULL)
++    g_main_context_iteration (NULL, TRUE);
++
++  ret = gdk_content_serialize_finish (result, NULL);
++
++  g_object_unref (result);
++  g_object_unref (stream);
++  g_value_unset (&value);
++
++  return ret;
++}
++
++static void
++test_content_empty (void)
++{
++  g_assert_false (serialize_empty (GDK_TYPE_TEXTURE, "image/png"));
++  g_assert_false (serialize_empty (GDK_TYPE_PIXBUF, "image/png"));
++  g_assert_true (serialize_empty (G_TYPE_FILE, "text/plain;charset=utf-8"));
++  g_assert_true (serialize_empty (G_TYPE_FILE, "text/uri-list"));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -653,6 +698,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/content/texture/tiff", "image/tiff", test_content_texture);
+   g_test_add_func ("/content/file", test_content_file);
+   g_test_add_func ("/content/files", test_content_files);
++  g_test_add_func ("/content/empty", test_content_empty);
+   g_test_add_func ("/content/custom", test_custom_format);
+   g_test_add_func ("/content/serialize/union/string", test_serialize_union_string);
+   g_test_add_func ("/content/serialize/union/textbuffer", test_serialize_union_textbuffer);

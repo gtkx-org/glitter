@@ -15,71 +15,34 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtkdragsource.c b/gtk/gtkdragsource.c
-index a649bfb01ce500f1139fdeea5d9c109603b721e4..479e6ffbbde350ecbbc70c057503fa28b671ddf6 100644
+index a649bfb01ce500f1139fdeea5d9c109603b721e4..ba877d8d31546bbdf3ade77126fcebd032b9092e 100644
 --- a/gtk/gtkdragsource.c
 +++ b/gtk/gtkdragsource.c
-@@ -630,6 +630,19 @@ gtk_drag_source_drag_begin (GtkDragSource *source)
+@@ -630,6 +630,46 @@ gtk_drag_source_drag_begin (GtkDragSource *source)
                      G_CALLBACK (gtk_drag_source_cancel_cb), source);
  }
  
 +/*< private >
 + * gtk_drag_source_is_waiting:
-+ * @source: a `GtkDragSource`
++ * @gesture: a gesture of a widget around the drag source
 + *
-+ * Returns whether the pointer is pressed, but not for
++ * Returns whether the pressed widget, or a parent of it up to the
++ * widget of @gesture, has a drag source that is pressed, but not for
 + * long enough to begin a drag.
 + */
 +gboolean
-+gtk_drag_source_is_waiting (GtkDragSource *source)
-+{
-+  return source->timeout_id != 0 && gtk_gesture_is_recognized (GTK_GESTURE (source));
-+}
-+
- /**
-  * gtk_drag_source_new:
-  *
-diff --git a/gtk/gtkdragsourceprivate.h b/gtk/gtkdragsourceprivate.h
-index 3018b96c91c992fda98dd5c9c1faf6f954b0baaa..36efd0a890367f77372931f56ce2caa06188b0c2 100644
---- a/gtk/gtkdragsourceprivate.h
-+++ b/gtk/gtkdragsourceprivate.h
-@@ -27,5 +27,7 @@ gboolean gtk_drag_check_threshold_double (GtkWidget *widget,
-                                           double     current_x,
-                                           double     current_y);
- 
-+gboolean gtk_drag_source_is_waiting (GtkDragSource *source);
-+
- G_END_DECLS
- 
-diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
-index 8cce9f04e9c972f50dcf41435b8d6799a775b2b7..deeb1639348fd814bfcee227a04e144143b5eedc 100644
---- a/gtk/gtklistbase.c
-+++ b/gtk/gtklistbase.c
-@@ -29,6 +29,7 @@
- #include "gtkdragsourceprivate.h"
- #include "gtkdropcontrollermotion.h"
- #include "gtkgesturedrag.h"
-+#include "gtkgestureprivate.h"
- #include "gtkgizmoprivate.h"
- #include "gtklistitemwidgetprivate.h"
- #include "gtkmultiselection.h"
-@@ -1973,6 +1974,38 @@ get_selection_modifiers (GtkGesture *gesture,
- #endif
- }
- 
-+/* A press on an item with a drag source can still become a drag of the item */
-+static gboolean
-+gtk_list_base_drag_source_is_waiting (GtkListBase *self,
-+                                      GtkGesture  *gesture)
++gtk_drag_source_is_waiting (GtkGesture *gesture)
 +{
 +  GdkEventSequence *sequence;
-+  GtkWidget *widget;
++  GtkWidget *widget, *last;
 +  gboolean waiting = FALSE;
 +
 +  sequence = gtk_gesture_get_last_updated_sequence (gesture);
++  last = gtk_event_controller_get_widget (GTK_EVENT_CONTROLLER (gesture));
 +
 +  for (widget = gtk_gesture_get_last_target (gesture, sequence);
 +       widget != NULL && !waiting;
-+       widget = widget == GTK_WIDGET (self) ? NULL : gtk_widget_get_parent (widget))
++       widget = widget == last ? NULL : gtk_widget_get_parent (widget))
 +    {
 +      GListModel *controllers = gtk_widget_observe_controllers (widget);
 +
@@ -88,7 +51,8 @@ index 8cce9f04e9c972f50dcf41435b8d6799a775b2b7..deeb1639348fd814bfcee227a04e1441
 +          GtkEventController *controller = g_list_model_get_item (controllers, i);
 +
 +          waiting = GTK_IS_DRAG_SOURCE (controller) &&
-+                    gtk_drag_source_is_waiting (GTK_DRAG_SOURCE (controller));
++                    GTK_DRAG_SOURCE (controller)->timeout_id != 0 &&
++                    gtk_gesture_is_recognized (GTK_GESTURE (controller));
 +          g_object_unref (controller);
 +        }
 +
@@ -98,14 +62,30 @@ index 8cce9f04e9c972f50dcf41435b8d6799a775b2b7..deeb1639348fd814bfcee227a04e1441
 +  return waiting;
 +}
 +
- static void
- gtk_list_base_drag_update (GtkGestureDrag *gesture,
-                            double          offset_x,
-@@ -1989,6 +2022,9 @@ gtk_list_base_drag_update (GtkGestureDrag *gesture,
+ /**
+  * gtk_drag_source_new:
+  *
+diff --git a/gtk/gtkdragsourceprivate.h b/gtk/gtkdragsourceprivate.h
+index 3018b96c91c992fda98dd5c9c1faf6f954b0baaa..53308a8788c39a9fc98e44dfea2b450862a5baca 100644
+--- a/gtk/gtkdragsourceprivate.h
++++ b/gtk/gtkdragsourceprivate.h
+@@ -27,5 +27,7 @@ gboolean gtk_drag_check_threshold_double (GtkWidget *widget,
+                                           double     current_x,
+                                           double     current_y);
+ 
++gboolean gtk_drag_source_is_waiting (GtkGesture *gesture);
++
+ G_END_DECLS
+ 
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 8cce9f04e9c972f50dcf41435b8d6799a775b2b7..ec0ff5b23301027e4251ff3fed7f50ccaefd121d 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -1989,6 +1989,9 @@ gtk_list_base_drag_update (GtkGestureDrag *gesture,
        if (!gtk_drag_check_threshold_double (GTK_WIDGET (self), 0, 0, offset_x, offset_y))
          return;
  
-+      if (gtk_list_base_drag_source_is_waiting (self, GTK_GESTURE (gesture)))
++      if (gtk_drag_source_is_waiting (GTK_GESTURE (gesture)))
 +        return;
 +
        gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);

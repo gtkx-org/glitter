@@ -72,10 +72,13 @@ export const run = (program) => {
     runProgram(program);
 };
 
-/** Opens a window at the origin of the screen. Without a keyboard, no window gets the keyboard focus. */
-export const openWindow = async (child, { keyboard = true } = {}) => {
+/**
+ * Opens a window at the origin of the screen, maximized if it has a title bar. Without a keyboard, no window gets the
+ * keyboard focus.
+ */
+export const openWindow = async (child, { keyboard = true, titlebar = null } = {}) => {
     if (keyboard) pressKey(SHIFT);
-    const window = new Gtk.Window({ child, fullscreened: true });
+    const window = new Gtk.Window({ child, titlebar, fullscreened: !titlebar, maximized: !!titlebar });
     window.present();
     await until(() => window.get_width() === 1024 && (window.is_active || !keyboard), "the window opens");
     // Mutter scales a new window up for a moment, and the pointer would land elsewhere in it

@@ -16,6 +16,7 @@
       "buildsystem": "simple",
       "build-commands": [
         "test -e ${FLATPAK_DEST}/share/gir-1.0/Gio-2.0.gir",
+        "test -e ${FLATPAK_DEST}/share/gir-1.0/GdkPixbuf-2.0.gir",
         "install -D flatpak.js ${FLATPAK_DEST}/bin/glitter-test"
       ],
       "sources": [{ "type": "file", "path": "flatpak.js" }]
