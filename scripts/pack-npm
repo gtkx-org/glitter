@@ -1,0 +1,85 @@
+#!/bin/bash
+# pack-npm: write the npm packages of a release to dist/npm/, from the archives of both architectures, the modules for a
+# Flatpak and the sources in dist/
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+version=$(cat VERSION)
+if ! [[ $version =~ ^[1-9][0-9]*\.(0|[1-9][0-9]*)$ ]]; then
+  echo "$version is not a GNOME release and a counter" >&2
+  exit 1
+fi
+sources=glitter-$version-sources.tar
+url=https://github.com/gtkx-org/glitter/releases/download/$version/$sources
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+
+# unpack <archive> <folder>: unpack an archive without its top folder, and fail for the links that npm would drop
+unpack() {
+  if tar tvf "dist/$1" | grep '^[^-d]' >&2; then
+    echo "$1 has entries that are neither files nor folders" >&2
+    exit 1
+  fi
+  mkdir -p "$2"
+  tar xf "dist/$1" -C "$2" --strip-components=1
+}
+
+# write_manifest <folder> <fields>: write package.json, with the licenses of the components on the standard input. npm's
+# parser of licenses does not know the exception of PCRE2, which only adds a permission, so the field leaves it out.
+write_manifest() {
+  jq -Rn --arg version "$version.0" --argjson fields "$2" '
+    [inputs | split(" AND ")[] | rtrimstr(" WITH PCRE2-exception")] | unique
+    | map(if contains(" OR ") then "(\(.))" else . end) | join(" AND ") as $license |
+    $fields | { name, version: $version, description,
+      homepage: "https://github.com/gtkx-org/glitter#readme",
+      bugs: { url: "https://github.com/gtkx-org/glitter/issues" },
+      repository: { type: "git", url: "git+https://github.com/gtkx-org/glitter.git" },
+      license: $license } + .' > "$1/package.json"
+}
+
+for arch in x64 arm64; do
+  package=$stage/linux-$arch
+  unpack "glitter-$version-linux-$arch.tar.xz" "$package/base"
+  for library in gir gtksourceview vte libshumate; do
+    unpack "glitter-$version-linux-$arch-$library.tar.xz" "$package/$library"
+  done
+  cat > "$package/NOTICE" <<NOTICE
+This package holds the archives of Glitter $version for $arch, each in a folder of its own.
+
+The notices in base/, gtksourceview/, vte/ and libshumate/ list the free software in them, and the license texts are in
+the licenses/ folder beside each notice. The GIR files in gir/ are generated from the sources of the libraries in base/,
+of GDK-Pixbuf, which is under the LGPL-2.1-or-later, and of GObject Introspection, which is under the LGPL-2.0-or-later.
+
+The exact sources, with all patches and the scripts that build them, are in
+$url
+NOTICE
+  sed -n 's/^  License: //p' "$package"/*/NOTICE* | write_manifest "$package" "$(jq -n --arg arch "$arch" '
+    { name: "@gtkx/glitter-linux-\($arch)-gnu", description: "GTK and libadwaita of Glitter for Linux on \($arch).",
+      os: ["linux"], cpu: [$arch], libc: ["glibc"] }')"
+done
+
+package=$stage/glitter
+unpack "glitter-$version-flatpak.tar.xz" "$package/flatpak"
+(cd dist && sha256sum --check --quiet "$sources.sha256")
+sha256=$(cut -d' ' -f1 "dist/$sources.sha256")
+jq -n --arg url "$url" --arg sha256 "$sha256" '{ $url, $sha256 }' > "$package/sources.json"
+cp LICENSE "$package/"
+cat > "$package/NOTICE" <<NOTICE
+The modules for a Flatpak in flatpak/ are under the Mozilla Public License 2.0, whose text is in LICENSE. Each patch in
+flatpak/patches/ keeps the license of the library it changes, whose text is in licenses/. Those of glib-headers and
+gdk-pixbuf are under the license of GLib.
+NOTICE
+mkdir "$package/licenses"
+libraries=$(find "$package/flatpak/patches" -mindepth 1 -maxdepth 1 -printf '%f\n' |
+  sed -E 's/^(glib-headers|gdk-pixbuf)$/glib/' | sort -u)
+for library in $libraries; do cp -r "$stage/linux-x64"/*/licenses/"$library" "$package/licenses/"; done
+{
+  echo MPL-2.0
+  for library in $libraries; do jq -er --arg library "$library" '.[$library].license' sources.json; done
+} | write_manifest "$package" "$(jq -n --arg version "$version.0" '
+  { name: "@gtkx/glitter", description: "Glitter, the distribution of GTK and libadwaita for GTKX.",
+    optionalDependencies: { "@gtkx/glitter-linux-x64-gnu": $version, "@gtkx/glitter-linux-arm64-gnu": $version } }')"
+
+rm -rf dist/npm
+mkdir dist/npm
+for package in "$stage"/*; do npm pack --loglevel=warn --pack-destination dist/npm "$package"; done

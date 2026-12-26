@@ -1,0 +1,46 @@
+#!/bin/bash
+# npm: install the packages in dist/npm with npm and compare them with the release archives in dist
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+version=$(cat VERSION)
+dist=$PWD/dist
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# digests <folder>: list the files of a folder with their modes and digests
+digests() { (cd "$1" && find . -type f -printf '%m ' -exec sha256sum {} \; | sort -k 3); }
+
+# compare <archive> <folder>: fail when a folder of a package differs from the archive it holds
+compare() {
+  mkdir -p "$work/$1"
+  tar xf "$dist/$1.tar.xz" -C "$work/$1" --strip-components=1
+  diff <(digests "$work/$1") <(digests "$2")
+}
+
+ls -l "$dist/npm"
+mkdir "$work/project"
+cd "$work/project"
+echo '{ "private": true }' > package.json
+npm install --force --no-audit --no-fund --loglevel=error "$dist/npm/"*.tgz
+cd node_modules/@gtkx
+du -sh -- *
+
+for arch in x64 arm64; do
+  package=glitter-linux-$arch-gnu
+  compare "glitter-$version-linux-$arch" "$package/base"
+  for library in gir gtksourceview vte libshumate; do
+    compare "glitter-$version-linux-$arch-$library" "$package/$library"
+  done
+  grep -q "/$version/glitter-$version-sources.tar$" "$package/NOTICE"
+  jq -e --arg name "@gtkx/$package" --arg version "$version.0" --arg arch "$arch" '
+    .name == $name and .version == $version and .os == ["linux"] and .cpu == [$arch] and .libc == ["glibc"]
+    and (.license | contains("LGPL")) and (has("scripts") or has("main") or has("bin") | not)' "$package/package.json"
+done
+
+compare "glitter-$version-flatpak" glitter/flatpak
+jq -r '"\(.sha256)  \(.url | split("/") | last)"' glitter/sources.json | (cd "$dist" && sha256sum --check)
+jq -e --arg version "$version.0" '
+  .name == "@gtkx/glitter" and .version == $version and (.license | contains("MPL-2.0"))
+  and .optionalDependencies == { "@gtkx/glitter-linux-x64-gnu": $version, "@gtkx/glitter-linux-arm64-gnu": $version }
+  and (has("scripts") or has("main") or has("bin") | not)' glitter/package.json
