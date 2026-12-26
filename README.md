@@ -56,7 +56,7 @@ The build uses six jobs. Set `JOBS` to change that. The log of each component is
 
 ## Releases
 
-Every push is built and tested for x86-64 and arm64. To release, set `VERSION`, merge, and push a tag with that version: the workflow publishes the archives of both architectures, the modules for a Flatpak and the sources as a GitHub release, and then the same content to npm. Release `50.37` is version `50.37.0` of these packages:
+Every push is built and tested for x86-64 and arm64. To release, set `VERSION`, merge, and push a tag with that version: the workflow publishes the archives of both architectures, the modules for a Flatpak and the sources as a GitHub release, and then the same content to npm. Release `50.38` is version `50.38.0` of these packages:
 
 - `@gtkx/glitter-linux-x64-gnu` and `@gtkx/glitter-linux-arm64-gnu` hold the archives of an architecture, unpacked: the main archive in `base/`, and the others in `gir/`, `gtksourceview/`, `vte/` and `libshumate/`.
 - `@gtkx/glitter` installs the one for the system. It holds the modules for a Flatpak in `flatpak/`, and the URL and SHA-256 of the sources on GitHub in `sources.json`.
