@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 03:36:10 +0100
+Subject: [PATCH] filterlistmodel: Announce items found when incremental
+ filtering ends
+
+gtk_filter_list_model_set_incremental() finished the filtering before it
+noted what had matched so far, so it announced none of the items that it
+added. It also did this with a filter that needs no filtering, for which
+there is nothing to finish.
+
+Finish the filtering only when some is pending, and compare the result
+with what had matched before. Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/738
+Packet: gtk-filter-list-model-stop-incremental
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilterlistmodel.c b/gtk/gtkfilterlistmodel.c
+index a6fa224726081621038f29c500a50f04ef9d96ac..0b132fa1ea061e6b5f1c41cb0a03bdbfb12fe7b9 100644
+--- a/gtk/gtkfilterlistmodel.c
++++ b/gtk/gtkfilterlistmodel.c
+@@ -1122,13 +1122,12 @@ gtk_filter_list_model_set_incremental (GtkFilterListModel *self,
+ 
+   self->incremental = incremental;
+ 
+-  if (!incremental)
++  if (!incremental && self->pending != NULL)
+     {
+       GtkBitset *old;
+-      gtk_filter_list_model_run_filter (self, G_MAXUINT);
+ 
+       old = gtk_bitset_copy (self->matches);
+-      gtk_filter_list_model_run_filter (self, 512);
++      gtk_filter_list_model_run_filter (self, G_MAXUINT);
+ 
+       gtk_filter_list_model_stop_filtering (self);
+ 
+diff --git a/testsuite/gtk/filterlistmodel.c b/testsuite/gtk/filterlistmodel.c
+index 8d5c4413bbcc8edcd0715a9612a1f1c8ca5741e0..693a3160bac032442b9f13e0f6d1cbcce317d2cc 100644
+--- a/testsuite/gtk/filterlistmodel.c
++++ b/testsuite/gtk/filterlistmodel.c
+@@ -398,6 +398,34 @@ test_incremental (void)
+   g_object_unref (filter);
+ }
+ 
++static void
++test_stop_incremental (void)
++{
++  GtkFilterListModel *filter;
++  GtkFilter *custom;
++
++  /* without a filter, there is nothing to finish */
++  filter = new_model (5, NULL, NULL);
++  gtk_filter_list_model_set_incremental (filter, TRUE);
++  gtk_filter_list_model_set_incremental (filter, FALSE);
++  assert_model (filter, "1 2 3 4 5");
++  assert_changes (filter, "");
++
++  /* the items that are left are filtered and announced */
++  gtk_filter_list_model_set_incremental (filter, TRUE);
++  custom = GTK_FILTER (gtk_custom_filter_new (is_near, GUINT_TO_POINTER (1), NULL));
++  gtk_filter_list_model_set_filter (filter, custom);
++  g_object_unref (custom);
++  assert_model (filter, "");
++  assert_changes (filter, "0-5*");
++  gtk_filter_list_model_set_incremental (filter, FALSE);
++  assert_model (filter, "1 2 3");
++  assert_changes (filter, "0+3*");
++  g_assert_cmpuint (gtk_filter_list_model_get_pending (filter), ==, 0);
++
++  g_object_unref (filter);
++}
++
+ static void
+ test_empty (void)
+ {
+@@ -984,6 +1012,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/filterlistmodel/empty_set_filter", test_empty_set_filter);
+   g_test_add_func ("/filterlistmodel/change_filter", test_change_filter);
+   g_test_add_func ("/filterlistmodel/incremental", test_incremental);
++  g_test_add_func ("/filterlistmodel/stop-incremental", test_stop_incremental);
+   g_test_add_func ("/filterlistmodel/empty", test_empty);
+   g_test_add_func ("/filterlistmodel/add_remove_item", test_add_remove_item);
+   g_test_add_func ("/filterlistmodel/sections", test_sections);

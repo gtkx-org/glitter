@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 03:39:53 +0100
+Subject: [PATCH] view-stack: Forget the previous page when it is removed
+
+The stack goes on drawing the previous page until the next one has faded
+in. It still looked for that page when it was removed in the meantime.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2717
+Packet: adw-view-stack-remove-previous
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-view-stack.c b/src/adw-view-stack.c
+index 9ceae36a99bae5746aa2a1ebc24ed1d7ce7c6d20..385ea4a507e4f5a1773b1eafc815cfeb3cba920b 100644
+--- a/src/adw-view-stack.c
++++ b/src/adw-view-stack.c
+@@ -1204,6 +1204,9 @@ stack_remove (AdwViewStack  *self,
+   if (self->visible_child == page)
+     self->visible_child = NULL;
+ 
++  if (self->last_visible_child == page)
++    self->last_visible_child = NULL;
++
+   gtk_widget_unparent (child);
+ 
+   g_clear_object (&page->widget);
+diff --git a/tests/meson.build b/tests/meson.build
+index 47d5b430d30a221b5495c77cb1978e9fa2324b73..1a810b4e3123db9f200475b502512c3bec74c020 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -101,6 +101,7 @@ test_names = [
+   'test-toast-overlay',
+   'test-toggle-group',
+   'test-toolbar-view',
++  'test-view-stack',
+   'test-view-switcher',
+   'test-view-switcher-bar',
+   'test-view-switcher-sidebar',
+diff --git a/tests/test-view-stack.c b/tests/test-view-stack.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ba62be049897540267e8cbf88d6a7280b332f8f
+--- /dev/null
++++ b/tests/test-view-stack.c
+@@ -0,0 +1,42 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#include <adwaita.h>
++
++static void
++test_adw_view_stack_remove_previous (gconstpointer enable_transitions)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *stack = adw_view_stack_new ();
++  GtkWidget *first = gtk_label_new ("First");
++  GtkWidget *second = gtk_label_new ("Second");
++
++  adw_view_stack_set_enable_transitions (ADW_VIEW_STACK (stack), GPOINTER_TO_INT (enable_transitions));
++  adw_view_stack_add (ADW_VIEW_STACK (stack), first);
++  adw_view_stack_add (ADW_VIEW_STACK (stack), second);
++  gtk_window_set_child (GTK_WINDOW (window), stack);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  adw_view_stack_set_visible_child (ADW_VIEW_STACK (stack), second);
++  adw_view_stack_remove (ADW_VIEW_STACK (stack), first);
++  gtk_test_widget_wait_for_draw (window);
++  g_assert_true (adw_view_stack_get_visible_child (ADW_VIEW_STACK (stack)) == second);
++  g_assert_true (gtk_widget_get_mapped (second));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++int
++main (int   argc,
++      char *argv[])
++{
++  gtk_test_init (&argc, &argv, NULL);
++  adw_init ();
++
++  g_test_add_data_func ("/Adwaita/ViewStack/remove_previous", GINT_TO_POINTER (FALSE), test_adw_view_stack_remove_previous);
++  g_test_add_data_func ("/Adwaita/ViewStack/remove_previous_transition", GINT_TO_POINTER (TRUE), test_adw_view_stack_remove_previous);
++
++  return g_test_run ();
++}

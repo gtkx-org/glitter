@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 03:39:02 +0100
+Subject: [PATCH] overlay: Draw children that another layout manager places
+
+GtkOverlay asks for the clip-overlay property of the layout child each
+time it draws a child. Only GtkOverlayLayout has it, so an overlay with
+another layout manager, or with none, logged criticals for every child.
+
+Only look for it when the overlay has its own layout manager. Test
+included.
+
+Packet: gtk-overlay-other-layout-manager
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkoverlay.c b/gtk/gtkoverlay.c
+index ec497f055fdbd6218c25c7936087f4e8fdc28777..805a56808ba73cd13ff24645854d93c6bf0aafb9 100644
+--- a/gtk/gtkoverlay.c
++++ b/gtk/gtkoverlay.c
+@@ -200,7 +200,8 @@ gtk_overlay_snapshot_child (GtkWidget   *overlay,
+   graphene_rect_t bounds;
+   gboolean clip_set;
+ 
+-  clip_set = gtk_overlay_get_clip_overlay (GTK_OVERLAY (overlay), child);
++  clip_set = GTK_IS_OVERLAY_LAYOUT (gtk_widget_get_layout_manager (overlay)) &&
++             gtk_overlay_get_clip_overlay (GTK_OVERLAY (overlay), child);
+ 
+   if (!clip_set)
+     {
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 7258debfebc6cc7920982d4ec592c118fd5788b0..4e7668c331aeec1336baac60df12f08f40e44d74 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -639,6 +639,26 @@ test_fixed_child_transform (void)
+   g_object_unref (fixed);
+ }
+ 
++static void
++test_overlay_replace_layout_manager (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *overlay = gtk_overlay_new ();
++
++  gtk_overlay_set_child (GTK_OVERLAY (overlay), gtk_label_new ("Child"));
++  gtk_overlay_add_overlay (GTK_OVERLAY (overlay), gtk_label_new ("Overlay"));
++  gtk_widget_set_layout_manager (overlay, gtk_bin_layout_new ());
++  gtk_window_set_child (GTK_WINDOW (window), overlay);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  gtk_widget_set_layout_manager (overlay, NULL);
++  gtk_widget_queue_draw (overlay);
++  gtk_test_widget_wait_for_draw (window);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+ 
+ static void
+@@ -823,6 +843,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/calendar/set-after-dispose", test_calendar_set_after_dispose);
+   g_test_add_func ("/regression/colordialogbutton/set-after-dispose", test_color_dialog_button_set_after_dispose);
+   g_test_add_func ("/regression/fontdialogbutton/set-after-dispose", test_font_dialog_button_set_after_dispose);
++  g_test_add_func ("/regression/overlay/replace-layout-manager", test_overlay_replace_layout_manager);
+   g_test_add_data_func ("/regression/textview/reset-buffer", NULL, test_text_view_reset_buffer);
+   g_test_add_data_func ("/regression/textview/reset-buffer-property", GINT_TO_POINTER (1), test_text_view_reset_buffer);
+   g_test_add_func ("/regression/textview/detached-layout-cursor", test_text_view_detached_layout_cursor);

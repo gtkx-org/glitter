@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 03:39:03 +0100
+Subject: [PATCH] fontdialogbutton: Show the font at the level that is set
+
+The button went on showing the style and the size of its font when its
+level was set to one without them, until it got another font.
+
+Update what it shows with the level. Test included.
+
+Packet: gtk-font-dialog-button-level
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfontdialogbutton.c b/gtk/gtkfontdialogbutton.c
+index ea348f3c3e18559e79c4a4cd36f4ba67157c0199..f85930e2562a3f22dc81fda2204a5db7ad6469ef 100644
+--- a/gtk/gtkfontdialogbutton.c
++++ b/gtk/gtkfontdialogbutton.c
+@@ -851,6 +851,8 @@ gtk_font_dialog_button_set_level (GtkFontDialogButton *self,
+ 
+   self->level = level;
+ 
++  update_font_info (self);
++
+   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_LEVEL]);
+ }
+ 
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 81c5c5fff8becb36d00ef65b28e54f178c173a30..e84d974e4351cb49f56b877c5ef1940e0479249d 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -677,6 +677,33 @@ test_popover_refuse_layout_manager (void)
+   g_object_unref (popover);
+ }
+ 
++static void
++test_font_dialog_button_set_level (void)
++{
++  GtkWidget *button = g_object_ref_sink (gtk_font_dialog_button_new (NULL));
++  GtkWidget *box = gtk_button_get_child (GTK_BUTTON (gtk_widget_get_first_child (button)));
++  GtkWidget *label = gtk_widget_get_first_child (box);
++  GtkWidget *size = gtk_widget_get_next_sibling (label);
++  char *with_face = g_strdup (gtk_label_get_label (GTK_LABEL (label)));
++
++  g_assert_true (gtk_widget_get_visible (size));
++
++  gtk_font_dialog_button_set_level (GTK_FONT_DIALOG_BUTTON (button), GTK_FONT_LEVEL_FACE);
++  g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (label)), ==, with_face);
++  g_assert_false (gtk_widget_get_visible (size));
++
++  gtk_font_dialog_button_set_level (GTK_FONT_DIALOG_BUTTON (button), GTK_FONT_LEVEL_FAMILY);
++  g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (label)), !=, with_face);
++  g_assert_true (g_str_has_prefix (with_face, gtk_label_get_label (GTK_LABEL (label))));
++
++  gtk_font_dialog_button_set_level (GTK_FONT_DIALOG_BUTTON (button), GTK_FONT_LEVEL_FONT);
++  g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (label)), ==, with_face);
++  g_assert_true (gtk_widget_get_visible (size));
++
++  g_free (with_face);
++  g_object_unref (button);
++}
++
+ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+ 
+ static void
+@@ -861,6 +888,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/calendar/set-after-dispose", test_calendar_set_after_dispose);
+   g_test_add_func ("/regression/colordialogbutton/set-after-dispose", test_color_dialog_button_set_after_dispose);
+   g_test_add_func ("/regression/fontdialogbutton/set-after-dispose", test_font_dialog_button_set_after_dispose);
++  g_test_add_func ("/regression/fontdialogbutton/set-level", test_font_dialog_button_set_level);
+   g_test_add_func ("/regression/popover/refuse-layout-manager", test_popover_refuse_layout_manager);
+   g_test_add_func ("/regression/overlay/replace-layout-manager", test_overlay_replace_layout_manager);
+   g_test_add_data_func ("/regression/textview/reset-buffer", NULL, test_text_view_reset_buffer);

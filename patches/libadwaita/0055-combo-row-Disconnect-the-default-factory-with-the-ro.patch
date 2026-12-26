@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 03:39:53 +0100
+Subject: [PATCH] combo-row: Disconnect the default factory with the row
+
+An application can keep the default factory of a row, and use it for a
+list of its own. Its handlers, and that of the boxes it made, stayed
+connected when the row was gone.
+
+Connect them for as long as the row exists.
+Test included.
+
+Packet: adw-combo-row-default-factory
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-combo-row.c b/src/adw-combo-row.c
+index ec4072a865d3f12b492316a17ffe8ff5211f619f..cb6ceb512f01b4affa76245f8c179b12c17598ba 100644
+--- a/src/adw-combo-row.c
++++ b/src/adw-combo-row.c
+@@ -378,8 +378,8 @@ bind_item (GtkSignalListItemFactory *factory,
+                     G_CALLBACK (selected_item_changed), list_item);
+   selected_item_changed (self, NULL, list_item);
+ 
+-  g_signal_connect (box, "notify::root",
+-                    G_CALLBACK (root_changed), self);
++  g_signal_connect_object (box, "notify::root",
++                           G_CALLBACK (root_changed), self, 0);
+   root_changed (box, NULL, self);
+ 
+   g_clear_pointer (&repr, g_free);
+@@ -423,9 +423,9 @@ set_default_factory (AdwComboRow *self)
+ {
+   GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
+ 
+-  g_signal_connect (factory, "setup", G_CALLBACK (setup_item), self);
+-  g_signal_connect (factory, "bind", G_CALLBACK (bind_item), self);
+-  g_signal_connect (factory, "unbind", G_CALLBACK (unbind_item), self);
++  g_signal_connect_object (factory, "setup", G_CALLBACK (setup_item), self, 0);
++  g_signal_connect_object (factory, "bind", G_CALLBACK (bind_item), self, 0);
++  g_signal_connect_object (factory, "unbind", G_CALLBACK (unbind_item), self, 0);
+ 
+   set_factory (self, factory, TRUE);
+ 
+diff --git a/tests/test-combo-row.c b/tests/test-combo-row.c
+index c694eee4ed94c50d013f6b86f757df6bdd265b47..527ec06ea61e0b4e3bf7966cfa0f3cc706561acf 100644
+--- a/tests/test-combo-row.c
++++ b/tests/test-combo-row.c
+@@ -171,6 +171,46 @@ test_adw_combo_row_focus_selected (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static GtkWidget *
++present_list (GtkListItemFactory *factory)
++{
++  const char *items[] = { "one", NULL };
++  GtkSelectionModel *model = GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (gtk_string_list_new (items))));
++  GtkWidget *window = gtk_window_new ();
++
++  gtk_window_set_child (GTK_WINDOW (window), gtk_list_view_new (model, g_object_ref (factory)));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  return window;
++}
++
++static void
++test_adw_combo_row_keep_default_factory (void)
++{
++  const char *items[] = { "one", NULL };
++  GtkStringList *model = gtk_string_list_new (items);
++  GtkWidget *row = g_object_ref_sink (adw_combo_row_new ());
++  GtkWidget *before, *after;
++  GtkListItemFactory *factory;
++
++  adw_combo_row_set_model (ADW_COMBO_ROW (row), G_LIST_MODEL (model));
++  factory = g_object_ref (adw_combo_row_get_factory (ADW_COMBO_ROW (row)));
++
++  before = present_list (factory);
++  g_assert_nonnull (find_descendant (gtk_window_get_child (GTK_WINDOW (before)), GTK_TYPE_LABEL));
++
++  g_assert_finalize_object (row);
++
++  after = present_list (factory);
++  g_assert_null (find_descendant (gtk_window_get_child (GTK_WINDOW (after)), GTK_TYPE_LABEL));
++
++  gtk_window_destroy (GTK_WINDOW (before));
++  gtk_window_destroy (GTK_WINDOW (after));
++  g_object_unref (factory);
++  g_object_unref (model);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -181,6 +221,7 @@ main (int   argc,
+   g_test_add_func("/Adwaita/ComboRow/set_for_enum", test_adw_combo_row_set_for_enum);
+   g_test_add_func("/Adwaita/ComboRow/selected", test_adw_combo_row_selected);
+   g_test_add_func("/Adwaita/ComboRow/use_subtitle", test_adw_combo_row_use_subtitle);
++  g_test_add_func ("/Adwaita/ComboRow/keep_default_factory", test_adw_combo_row_keep_default_factory);
+   g_test_add_data_func ("/Adwaita/ComboRow/focus_selected", GINT_TO_POINTER (FALSE), test_adw_combo_row_focus_selected);
+   g_test_add_data_func ("/Adwaita/ComboRow/focus_selected_search", GINT_TO_POINTER (TRUE), test_adw_combo_row_focus_selected);
+ 

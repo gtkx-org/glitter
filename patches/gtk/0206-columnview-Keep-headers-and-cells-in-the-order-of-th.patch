@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 03:37:49 +0100
+Subject: [PATCH] columnview: Keep headers and cells in the order of the
+ columns
+
+A column that was moved to a later position counted itself, so its header
+and cells ended up one place too early. A column that was inserted between
+others, or shown again, got its cells after those of all other columns,
+and hidden columns were counted though they have no cells. The focus, the
+styling and the accessible children follow that order.
+
+Look for the columns before the position instead of counting widgets, and
+do so for new and for shown columns too. Test included.
+
+Packet: gtk-column-view-column-order
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnview.c b/gtk/gtkcolumnview.c
+index 8bdf49d6ed2d84254c7016d169b3cd3171aa92af..53bed4d9f845fb311a50f49de1fc764afcdb957c 100644
+--- a/gtk/gtkcolumnview.c
++++ b/gtk/gtkcolumnview.c
+@@ -1800,7 +1800,7 @@ gtk_column_view_insert_column (GtkColumnView       *self,
+ 
+   gtk_column_view_column_set_column_view (column, self);
+ 
+-  if (old_position != -1 && position != old_position)
++  if (position != old_position)
+     gtk_column_view_column_set_position (column, position);
+ 
+   gtk_column_view_column_queue_resize (column);
+diff --git a/gtk/gtkcolumnviewcolumn.c b/gtk/gtkcolumnviewcolumn.c
+index 6d0b9672ed0ea41fd6b645e70f637558bd327449..df29ddaef263b9162dcf6f5f64b8d2924fb5e8ee 100644
+--- a/gtk/gtkcolumnviewcolumn.c
++++ b/gtk/gtkcolumnviewcolumn.c
+@@ -854,6 +854,14 @@ gtk_column_view_column_set_visible (GtkColumnViewColumn *self,
+ 
+   gtk_column_view_column_ensure_cells (self);
+ 
++  if (self->view)
++    {
++      guint position;
++
++      if (g_list_store_find (G_LIST_STORE (gtk_column_view_get_columns (self->view)), self, &position))
++        gtk_column_view_column_set_position (self, position);
++    }
++
+   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_VISIBLE]);
+ }
+ 
+diff --git a/gtk/gtkcolumnviewrowwidget.c b/gtk/gtkcolumnviewrowwidget.c
+index 7ff51597b038d1c6451ff7a408da9fc9b1208f90..1eff72252bf31940821441cd7e51176362c061c0 100644
+--- a/gtk/gtkcolumnviewrowwidget.c
++++ b/gtk/gtkcolumnviewrowwidget.c
+@@ -573,27 +573,29 @@ gtk_column_view_row_widget_reorder_child (GtkColumnViewRowWidget *self,
+                                           guint                   position)
+ {
+   GtkWidget *widget = GTK_WIDGET (self);
++  GListModel *columns = gtk_column_view_get_columns (gtk_column_view_row_widget_get_column_view (self));
+   GtkWidget *sibling = NULL;
++  GtkWidget *next = gtk_widget_get_first_child (widget);
++  guint i;
+ 
+-  if (position > 0)
++  /* Hidden columns have no cells, so the position is not that of the child */
++  for (i = 0; i < position; i++)
+     {
+-      GtkWidget *c;
+-      guint i;
++      GtkColumnViewColumn *column = g_list_model_get_item (columns, i);
+ 
+-      for (c = gtk_widget_get_first_child (widget), i = 0;
+-           c;
+-           c = gtk_widget_get_next_sibling (c), i++)
++      if (next == child)
++        next = gtk_widget_get_next_sibling (next);
++
++      if (next && gtk_column_view_row_child_get_column (next) == column)
+         {
+-          if (i + 1 == position)
+-            {
+-              sibling = c;
+-              break;
+-            }
++          sibling = next;
++          next = gtk_widget_get_next_sibling (next);
+         }
++
++      g_object_unref (column);
+     }
+ 
+-  if (child != sibling)
+-    gtk_widget_insert_after (child, widget, sibling);
++  gtk_widget_insert_after (child, widget, sibling);
+ }
+ 
+ void
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index 89343ffba9fbef280d247668072ff4ccca53ce78..a4b2d49188dbc441f9357fa782a4965b21614982 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -520,6 +520,92 @@ test_empty_cell_fixed_width (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++set_cell_name (GtkSignalListItemFactory *factory,
++               GtkListItem              *item,
++               const char               *name)
++{
++  GtkWidget *label = gtk_label_new (NULL);
++
++  gtk_widget_set_name (label, name);
++  gtk_list_item_set_child (item, label);
++}
++
++static GtkColumnViewColumn *
++insert_column (GtkWidget  *view,
++               guint       position,
++               const char *name)
++{
++  GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++  GtkColumnViewColumn *column = gtk_column_view_column_new (name, factory);
++
++  g_signal_connect (factory, "setup", G_CALLBACK (set_cell_name), (gpointer) name);
++  gtk_column_view_insert_column (GTK_COLUMN_VIEW (view), position, column);
++  g_object_unref (column);
++
++  return column;
++}
++
++static void
++assert_cells (GtkWidget  *view,
++              const char *expected)
++{
++  GtkWidget *list = gtk_widget_get_next_sibling (gtk_widget_get_first_child (view));
++  GString *names = g_string_new (NULL);
++
++  for (GtkWidget *cell = gtk_widget_get_first_child (gtk_widget_get_first_child (list));
++       cell;
++       cell = gtk_widget_get_next_sibling (cell))
++    g_string_append (names, gtk_widget_get_name (gtk_widget_get_first_child (cell)));
++
++  g_assert_cmpstr (names->str, ==, expected);
++  g_string_free (names, TRUE);
++}
++
++static void
++test_column_order (void)
++{
++  const char *items[] = { "item", NULL };
++  GtkColumnViewColumn *a, *b;
++  GtkWidget *window, *view, *list;
++
++  view = gtk_column_view_new (GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (gtk_string_list_new (items)))));
++  a = insert_column (view, 0, "A");
++  b = insert_column (view, 1, "B");
++  insert_column (view, 2, "C");
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  gtk_window_present (GTK_WINDOW (window));
++
++  list = gtk_widget_get_next_sibling (gtk_widget_get_first_child (view));
++  while (gtk_widget_get_width (list) == 0)
++    g_main_context_iteration (NULL, TRUE);
++  assert_cells (view, "ABC");
++
++  /* move a column, forward and back */
++  gtk_column_view_insert_column (GTK_COLUMN_VIEW (view), 1, a);
++  assert_cells (view, "BAC");
++  gtk_column_view_insert_column (GTK_COLUMN_VIEW (view), 2, a);
++  assert_cells (view, "BCA");
++  gtk_column_view_insert_column (GTK_COLUMN_VIEW (view), 0, a);
++  assert_cells (view, "ABC");
++
++  /* insert a column between the others */
++  insert_column (view, 1, "D");
++  assert_cells (view, "ADBC");
++
++  /* move a column past a hidden one, and show that one again */
++  gtk_column_view_column_set_visible (b, FALSE);
++  assert_cells (view, "ADC");
++  gtk_column_view_insert_column (GTK_COLUMN_VIEW (view), 2, a);
++  assert_cells (view, "DAC");
++  gtk_column_view_column_set_visible (b, TRUE);
++  assert_cells (view, "DBAC");
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ add_tests (const char *name,
+            GType       type)
+@@ -569,6 +655,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/listview/focus/header/tab-item", GINT_TO_POINTER (GTK_LIST_TAB_ITEM), test_header);
+ 
+   g_test_add_func ("/columnview/empty-cell/fixed-width", test_empty_cell_fixed_width);
++  g_test_add_func ("/columnview/column-order", test_column_order);
+ 
+   return g_test_run ();
+ }

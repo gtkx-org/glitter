@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 03:39:02 +0100
+Subject: [PATCH] widget: Refuse a layout manager for popovers
+
+A popover adds the space for its arrow and its shadow when it measures
+its contents. A layout manager replaces that, so the popover asked for a
+surface of a negative size, which is a protocol error on Wayland.
+
+GTK only sets layout managers on the contents of popovers. Refuse one for
+the popover itself, and document it. Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3246
+Packet: gtk-popover-layout-manager
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index dd9552f0a3317cd0a25cebf4e3c0c429e8a70a49..8630bbefdda922d5f2312734732e1cddce4b89a7 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -12940,6 +12940,9 @@ gtk_widget_get_size (GtkWidget      *widget,
+  *
+  * This function should only be called from class init functions
+  * of widgets.
++ *
++ * Subclasses of [class@Gtk.Popover] can't have a layout manager, see
++ * [method@Gtk.Widget.set_layout_manager].
+  */
+ void
+ gtk_widget_class_set_layout_manager_type (GtkWidgetClass *widget_class,
+@@ -12949,6 +12952,7 @@ gtk_widget_class_set_layout_manager_type (GtkWidgetClass *widget_class,
+ 
+   g_return_if_fail (GTK_IS_WIDGET_CLASS (widget_class));
+   g_return_if_fail (g_type_is_a (type, GTK_TYPE_LAYOUT_MANAGER));
++  g_return_if_fail (!GTK_IS_POPOVER_CLASS (widget_class));
+ 
+   priv = widget_class->priv;
+ 
+@@ -12985,6 +12989,10 @@ gtk_widget_class_get_layout_manager_type (GtkWidgetClass *widget_class)
+  *
+  * Sets the layout manager to use for measuring and allocating children
+  * of the widget.
++ *
++ * A [class@Gtk.Popover] can't have a layout manager, since it reserves
++ * the space for its arrow and its shadow when it is measured. Set the
++ * layout manager on its child instead.
+  */
+ void
+ gtk_widget_set_layout_manager (GtkWidget        *widget,
+@@ -12995,6 +13003,7 @@ gtk_widget_set_layout_manager (GtkWidget        *widget,
+   g_return_if_fail (GTK_IS_WIDGET (widget));
+   g_return_if_fail (layout_manager == NULL || GTK_IS_LAYOUT_MANAGER (layout_manager));
+   g_return_if_fail (layout_manager == NULL || gtk_layout_manager_get_widget (layout_manager) == NULL);
++  g_return_if_fail (layout_manager == NULL || !GTK_IS_POPOVER (widget));
+ 
+   if (priv->layout_manager == layout_manager)
+     return;
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 4e7668c331aeec1336baac60df12f08f40e44d74..81c5c5fff8becb36d00ef65b28e54f178c173a30 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -659,6 +659,24 @@ test_overlay_replace_layout_manager (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_popover_refuse_layout_manager (void)
++{
++  GtkWidget *popover = g_object_ref_sink (gtk_popover_new ());
++  GtkLayoutManager *layout_manager = gtk_bin_layout_new ();
++  GLogLevelFlags fatal_mask;
++
++  fatal_mask = g_log_set_always_fatal (G_LOG_FATAL_MASK);
++  gtk_widget_set_layout_manager (popover, layout_manager);
++  gtk_widget_class_set_layout_manager_type (GTK_WIDGET_GET_CLASS (popover), GTK_TYPE_BIN_LAYOUT);
++  g_log_set_always_fatal (fatal_mask);
++  g_assert_null (gtk_widget_get_layout_manager (popover));
++  g_assert_cmpuint (gtk_widget_class_get_layout_manager_type (GTK_WIDGET_GET_CLASS (popover)), ==, G_TYPE_INVALID);
++
++  g_object_unref (layout_manager);
++  g_object_unref (popover);
++}
++
+ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+ 
+ static void
+@@ -843,6 +861,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/calendar/set-after-dispose", test_calendar_set_after_dispose);
+   g_test_add_func ("/regression/colordialogbutton/set-after-dispose", test_color_dialog_button_set_after_dispose);
+   g_test_add_func ("/regression/fontdialogbutton/set-after-dispose", test_font_dialog_button_set_after_dispose);
++  g_test_add_func ("/regression/popover/refuse-layout-manager", test_popover_refuse_layout_manager);
+   g_test_add_func ("/regression/overlay/replace-layout-manager", test_overlay_replace_layout_manager);
+   g_test_add_data_func ("/regression/textview/reset-buffer", NULL, test_text_view_reset_buffer);
+   g_test_add_data_func ("/regression/textview/reset-buffer-property", GINT_TO_POINTER (1), test_text_view_reset_buffer);

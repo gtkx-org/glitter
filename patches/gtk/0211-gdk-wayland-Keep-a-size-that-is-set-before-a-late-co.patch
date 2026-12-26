@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 03:44:50 +0100
+Subject: [PATCH] gdk/wayland: Keep a size that is set before a late configure
+
+A configure that a compositor sends when only the state of a window
+changes repeats the size of the window. When the application had resized
+the window by the time it arrived, the old size won, and replaced the
+default size of the window.
+
+Remember each size that the application replaced until the compositor
+has handled the new one, and leave the size to the client when a
+configure repeats a remembered one.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1703
+Packet: gtk-size-late-configure
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/wayland/gdksurface-wayland.c b/gdk/wayland/gdksurface-wayland.c
+index 0c785fdd8ac0caa8d468488f1fb7f1ea2b46f16c..8b66f89cae60aed3b16b68e0961de2c2d53eb7a5 100644
+--- a/gdk/wayland/gdksurface-wayland.c
++++ b/gdk/wayland/gdksurface-wayland.c
+@@ -452,6 +452,9 @@ gdk_wayland_surface_notify_committed (GdkSurface *surface)
+ 
+   impl->has_uncommitted_ack_configure = FALSE;
+   impl->has_pending_subsurface_commits = FALSE;
++
++  if (GDK_IS_WAYLAND_TOPLEVEL (impl))
++    gdk_wayland_toplevel_notify_committed (GDK_WAYLAND_TOPLEVEL (impl));
+ }
+ 
+ static void
+diff --git a/gdk/wayland/gdktoplevel-wayland-private.h b/gdk/wayland/gdktoplevel-wayland-private.h
+index 79ce4d7a665d5a824b0fa46e58920c7e51164742..a1f8bb12650d1e6a0bc1b7df193254d29721ec8b 100644
+--- a/gdk/wayland/gdktoplevel-wayland-private.h
++++ b/gdk/wayland/gdktoplevel-wayland-private.h
+@@ -39,6 +39,8 @@ void     gdk_wayland_toplevel_uninhibit_idle      (GdkToplevel *toplevel);
+ 
+ void     gdk_wayland_toplevel_destroy             (GdkToplevel *toplevel);
+ 
++void     gdk_wayland_toplevel_notify_committed    (GdkWaylandToplevel *toplevel);
++
+ void     gdk_wayland_toplevel_set_session_id      (GdkToplevel *toplevel,
+                                                    const char  *session_id);
+ 
+diff --git a/gdk/wayland/gdktoplevel-wayland.c b/gdk/wayland/gdktoplevel-wayland.c
+index e0f530afeebc84f1aaede8c8f226322d7b4bb8a4..d7dccbd0a856c40919c0df4b50ec7c75edde67c5 100644
+--- a/gdk/wayland/gdktoplevel-wayland.c
++++ b/gdk/wayland/gdktoplevel-wayland.c
+@@ -80,6 +80,15 @@ typedef struct {
+  * [method@GdkWayland.WaylandToplevel.set_transient_for_exported].
+  */
+ 
++/* A size that the client has replaced, which the compositor may repeat until it has handled the new one */
++typedef struct
++{
++  GdkWaylandToplevel *toplevel;
++  struct wl_callback *callback;
++  int width;
++  int height;
++} ReplacedSize;
++
+ struct _GdkWaylandToplevel
+ {
+   GdkWaylandSurface parent_instance;
+@@ -147,6 +156,8 @@ struct _GdkWaylandToplevel
+   int saved_width;
+   int saved_height;
+ 
++  GList *replaced_sizes;
++
+   GdkToplevelLayout *layout;
+   int bounds_width;
+   int bounds_height;
+@@ -254,6 +265,13 @@ static void maybe_set_gtk_surface_modal (GdkWaylandToplevel *wayland_toplevel);
+ static gboolean maybe_set_xdg_dialog_modal (GdkWaylandToplevel *wayland_toplevel);
+ static gboolean maybe_set_xdg_toplevel_icon (GdkWaylandToplevel *wayland_toplevel);
+ 
++static void
++replaced_size_free (ReplacedSize *size)
++{
++  g_clear_pointer (&size->callback, wl_callback_destroy);
++  g_free (size);
++}
++
+ static void
+ gdk_wayland_toplevel_hide_surface (GdkWaylandSurface *wayland_surface)
+ {
+@@ -274,6 +292,7 @@ gdk_wayland_toplevel_hide_surface (GdkWaylandSurface *wayland_surface)
+     }
+ 
+   g_clear_pointer (&toplevel->layout, gdk_toplevel_layout_unref);
++  g_clear_list (&toplevel->replaced_sizes, (GDestroyNotify) replaced_size_free);
+ 
+   toplevel->last_sent_geometry_hints.min_width = 0;
+   toplevel->last_sent_geometry_hints.min_height = 0;
+@@ -440,6 +459,80 @@ gdk_wayland_toplevel_update_size (GdkSurface               *surface,
+   gdk_wayland_surface_update_size (surface, width, height, scale);
+ }
+ 
++static void
++replaced_size_done (void               *data,
++                    struct wl_callback *callback,
++                    uint32_t            serial)
++{
++  ReplacedSize *size = data;
++
++  size->toplevel->replaced_sizes = g_list_remove (size->toplevel->replaced_sizes, size);
++  replaced_size_free (size);
++}
++
++static const struct wl_callback_listener replaced_size_listener = {
++  replaced_size_done
++};
++
++static void
++gdk_wayland_toplevel_add_replaced_size (GdkWaylandToplevel *toplevel,
++                                        int                 width,
++                                        int                 height)
++{
++  GdkRectangle geometry;
++  ReplacedSize *size;
++
++  gdk_wayland_surface_get_window_geometry (GDK_SURFACE (toplevel), &geometry);
++  if (GDK_WAYLAND_SURFACE (toplevel)->last_sent_window_geometry.width == 0 ||
++      (width == geometry.width && height == geometry.height))
++    return;
++
++  size = g_new0 (ReplacedSize, 1);
++  size->toplevel = toplevel;
++  size->width = width;
++  size->height = height;
++  toplevel->replaced_sizes = g_list_prepend (toplevel->replaced_sizes, size);
++}
++
++static gboolean
++gdk_wayland_toplevel_is_replaced_size (GdkWaylandToplevel *toplevel,
++                                       int                 width,
++                                       int                 height)
++{
++  for (GList *l = toplevel->replaced_sizes; l; l = l->next)
++    {
++      ReplacedSize *size = l->data;
++
++      if (size->width == width && size->height == height)
++        return TRUE;
++    }
++
++  return FALSE;
++}
++
++void
++gdk_wayland_toplevel_notify_committed (GdkWaylandToplevel *toplevel)
++{
++  GdkWaylandDisplay *display = GDK_WAYLAND_DISPLAY (gdk_surface_get_display (GDK_SURFACE (toplevel)));
++  GdkRectangle geometry;
++
++  gdk_wayland_surface_get_window_geometry (GDK_SURFACE (toplevel), &geometry);
++  if (!gdk_rectangle_equal (&geometry, &GDK_WAYLAND_SURFACE (toplevel)->last_sent_window_geometry))
++    return;
++
++  for (GList *l = toplevel->replaced_sizes; l; l = l->next)
++    {
++      ReplacedSize *size = l->data;
++
++      if (size->callback)
++        continue;
++
++      size->callback = wl_display_sync (display->wl_display);
++      wl_proxy_set_queue ((struct wl_proxy *) size->callback, GDK_WAYLAND_SURFACE (toplevel)->event_queue);
++      wl_callback_add_listener (size->callback, &replaced_size_listener, size);
++    }
++}
++
+ static gboolean
+ gdk_wayland_toplevel_compute_size (GdkSurface *surface)
+ {
+@@ -451,10 +544,13 @@ gdk_wayland_toplevel_compute_size (GdkSurface *surface)
+   GdkToplevelLayout *layout;
+   GdkGeometry geometry;
+   GdkSurfaceHints mask;
++  GdkRectangle old_geometry;
+ 
+   if (!wayland_surface->next_layout.surface_geometry_dirty)
+     return FALSE;
+ 
++  gdk_wayland_surface_get_window_geometry (surface, &old_geometry);
++
+   if (wayland_toplevel->has_bounds)
+     {
+       bounds_width = wayland_toplevel->bounds_width;
+@@ -545,6 +641,7 @@ gdk_wayland_toplevel_compute_size (GdkSurface *surface)
+                                   width, height,
+                                   &width, &height);
+       gdk_wayland_toplevel_update_size (surface, width, height, &wayland_surface->scale);
++      gdk_wayland_toplevel_add_replaced_size (wayland_toplevel, old_geometry.width, old_geometry.height);
+     }
+ 
+   wayland_surface->next_layout.surface_geometry_dirty = FALSE;
+@@ -661,12 +758,14 @@ gdk_wayland_toplevel_handle_configure (GdkWaylandSurface *wayland_surface)
+     }
+ 
+   /* When only the state changes, compositors repeat the current size. Leave
+-   * the size to the client then, which may be about to change it. A size
+-   * beyond the bounds has to be kept, since the client would reduce it.
++   * the size to the client then, which may be about to change it, or may
++   * have changed it since the compositor sent this. A size beyond the
++   * bounds has to be kept, since the client would reduce it.
+    */
+   gdk_wayland_surface_get_window_geometry (surface, &geometry);
+   repeats_size = !fixed_size && !was_fixed_size &&
+-                 width == geometry.width && height == geometry.height &&
++                 ((width == geometry.width && height == geometry.height) ||
++                  gdk_wayland_toplevel_is_replaced_size (wayland_toplevel, width, height)) &&
+                  (!wayland_toplevel->has_bounds ||
+                   (width <= wayland_toplevel->bounds_width &&
+                    height <= wayland_toplevel->bounds_height));
+@@ -692,6 +791,9 @@ gdk_wayland_toplevel_handle_configure (GdkWaylandSurface *wayland_surface)
+       wayland_toplevel->next_layout.size_is_fixed = fixed_size;
+       wayland_surface->next_layout.configured_width = width;
+       wayland_surface->next_layout.configured_height = height;
++
++      /* The compositor has replaced the size itself */
++      g_clear_list (&wayland_toplevel->replaced_sizes, (GDestroyNotify) replaced_size_free);
+     }
+   else
+     {

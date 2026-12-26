@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 04:33:40 +0100
+Subject: [PATCH] popup: Enter popups that appear under a resting pointer
+
+Some compositors look for the surface under the pointer only when the
+pointer moves. When a menu appeared under a pointer that had come to
+rest, the menu got no enter event, and the item below the pointer did
+not open its submenu until the pointer moved again.
+
+When the first frame of a popup with a grab has been shown, and the
+pointer is over it but its focus is still another surface, send the enter
+event. The grab has sent the matching leave event already.
+
+Packet: gtk-popup-resting-pointer
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/wayland/gdkpopup-wayland.c b/gdk/wayland/gdkpopup-wayland.c
+index 4744e4803df26eb8703a932b7d13993738bc1073..cdd59b2db6ad6ea776c8f60bd21fe5a464b3e8dd 100644
+--- a/gdk/wayland/gdkpopup-wayland.c
++++ b/gdk/wayland/gdkpopup-wayland.c
+@@ -22,6 +22,7 @@
+ 
+ #include "gdkdeviceprivate.h"
+ #include "gdkdisplay-wayland.h"
++#include "gdkeventsource.h"
+ #include "gdkdragsurfaceprivate.h"
+ #include "gdkeventsprivate.h"
+ #include "gdkframeclockidleprivate.h"
+@@ -339,6 +340,50 @@ is_realized_popup (GdkWaylandSurface *impl)
+           popup->display_server.zxdg_popup_v6);
+ }
+ 
++/* A compositor that looks for the surface under the pointer only when the
++ * pointer moves sends no enter event for a popup that appears under it.
++ */
++static void
++gdk_wayland_popup_enter_resting_pointer (GdkWaylandPopup *popup)
++{
++  GdkSurface *surface = GDK_SURFACE (popup);
++  GdkDisplay *display = gdk_surface_get_display (surface);
++  GdkSeat *seat = gdk_display_get_default_seat (display);
++  GdkDevice *pointer = seat ? gdk_seat_get_pointer (seat) : NULL;
++  GdkDeviceGrabInfo *grab;
++  GdkSurface *focus;
++  GdkModifierType state;
++  cairo_region_t *input_region;
++  double x, y;
++
++  if (!pointer)
++    return;
++
++  grab = _gdk_display_get_last_device_grab (display, pointer);
++  focus = gdk_wayland_device_get_focus (pointer);
++  if (!grab || grab->surface != surface || !focus || focus == surface)
++    return;
++
++  gdk_wayland_device_query_state (pointer, focus, &x, &y, &state);
++  if (!gdk_surface_translate_coordinates (focus, surface, &x, &y) ||
++      x < 0 || y < 0 || x >= surface->width || y >= surface->height)
++    return;
++
++  input_region = GDK_WAYLAND_SURFACE (popup)->input_region;
++  if (input_region && !cairo_region_contains_point (input_region, floor (x), floor (y)))
++    return;
++
++  _gdk_wayland_display_deliver_event (display,
++                                      gdk_crossing_event_new (GDK_ENTER_NOTIFY,
++                                                              surface,
++                                                              pointer,
++                                                              GDK_CURRENT_TIME,
++                                                              state,
++                                                              x, y,
++                                                              GDK_CROSSING_NORMAL,
++                                                              GDK_NOTIFY_NONLINEAR));
++}
++
+ static void
+ gdk_wayland_popup_handle_frame (GdkWaylandSurface *surface)
+ {
+@@ -353,6 +398,7 @@ gdk_wayland_popup_handle_frame (GdkWaylandSurface *surface)
+     case POPUP_STATE_WAITING_FOR_FRAME:
+       wayland_popup->state = POPUP_STATE_IDLE;
+       thaw_popup_toplevel_state (wayland_popup);
++      gdk_wayland_popup_enter_resting_pointer (wayland_popup);
+       break;
+     default:
+       g_assert_not_reached ();

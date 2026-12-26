@@ -7,8 +7,7 @@ GtkDragSource waits a moment after the press before it begins a drag, to
 tell it from a click. In a list with a rubber band, a pointer that moved
 far enough in that time began the rubber band, which then ended the
 gesture of the drag source. Let the list wait while a drag source of the
-pressed item does, and let the drag source begin its drag at the end of
-the wait, when the pointer has already moved far enough.
+pressed item does.
 
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3238
 Packet: gtk-drag-item-rubber-band
@@ -16,36 +15,10 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtkdragsource.c b/gtk/gtkdragsource.c
-index a649bfb01ce500f1139fdeea5d9c109603b721e4..2fdb9c56352c98ca379c7b18b829c482f32266e7 100644
+index a649bfb01ce500f1139fdeea5d9c109603b721e4..479e6ffbbde350ecbbc70c057503fa28b671ddf6 100644
 --- a/gtk/gtkdragsource.c
 +++ b/gtk/gtkdragsource.c
-@@ -179,6 +179,8 @@ static GdkContentProvider *gtk_drag_source_prepare (GtkDragSource *source,
-                                                     double         y);
- 
- static void gtk_drag_source_drag_begin (GtkDragSource *source);
-+static void gtk_drag_source_update     (GtkGesture       *gesture,
-+                                        GdkEventSequence *sequence);
- 
- G_DEFINE_TYPE (GtkDragSource, gtk_drag_source, GTK_TYPE_GESTURE_SINGLE);
- 
-@@ -272,9 +274,16 @@ static gboolean
- drag_timeout (gpointer user_data)
- {
-   GtkDragSource *source = user_data;
-+  GdkEventSequence *sequence;
- 
-   source->timeout_id = 0;
- 
-+  /* The pointer may have moved far enough already */
-+  sequence = gtk_gesture_single_get_current_sequence (GTK_GESTURE_SINGLE (source));
-+  g_object_ref (source);
-+  gtk_drag_source_update (GTK_GESTURE (source), sequence);
-+  g_object_unref (source);
-+
-   return G_SOURCE_REMOVE;
- }
- 
-@@ -630,6 +639,19 @@ gtk_drag_source_drag_begin (GtkDragSource *source)
+@@ -630,6 +630,19 @@ gtk_drag_source_drag_begin (GtkDragSource *source)
                      G_CALLBACK (gtk_drag_source_cancel_cb), source);
  }
  
@@ -139,10 +112,10 @@ index 8cce9f04e9c972f50dcf41435b8d6799a775b2b7..deeb1639348fd814bfcee227a04e1441
        gtk_list_base_start_rubberband (self, start_x, start_y);
      }
 diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
-index 33abe0ef0375e40bc76d37a6497ee0fb34eeb2a3..8ab13e1897ff97c8739cb10611b09e75398d7e04 100644
+index 33abe0ef0375e40bc76d37a6497ee0fb34eeb2a3..88cbfc1a9ec468b461c9c359c9ee9c2c03992b86 100644
 --- a/testsuite/gtk/gestures.c
 +++ b/testsuite/gtk/gestures.c
-@@ -1530,6 +1530,100 @@ test_multitouch_interaction (void)
+@@ -1530,6 +1530,104 @@ test_multitouch_interaction (void)
    g_string_free (str, TRUE);
  }
  
@@ -232,8 +205,12 @@ index 33abe0ef0375e40bc76d37a6497ee0fb34eeb2a3..8ab13e1897ff97c8739cb10611b09e75
 +  g_timeout_add_once (300, set_done, &done);
 +  while (!done)
 +    g_main_context_iteration (NULL, TRUE);
-+  g_assert_cmpint (n_prepared, ==, 1);
++  g_assert_cmpint (n_prepared, ==, 0);
 +  g_assert_false (has_rubberband (view));
++
++  /* The drag begins with the next motion, which tells the compositor where its icon is */
++  point_update (&mouse_state, window, x + point.x + 61, y + point.y + 61);
++  g_assert_cmpint (n_prepared, ==, 1);
 +
 +  point_release (&mouse_state, 1);
 +  gtk_window_destroy (GTK_WINDOW (window));
@@ -243,7 +220,7 @@ index 33abe0ef0375e40bc76d37a6497ee0fb34eeb2a3..8ab13e1897ff97c8739cb10611b09e75
  int
  main (int argc, char *argv[])
  {
-@@ -1544,6 +1638,7 @@ main (int argc, char *argv[])
+@@ -1544,6 +1642,7 @@ main (int argc, char *argv[])
    g_test_add_func ("/gestures/claim/early-capture", test_early_claim_capture);
    g_test_add_func ("/gestures/claim/late-capture", test_late_claim_capture);
    g_test_add_func ("/gestures/group", test_group);

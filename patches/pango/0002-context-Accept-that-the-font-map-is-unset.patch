@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 03:39:08 +0100
+Subject: [PATCH] context: Accept that the font map is unset
+
+pango_context_set_font_map() takes NULL, but asked it for its serial,
+which logged a critical.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1932
+Packet: pango-context-unset-font-map
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/pango/pango-context.c b/pango/pango-context.c
+index cbc4f173613980b74799daa5c9ca9e9383fc0fe7..a85528a4e2e977a815682364b246f0961d632e9a 100644
+--- a/pango/pango-context.c
++++ b/pango/pango-context.c
+@@ -236,7 +236,7 @@ pango_context_set_font_map (PangoContext *context,
+     g_object_unref (context->font_map);
+ 
+   context->font_map = font_map;
+-  context->fontmap_serial = pango_font_map_get_serial (font_map);
++  context->fontmap_serial = font_map ? pango_font_map_get_serial (font_map) : 0;
+ }
+ 
+ /**
+diff --git a/tests/testcontext.c b/tests/testcontext.c
+index 9cd8d8335f5290d31050d1d250680a6b781fa95b..f8ac5907d00400103a0c511bac4be5ac24a738f4 100644
+--- a/tests/testcontext.c
++++ b/tests/testcontext.c
+@@ -47,6 +47,24 @@ test_list_families (void)
+   g_object_unref (context);
+ }
+ 
++static void
++test_unset_font_map (void)
++{
++  PangoContext *context;
++  guint serial;
++
++  context = pango_context_new ();
++
++  pango_context_set_font_map (context, pango_cairo_font_map_get_default ());
++  serial = pango_context_get_serial (context);
++
++  pango_context_set_font_map (context, NULL);
++  g_assert_null (pango_context_get_font_map (context));
++  g_assert_cmpuint (pango_context_get_serial (context), !=, serial);
++
++  g_object_unref (context);
++}
++
+ static void
+ test_set_language (void)
+ {
+@@ -135,6 +153,7 @@ main (int argc, char *argv[])
+   g_test_init (&argc, &argv, NULL);
+ 
+   g_test_add_func ("/context/list-families", test_list_families);
++  g_test_add_func ("/context/unset-font-map", test_unset_font_map);
+   g_test_add_func ("/context/set-language", test_set_language);
+   g_test_add_func ("/context/set-base-dir", test_set_base_dir);
+   g_test_add_func ("/context/set-base-gravity", test_set_base_gravity);
