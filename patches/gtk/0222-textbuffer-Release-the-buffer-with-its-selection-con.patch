@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 14:07:32 +0100
+Subject: [PATCH] textbuffer: Release the buffer with its selection content
+
+The content provider for the selection takes a reference on the buffer
+and never released it, so a buffer was kept for good once some of its
+text had been selected.
+
+Release it with the content. The buffer holds the content that it offers
+to its clipboards, so this one must not hold the buffer.
+
+Test included.
+
+Packet: gtk-text-buffer-selection-reference
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextbuffer.c b/gtk/gtktextbuffer.c
+index 1586b7906b1dd495b99b73f87c937508706ae084..604d0457eb9feb6bb239cc9412e13fb3260808f7 100644
+--- a/gtk/gtktextbuffer.c
++++ b/gtk/gtktextbuffer.c
+@@ -295,11 +295,24 @@ gtk_text_buffer_content_detach (GdkContentProvider *provider,
+                                &insert);
+ }
+ 
++static void
++gtk_text_buffer_content_finalize (GObject *object)
++{
++  GtkTextBufferContent *content = GTK_TEXT_BUFFER_CONTENT (object);
++
++  g_clear_object (&content->text_buffer);
++
++  G_OBJECT_CLASS (gtk_text_buffer_content_parent_class)->finalize (object);
++}
++
+ static void
+ gtk_text_buffer_content_class_init (GtkTextBufferContentClass *class)
+ {
++  GObjectClass *object_class = G_OBJECT_CLASS (class);
+   GdkContentProviderClass *provider_class = GDK_CONTENT_PROVIDER_CLASS (class);
+ 
++  object_class->finalize = gtk_text_buffer_content_finalize;
++
+   provider_class->ref_formats = gtk_text_buffer_content_ref_formats;
+   provider_class->get_value = gtk_text_buffer_content_get_value;
+   provider_class->detach_clipboard = gtk_text_buffer_content_detach;
+@@ -1150,6 +1163,12 @@ gtk_text_buffer_finalize (GObject *object)
+ 
+   remove_all_selection_clipboards (buffer);
+ 
++  if (priv->selection_content)
++    {
++      GTK_TEXT_BUFFER_CONTENT (priv->selection_content)->text_buffer = NULL;
++      g_clear_object (&priv->selection_content);
++    }
++
+   g_clear_pointer (&buffer->priv->commit_funcs, g_array_unref);
+ 
+   g_clear_object (&buffer->priv->history);
+@@ -4010,7 +4029,11 @@ update_selection_clipboards (GtkTextBuffer *buffer)
+       if (priv->selection_content)
+         gdk_content_provider_content_changed (priv->selection_content);
+       else
+-        priv->selection_content = gtk_text_buffer_content_new (buffer);
++        {
++          priv->selection_content = gtk_text_buffer_content_new (buffer);
++          /* The buffer holds this content, so it must not hold the buffer */
++          g_object_unref (buffer);
++        }
+ 
+       for (l = priv->selection_clipboards; l; l = l->next)
+         {
+diff --git a/testsuite/gtk/textbuffer.c b/testsuite/gtk/textbuffer.c
+index db1dc347fd8be17e09b44c6535bbd29ef00a76a8..148e2f6d05782e0a3bb9c32e8536ab0d643ab4f1 100644
+--- a/testsuite/gtk/textbuffer.c
++++ b/testsuite/gtk/textbuffer.c
+@@ -2180,6 +2180,43 @@ test_undo_child_anchor (void)
+   g_assert_finalize_object (buffer);
+ }
+ 
++/* The buffer goes away with its last user, whether text is selected or not */
++static void
++test_selection_content (void)
++{
++  GtkTextBuffer *buffer = gtk_text_buffer_new (NULL);
++  GdkContentProvider *content;
++  GtkTextIter start, end;
++  GValue value = G_VALUE_INIT;
++  GError *error = NULL;
++
++  gtk_text_buffer_set_text (buffer, "text", -1);
++  gtk_text_buffer_get_bounds (buffer, &start, &end);
++  gtk_text_buffer_select_range (buffer, &start, &end);
++  gtk_text_buffer_place_cursor (buffer, &start);
++  g_assert_finalize_object (buffer);
++
++  buffer = gtk_text_buffer_new (NULL);
++  gtk_text_buffer_set_text (buffer, "text", -1);
++  gtk_text_buffer_get_bounds (buffer, &start, &end);
++  gtk_text_buffer_select_range (buffer, &start, &end);
++  g_assert_finalize_object (buffer);
++
++  buffer = gtk_text_buffer_new (NULL);
++  content = gtk_text_buffer_get_selection_content (buffer);
++  g_object_add_weak_pointer (G_OBJECT (buffer), (gpointer *) &buffer);
++  g_object_unref (buffer);
++
++  g_value_init (&value, GTK_TYPE_TEXT_BUFFER);
++  g_assert_true (gdk_content_provider_get_value (content, &value, &error));
++  g_assert_no_error (error);
++  g_assert_true (g_value_get_object (&value) == buffer);
++  g_value_unset (&value);
++
++  g_assert_finalize_object (content);
++  g_assert_null (buffer);
++}
++
+ int
+ main (int argc, char** argv)
+ {
+@@ -2214,6 +2251,7 @@ main (int argc, char** argv)
+   g_test_add_func ("/TextBuffer/Commit notify for paintables and anchors", test_commit_notify_non_text);
+   g_test_add_func ("/TextBuffer/Cursor position for paintables and anchors", test_cursor_position_non_text);
+   g_test_add_func ("/TextBuffer/Insert range into itself", test_insert_range_into_itself);
++  g_test_add_func ("/TextBuffer/Selection content", test_selection_content);
+ 
+   return g_test_run();
+ }

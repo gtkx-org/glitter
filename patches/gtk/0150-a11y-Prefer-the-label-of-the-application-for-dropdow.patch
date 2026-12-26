@@ -16,7 +16,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtkatcontext.c b/gtk/gtkatcontext.c
-index 2b38b55e7e2b78c7aec7e331127c1c5e24c324e7..11334ed5d1262c0eb94c4b757597ad37bff0a78c 100644
+index 06f8c74b085359d77db75363c16649f56edb97a0..a681b32a47c12ebaab94dea9d47834aee1db7b05 100644
 --- a/gtk/gtkatcontext.c
 +++ b/gtk/gtkatcontext.c
 @@ -1451,6 +1451,32 @@ append_with_space (GString    *str,
@@ -63,24 +63,13 @@ index 2b38b55e7e2b78c7aec7e331127c1c5e24c324e7..11334ed5d1262c0eb94c4b757597ad37
            value = gtk_accessible_attribute_set_get_value (self->relations, relation);
  
 diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
-index 1ff358d90f61ad387009a6d63d69cf088c9ac063..a43f8c55d17c228aaec627845a52f0280f9663d1 100644
+index 72e7a616346de3844647cedbe39c125a817349de..1626614367c36a5a504e016c5ef64d05859f2375 100644
 --- a/testsuite/a11y/names.c
 +++ b/testsuite/a11y/names.c
-@@ -270,6 +270,74 @@ test_name_labelled_by_parent (void)
+@@ -491,6 +491,63 @@ test_description_described_twice (void)
    gtk_window_destroy (GTK_WINDOW (window));
  }
  
-+static char *
-+get_name (GtkWidget *widget)
-+{
-+  GtkATContext *context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
-+  char *name = gtk_at_context_get_name (context);
-+
-+  g_object_unref (context);
-+
-+  return name;
-+}
-+
 +static void
 +test_name_dropdown_selected (void)
 +{
@@ -141,10 +130,10 @@ index 1ff358d90f61ad387009a6d63d69cf088c9ac063..a43f8c55d17c228aaec627845a52f028
  int
  main (int argc, char *argv[])
  {
-@@ -283,6 +351,7 @@ main (int argc, char *argv[])
-   g_test_add_func ("/a11y/name/range", test_name_range);
-   g_test_add_func ("/a11y/name/dropdown", test_name_dropdown);
-   g_test_add_func ("/a11y/name/labelled-by-parent", test_name_labelled_by_parent);
+@@ -509,6 +566,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/name/labelled-by-shared", test_name_labelled_by_shared);
+   g_test_add_func ("/a11y/name/labelled-by-title", test_name_labelled_by_title);
+   g_test_add_func ("/a11y/description/described-twice", test_description_described_twice);
 +  g_test_add_func ("/a11y/name/dropdown-selected", test_name_dropdown_selected);
  
    return g_test_run ();
