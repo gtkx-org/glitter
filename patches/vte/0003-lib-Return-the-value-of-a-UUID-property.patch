@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 02:56:26 +0100
+Subject: [PATCH] lib: Return the value of a UUID property
+
+vte_terminal_dup_termprop_uuid() and the functions like it returned NULL
+for every property, because they compared the type of the property with
+VTE_PROPERTY_DATA.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2401
+Packet: vte-termprop-uuid
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/terminal-test.cc b/src/terminal-test.cc
+index d0263258b40ee3e6cd9e769158559e2fdba7131c..bd31b2e2cf0f456181e1fe59dc5ae986c6019ebe 100644
+--- a/src/terminal-test.cc
++++ b/src/terminal-test.cc
+@@ -19,6 +19,9 @@
+ 
+ #include <vte/vte.h>
+ 
++#define UUID_TERMPROP "vte.ext.vte-test.uuid"
++#define UUID "49ec5248-2d9a-493f-99fa-9e1cfb95b430"
++
+ static VteTerminal*
+ create_terminal()
+ {
+@@ -45,6 +48,29 @@ test_terminal_unset_pty(void)
+         g_object_unref(terminal);
+ }
+ 
++static void
++test_terminal_termprop_uuid(void)
++{
++        auto const terminal = create_terminal();
++        auto changed = false;
++        g_signal_connect_swapped(terminal, "termprop-changed::" UUID_TERMPROP,
++                                 G_CALLBACK(+[](bool* data) { *data = true; }), &changed);
++
++        g_assert_null(vte_terminal_dup_termprop_uuid(terminal, UUID_TERMPROP));
++
++        vte_terminal_feed(terminal, "\033]666;" UUID_TERMPROP "=" UUID "\033\\", -1);
++        while (!changed)
++                g_main_context_iteration(nullptr, true);
++
++        auto const uuid = vte_terminal_dup_termprop_uuid(terminal, UUID_TERMPROP);
++        g_assert_nonnull(uuid);
++        auto const str = vte_uuid_free_to_string(uuid, VTE_UUID_FORMAT_SIMPLE, nullptr);
++        g_assert_cmpstr(str, ==, UUID);
++
++        g_free(str);
++        g_object_unref(terminal);
++}
++
+ int
+ main(int argc,
+      char** argv)
+@@ -54,7 +80,10 @@ main(int argc,
+         if (!gtk_init_check())
+                 return 77; /* skipped, since there is no display */
+ 
++        vte_install_termprop(UUID_TERMPROP, VTE_PROPERTY_UUID, VTE_PROPERTY_FLAG_NONE);
++
+         g_test_add_func("/vte/terminal/unset-pty", test_terminal_unset_pty);
++        g_test_add_func("/vte/terminal/termprop-uuid", test_terminal_termprop_uuid);
+ 
+         return g_test_run();
+ }
+diff --git a/src/vteproperties.cc b/src/vteproperties.cc
+index a8be8880ad0781051bdd3b224d73032111c5e12c..bcce75592af9238c3bb977ddd89c94b2ca85a013 100644
+--- a/src/vteproperties.cc
++++ b/src/vteproperties.cc
+@@ -1068,7 +1068,7 @@ try
+         if (!info)
+                 return nullptr;
+ 
+-        g_return_val_if_fail(info->type() == vte::property::Type::DATA, nullptr);
++        g_return_val_if_fail(info->type() == vte::property::Type::UUID, nullptr);
+ 
+         auto const value = impl->value(*info);
+         if (value &&

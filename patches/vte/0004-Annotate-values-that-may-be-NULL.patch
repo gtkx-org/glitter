@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 02:56:26 +0100
+Subject: [PATCH] Annotate values that may be NULL
+
+The documentation says that these parameters and results may be NULL, but
+the introspection data did not. The signal's annotations were in a place
+that the scanner does not read, which also lost the parameters' names.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2921
+Packet: vte-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/vtegtk.cc b/src/vtegtk.cc
+index a4f89f34e8c61ab0764b0ae6aa49602be605f70f..34b0a16dc2a985c9d258537f6881b0e93848d4bf 100644
+--- a/src/vtegtk.cc
++++ b/src/vtegtk.cc
+@@ -1524,8 +1524,8 @@ vte_terminal_class_init(VteTerminalClass *klass)
+         /**
+          * VteTerminal::hyperlink-hover-uri-changed:
+          * @vteterminal: the object which received the signal
+-         * @uri (nullable): the nonempty target URI under the mouse, or %NULL
+-         * @bbox (nullable): the bounding box of the hyperlink anchor text, or %NULL
++         * @uri: (nullable): the nonempty target URI under the mouse, or %NULL
++         * @bbox: (nullable): the bounding box of the hyperlink anchor text, or %NULL
+          *
+          * Emitted when the hovered hyperlink changes.
+          *
+@@ -3222,7 +3222,7 @@ vte_get_micro_version (void) noexcept
+  * Gets the user's shell, or %NULL. In the latter case, the
+  * system default (usually "/bin/sh") should be used.
+  *
+- * Returns: (transfer full) (type filename): a newly allocated string with the
++ * Returns: (transfer full) (nullable) (type filename): a newly allocated string with the
+  *   user's shell, or %NULL
+  */
+ char *
+@@ -4190,7 +4190,7 @@ catch (...)
+  * vte_terminal_search_get_regex:
+  * @terminal: a #VteTerminal
+  *
+- * Returns: (transfer none): the search #VteRegex regex set in @terminal, or %NULL
++ * Returns: (transfer none) (nullable): the search #VteRegex regex set in @terminal, or %NULL
+  *
+  * Since: 0.46
+  */
+@@ -7260,7 +7260,7 @@ catch (...)
+ /**
+  * vte_terminal_set_word_char_exceptions:
+  * @terminal: a #VteTerminal
+- * @exceptions: a string of ASCII punctuation characters, or %NULL
++ * @exceptions: (nullable): a string of ASCII punctuation characters, or %NULL
+  *
+  * With this function you can provide a set of characters which will
+  * be considered parts of a word when doing word-wise selection, in

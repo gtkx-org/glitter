@@ -32,7 +32,10 @@ for _ in $(seq 300); do
 done
 
 # Only the test application prints what it finds
-is_ready() { [ "$command" != /usr/bin/glitter-probe ] || grep -q '^the ellipsis' /tmp/application.log; }
+is_ready() {
+  [ "$command" != /usr/bin/glitter-probe ] ||
+    { grep -q '^the ellipsis' /tmp/application.log && grep -q '^the terminal .* a command$' /tmp/application.log; }
+}
 
 # Start it with every symbol bound at once, to find those that the system lacks, and then as users start it
 for bind_now in 1 ""; do
@@ -66,6 +69,10 @@ for bind_now in 1 ""; do
   fi
   if grep -q '^the source view misses' /tmp/application.log; then
     echo "carries a GtkSourceView that does not find its data"
+    exit 1
+  fi
+  if grep -qE '^the terminal (misses|takes)' /tmp/application.log; then
+    echo "carries a VTE that loses output or takes an encoding that it does not support"
     exit 1
   fi
   if grep CRITICAL /tmp/application.log; then exit 1; fi

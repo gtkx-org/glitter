@@ -1,7 +1,8 @@
 /* A window with the widgets that need Glitter's own data: settings schemas, emoji, translations and the schema of
- * GtkSourceView's language files. */
+ * GtkSourceView's language files. A terminal runs a command in it. */
 #include <adwaita.h>
 #include <gtksourceview/gtksource.h>
+#include <vte/vte.h>
 
 static void
 check_ellipsis (GtkWidget *widget)
@@ -43,6 +44,38 @@ new_source_view (void)
   return view;
 }
 
+/* The window may leave the terminal a single row, so this reads the rows above it too. */
+static void
+on_child_exited (VteTerminal *terminal)
+{
+  long column, row;
+  char *text;
+
+  vte_terminal_get_cursor_position (terminal, &column, &row);
+  text = vte_terminal_get_text_range_format (terminal, VTE_FORMAT_TEXT, 0, 0, row, column, NULL);
+  g_print ("the terminal %s the output of a command\n", strstr (text, "glitter") ? "shows" : "misses");
+  g_free (text);
+}
+
+static GtkWidget *
+new_terminal (void)
+{
+  char *command[] = { "/bin/echo", "glitter", NULL };
+  GtkWidget *widget = vte_terminal_new ();
+  VteTerminal *terminal = VTE_TERMINAL (widget);
+  GError *error = NULL;
+  gboolean is_set = vte_terminal_set_encoding (terminal, "ISO-8859-1", &error);
+
+  g_print ("the terminal %s an encoding other than UTF-8\n",
+           !is_set && error && g_str_equal (vte_terminal_get_encoding (terminal), "UTF-8") ? "refuses" : "takes");
+  g_clear_error (&error);
+  g_signal_connect (terminal, "child-exited", G_CALLBACK (on_child_exited), NULL);
+  vte_terminal_spawn_async (terminal, VTE_PTY_DEFAULT, NULL, command, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, -1, NULL,
+                            NULL, NULL);
+
+  return widget;
+}
+
 static void
 activate (GtkApplication *app)
 {
@@ -56,6 +89,7 @@ activate (GtkApplication *app)
   gtk_box_append (GTK_BOX (box), gtk_file_chooser_widget_new (GTK_FILE_CHOOSER_ACTION_OPEN));
   gtk_box_append (GTK_BOX (box), gtk_video_new_for_filename ("/etc/os-release"));
   gtk_box_append (GTK_BOX (box), new_source_view ());
+  gtk_box_append (GTK_BOX (box), new_terminal ());
   gtk_widget_set_parent (gtk_emoji_chooser_new (), entry);
   adw_application_window_set_content (ADW_APPLICATION_WINDOW (window), box);
   gtk_window_present (GTK_WINDOW (window));

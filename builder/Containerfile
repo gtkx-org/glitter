@@ -10,7 +10,7 @@ RUN dnf -q -y install epel-release && dnf config-manager --set-enabled powertool
       libX11-devel libXi-devel libXcursor-devel libXdamage-devel libXinerama-devel libXrandr-devel libXext-devel \
       libXfixes-devel libXrender-devel libxcb-devel libxkbcommon-devel libepoxy-devel \
       mesa-libGL-devel mesa-libEGL-devel mesa-libGLES-devel mesa-libgbm-devel vulkan-headers vulkan-loader-devel \
-      cups-devel libudev-devel "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm-2.49.0-1.$(uname -m).rpm" && \
+      cups-devel libudev-devel gnutls-devel systemd-devel "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm-2.49.0-1.$(uname -m).rpm" && \
     python3.12 -m pip -q install 'meson==1.9.1' 'ninja==1.13.0' packaging setuptools mako markdown docutils pygments jinja2 && \
     dnf clean all
 # glslc and a current sassc exist only for newer systems, so they run with the C library they came with

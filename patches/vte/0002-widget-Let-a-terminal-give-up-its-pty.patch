@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 02:56:26 +0100
+Subject: [PATCH] widget: Let a terminal give up its pty
+
+The documentation of vte_terminal_set_pty() says that NULL unsets the pty,
+and a spawn that fails relies on it. Pass that on to the terminal when it
+has a pty.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1313
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/meson.build b/src/meson.build
+index dd2c5fbf1b808db2825fe81a49db35e899b34f21..7edfcd13e4852ee434dd4c8c5508128f5afc5e02 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -962,6 +962,18 @@ test_properties = executable(
+ 
+ test_units += [test_properties,]
+ 
++if get_option('gtk4')
++  test_terminal = executable(
++    'test-terminal',
++    dependencies: libvte_gtk4_dep,
++    include_directories: top_inc,
++    install: false,
++    sources: files('terminal-test.cc'),
++  )
++
++  test_units += [test_terminal,]
++endif
++
+ test_unicode_width_sources = config_sources + unicode_width_sources + files(
+   'unicode-width-test.cc',
+ )
+diff --git a/src/terminal-test.cc b/src/terminal-test.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0263258b40ee3e6cd9e769158559e2fdba7131c
+--- /dev/null
++++ b/src/terminal-test.cc
+@@ -0,0 +1,60 @@
++/*
++ * Copyright © 2026 Eugenio Depalo
++ *
++ * This library is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU Lesser General Public License as published
++ * by the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public License
++ * along with this library.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include "config.h"
++
++#include <vte/vte.h>
++
++static VteTerminal*
++create_terminal()
++{
++        return VTE_TERMINAL(g_object_ref_sink(vte_terminal_new()));
++}
++
++static void
++test_terminal_unset_pty(void)
++{
++        GError* error = nullptr;
++        auto const terminal = create_terminal();
++        auto const pty = vte_pty_new_sync(VTE_PTY_DEFAULT, nullptr, &error);
++        g_assert_no_error(error);
++
++        for (auto i = 0; i < 2; ++i) {
++                vte_terminal_set_pty(terminal, pty);
++                g_assert_true(vte_terminal_get_pty(terminal) == pty);
++
++                vte_terminal_set_pty(terminal, nullptr);
++                g_assert_null(vte_terminal_get_pty(terminal));
++        }
++
++        g_object_unref(pty);
++        g_object_unref(terminal);
++}
++
++int
++main(int argc,
++     char** argv)
++{
++        g_test_init(&argc, &argv, nullptr);
++
++        if (!gtk_init_check())
++                return 77; /* skipped, since there is no display */
++
++        g_test_add_func("/vte/terminal/unset-pty", test_terminal_unset_pty);
++
++        return g_test_run();
++}
+diff --git a/src/widget.cc b/src/widget.cc
+index 2ea7eee909a975cc97fc2b7c92e603a3bf4fcaa0..5d7101d05b8f8d6e94f2163a0b757ca3d4cd937b 100644
+--- a/src/widget.cc
++++ b/src/widget.cc
+@@ -2229,7 +2229,7 @@ Widget::set_pty(VtePty* pty_obj) noexcept
+                 return false;
+ 
+         m_pty = vte::glib::make_ref(pty_obj);
+-        terminal()->set_pty(_vte_pty_get_impl(pty()));
++        terminal()->set_pty(pty() ? _vte_pty_get_impl(pty()) : nullptr);
+ 
+         return true;
+ }

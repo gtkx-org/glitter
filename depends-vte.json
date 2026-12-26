@@ -1,0 +1,20 @@
+{
+  "deb": {
+    "depends": [
+      "libgnutls30t64 | libgnutls30",
+      "libsystemd0",
+      "libstdc++6",
+      "libgcc-s1"
+    ],
+    "recommends": []
+  },
+  "rpm": {
+    "depends": [
+      "libgnutls.so.30()(64bit)",
+      "libsystemd.so.0()(64bit)",
+      "libstdc++.so.6()(64bit)",
+      "libgcc_s.so.1()(64bit)"
+    ],
+    "recommends": []
+  }
+}

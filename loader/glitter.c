@@ -25,7 +25,7 @@ static const Group groups[] = {
 };
 
 /* Libraries that have an archive of their own. An application that needs one unpacks it over the main archive. */
-static const char *const optional_libraries[] = { "libgtksourceview-5.so.0" };
+static const char *const optional_libraries[] = { "libgtksourceview-5.so.0", "libvte-2.91-gtk4.so.0" };
 
 static const char *const system_dirs[] = { "/usr/lib/" MULTIARCH, "/usr/lib64" };
 

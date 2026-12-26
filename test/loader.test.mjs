@@ -33,7 +33,13 @@ const foldersOf = (root, executable) => {
     return foldersIn(stdout);
 };
 
-const removeSourceView = (root) => rmSync(`${root}/lib/libgtksourceview-5.so.0`);
+const optionalLibraries = ["libgtksourceview-5.so", "libvte-2.91-gtk4.so"];
+
+const removeOptionalLibraries = (root) => {
+    for (const library of optionalLibraries) {
+        rmSync(`${root}/lib/${library}.0`);
+    }
+};
 
 const unpackLoader = () => {
     cpSync(`${own}/glitter.node`, `${unpacked}/glitter.node`);
@@ -80,34 +86,36 @@ test("prefers a shared copy of the same release", () => {
     assert.equal(folders.get("libwayland-client.so"), `${shared}/lib/wayland`);
 });
 
-test("opens an optional library that is in the copy", () => {
-    assert.equal(foldersOf(own).get("libgtksourceview-5.so"), `${own}/lib`);
-});
+for (const library of optionalLibraries) {
+    test(`opens ${library} when it is in the copy`, () => {
+        assert.equal(foldersOf(own).get(library), `${own}/lib`);
+    });
 
-test("opens no optional library that is not in the copy", () => {
-    cpSync(own, copy, { recursive: true });
-    removeSourceView(copy);
-    assert.equal(foldersOf(copy).has("libgtksourceview-5.so"), false);
-});
+    test(`does not open ${library} when it is not in the copy`, () => {
+        cpSync(own, copy, { recursive: true });
+        rmSync(`${copy}/lib/${library}.0`);
+        assert.equal(foldersOf(copy).has(library), false);
+    });
 
-test("prefers the optional library of a shared copy", () => {
-    cpSync(own, shared, { recursive: true });
-    assert.equal(foldersOf(own).get("libgtksourceview-5.so"), `${shared}/lib`);
-});
+    test(`prefers the ${library} of a shared copy`, () => {
+        cpSync(own, shared, { recursive: true });
+        assert.equal(foldersOf(own).get(library), `${shared}/lib`);
+    });
 
-test("opens the application's optional library when the shared copy has none", () => {
-    cpSync(own, shared, { recursive: true });
-    removeSourceView(shared);
-    const folders = foldersOf(own);
-    assert.equal(folders.get("libgtk-4.so"), `${shared}/lib`);
-    assert.equal(folders.get("libgtksourceview-5.so"), `${own}/lib`);
-});
+    test(`opens the application's ${library} when the shared copy has none`, () => {
+        cpSync(own, shared, { recursive: true });
+        rmSync(`${shared}/lib/${library}.0`);
+        const folders = foldersOf(own);
+        assert.equal(folders.get("libgtk-4.so"), `${shared}/lib`);
+        assert.equal(folders.get(library), `${own}/lib`);
+    });
 
-test("throws when an optional library does not open", () => {
-    cpSync(own, copy, { recursive: true });
-    writeFileSync(`${copy}/lib/libgtksourceview-5.so.0`, "");
-    assert.notEqual(run(copy, "").status, 0);
-});
+    test(`throws when ${library} does not open`, () => {
+        cpSync(own, copy, { recursive: true });
+        writeFileSync(`${copy}/lib/${library}.0`, "");
+        assert.notEqual(run(copy, "").status, 0);
+    });
+}
 
 test("ignores an older shared copy", () => {
     cpSync(own, shared, { recursive: true });
@@ -146,7 +154,7 @@ test("throws when there is no copy", () => {
 
 test("lets the system's libraries use its GTK", () => {
     cpSync(own, copy, { recursive: true });
-    removeSourceView(copy);
+    removeOptionalLibraries(copy);
     const { stdout } = run(copy, `process.dlopen({ exports: {} }, "/package/stage/system.so"); ${printMaps}`);
     const folders = foldersIn(stdout);
     assert.match(stdout, /^layer surface: 800x200$/m);
