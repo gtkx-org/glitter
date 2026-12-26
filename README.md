@@ -18,6 +18,8 @@ An archive holds GTK, libadwaita, the libraries they need where a system's own a
 2. Load `glitter.node` before anything that links GLib or GTK.
 3. Take the package's dependencies and recommendations from the archive's `depends.json`, and from `depends-gtksourceview.json`, `depends-vte.json` or `depends-libshumate.json` with that library. They list them for a deb and an rpm. The application starts without the recommended packages.
 
+The npm package `@gtkx/glitter` installs the same archives, unpacked: see [Releases](#releases).
+
 A single executable, such as one from `bun build --compile`, cannot hold the libraries. Put them in a folder named `glitter` beside the executable.
 
 `glitter.node` keeps the symbols of the libraries local. If your application looks up GTK's functions by name in the whole process, for example for the signal handlers in a `GtkBuilder` file, open `libgtk-4.so.1` again with `RTLD_GLOBAL`. Open gtk4-layer-shell with `RTLD_GLOBAL` too, after `glitter.node` and before that.
@@ -32,13 +34,14 @@ Unpack the archive beside the manifest as `glitter`, and list `glitter/glitter.j
 
 ## Building
 
-You need Podman, Git, `jq` and `curl`, and Node.js for the test of the loader.
+You need Podman, Git, `jq` and `curl`, and Node.js for the npm packages and the test of the loader.
 
 ```sh
 scripts/build                 # everything, from clean
 scripts/build gtk libadwaita  # only these components, after a complete build
 scripts/archive-sources       # the sources of the committed release
 scripts/archive-flatpak       # the modules for a Flatpak
+scripts/pack-npm              # the npm packages, from the archives of both architectures and the two above
 ```
 
 The archives are written to `dist/`, each with its SHA-256 file:
@@ -53,7 +56,12 @@ The build uses six jobs. Set `JOBS` to change that. The log of each component is
 
 ## Releases
 
-Every push is built and tested for x86-64 and arm64. To release, set `VERSION`, merge, and push a tag with that version: the workflow publishes the archives of both architectures, the modules for a Flatpak and the sources as a GitHub release.
+Every push is built and tested for x86-64 and arm64. To release, set `VERSION`, merge, and push a tag with that version: the workflow publishes the archives of both architectures, the modules for a Flatpak and the sources as a GitHub release, and then the same content to npm. Release `50.37` is version `50.37.0` of these packages:
+
+- `@gtkx/glitter-linux-x64-gnu` and `@gtkx/glitter-linux-arm64-gnu` hold the archives of an architecture, unpacked: the main archive in `base/`, and the others in `gir/`, `gtksourceview/`, `vte/` and `libshumate/`.
+- `@gtkx/glitter` installs the one for the system. It holds the modules for a Flatpak in `flatpak/`, and the URL and SHA-256 of the sources on GitHub in `sources.json`.
+
+npm drops links from a package, so `scripts/pack-npm` fails when an archive has one.
 
 ## Testing
 
@@ -64,6 +72,7 @@ test/pointer                      # lists and menus with a pointer and a keyboar
 test/install build/test           # install and run the package on every supported distribution
 test/install build/test debian12  # or only on some
 test/flatpak                      # build the modules for a Flatpak on the GNOME runtime and run a program on them
+test/npm                          # install the packages in dist/npm/ and compare them with the archives
 ```
 
 `test/pointer` runs the programs in `test/programs`, or only those you name. To run them with a GTK build on your own system, give its library folder to `test/programs/run`.
