@@ -109,24 +109,13 @@ index 898e290b914653195fdef82019ebafe6495dbe82..38f93c51c07e8726a0816f0d5553a26a
                                      -1);
  
 diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
-index a43f8c55d17c228aaec627845a52f0280f9663d1..79e8a1df2934c338f474e96973f98bbb1595c0c3 100644
+index 1626614367c36a5a504e016c5ef64d05859f2375..4b81c2cb5827c9f948ac3361fda344f72bb13a97 100644
 --- a/testsuite/a11y/names.c
 +++ b/testsuite/a11y/names.c
-@@ -338,6 +338,97 @@ test_name_dropdown_selected (void)
+@@ -548,6 +548,86 @@ test_name_dropdown_selected (void)
    gtk_window_destroy (GTK_WINDOW (window));
  }
  
-+static char *
-+get_description (GtkWidget *widget)
-+{
-+  GtkATContext *context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
-+  char *description = gtk_at_context_get_description (context);
-+
-+  g_object_unref (context);
-+
-+  return description;
-+}
-+
 +static void
 +setup_cell (GtkSignalListItemFactory *factory,
 +            GtkListItem              *item)
@@ -210,9 +199,9 @@ index a43f8c55d17c228aaec627845a52f0280f9663d1..79e8a1df2934c338f474e96973f98bbb
  int
  main (int argc, char *argv[])
  {
-@@ -352,6 +443,7 @@ main (int argc, char *argv[])
-   g_test_add_func ("/a11y/name/dropdown", test_name_dropdown);
-   g_test_add_func ("/a11y/name/labelled-by-parent", test_name_labelled_by_parent);
+@@ -567,6 +647,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/name/labelled-by-title", test_name_labelled_by_title);
+   g_test_add_func ("/a11y/description/described-twice", test_description_described_twice);
    g_test_add_func ("/a11y/name/dropdown-selected", test_name_dropdown_selected);
 +  g_test_add_func ("/a11y/name/columnview-cell", test_name_columnview_cell);
  
