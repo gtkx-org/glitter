@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 20:07:34 +0100
+Subject: [PATCH] text: Only take the focus without selecting when that is
+ possible
+
+gtk_text_grab_focus_without_selecting() is documented to behave like
+gtk_widget_grab_focus(), but it didn't check that the text is in a window,
+is sensitive and can have the focus. A search bar with a GtkEntry that is
+opened before it is in a window asked for the focus this way. Make the same
+checks.
+
+Packet: gtk-text-grab-focus-checks
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktext.c b/gtk/gtktext.c
+index cfee0cb6479a2ff16426074278288bdb458b50e3..eaa9c81275e6dd82cc6ae53457e46d7b6b3de6b7 100644
+--- a/gtk/gtktext.c
++++ b/gtk/gtktext.c
+@@ -3535,6 +3535,9 @@ gtk_text_grab_focus_without_selecting (GtkText *self)
+ {
+   g_return_val_if_fail (GTK_IS_TEXT (self), FALSE);
+ 
++  if (!gtk_widget_can_grab_focus (GTK_WIDGET (self)))
++    return FALSE;
++
+   return GTK_WIDGET_CLASS (gtk_text_parent_class)->grab_focus (GTK_WIDGET (self));
+ }
+ 
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index 3294c5cf3fbe3778ddc565542c4cffd9d3b047b9..246a7db751a883af32702cf8acf0b9785361aa29 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -5151,6 +5151,14 @@ gtk_widget_activate (GtkWidget *widget)
+     return FALSE;
+ }
+ 
++gboolean
++gtk_widget_can_grab_focus (GtkWidget *widget)
++{
++  return gtk_widget_is_sensitive (widget) &&
++         get_effective_can_focus (widget) &&
++         widget->priv->root != NULL;
++}
++
+ /**
+  * gtk_widget_grab_focus:
+  * @widget: a widget
+@@ -5172,9 +5180,7 @@ gtk_widget_grab_focus (GtkWidget *widget)
+ {
+   g_return_val_if_fail (GTK_IS_WIDGET (widget), FALSE);
+ 
+-  if (!gtk_widget_is_sensitive (widget) ||
+-      !get_effective_can_focus (widget) ||
+-      widget->priv->root == NULL)
++  if (!gtk_widget_can_grab_focus (widget))
+     return FALSE;
+ 
+   return GTK_WIDGET_GET_CLASS (widget)->grab_focus (widget);
+diff --git a/gtk/gtkwidgetprivate.h b/gtk/gtkwidgetprivate.h
+index c36819615db81ffbaf154d2b4a868a8cf80fe680..5c6ff4825016fe9ba61a7ac6410a6d026b605473 100644
+--- a/gtk/gtkwidgetprivate.h
++++ b/gtk/gtkwidgetprivate.h
+@@ -355,6 +355,7 @@ void              gtk_widget_remove_surface_transform_changed_callback (GtkWidge
+ gboolean          gtk_widget_can_activate       (GtkWidget *widget);
+ 
+ /* focus vfuncs for non-focusable containers with focusable children */
++gboolean gtk_widget_can_grab_focus   (GtkWidget        *widget);
+ gboolean gtk_widget_grab_focus_child (GtkWidget        *widget);
+ gboolean gtk_widget_focus_child      (GtkWidget        *widget,
+                                       GtkDirectionType  direction);
+diff --git a/testsuite/gtk/entry.c b/testsuite/gtk/entry.c
+index 23ac5cc445444f758e3b83b434ea97eab1623af6..944fbf57dc65c9ec1d73e6713e09b4f2d4b569be 100644
+--- a/testsuite/gtk/entry.c
++++ b/testsuite/gtk/entry.c
+@@ -532,6 +532,33 @@ test_overwrite_mode (void)
+   g_object_unref (entry);
+ }
+ 
++static void
++test_grab_focus_without_selecting (void)
++{
++  GtkWidget *window, *entry;
++
++  entry = gtk_entry_new ();
++  g_object_ref_sink (entry);
++  g_assert_false (gtk_entry_grab_focus_without_selecting (GTK_ENTRY (entry)));
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), entry);
++  gtk_widget_set_can_focus (entry, FALSE);
++  g_assert_false (gtk_entry_grab_focus_without_selecting (GTK_ENTRY (entry)));
++
++  gtk_widget_set_can_focus (entry, TRUE);
++  gtk_widget_set_sensitive (entry, FALSE);
++  g_assert_false (gtk_entry_grab_focus_without_selecting (GTK_ENTRY (entry)));
++  g_assert_null (gtk_root_get_focus (GTK_ROOT (window)));
++
++  gtk_widget_set_sensitive (entry, TRUE);
++  g_assert_true (gtk_entry_grab_focus_without_selecting (GTK_ENTRY (entry)));
++  g_assert_nonnull (gtk_root_get_focus (GTK_ROOT (window)));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (entry);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -547,6 +574,7 @@ main (int   argc,
+   g_test_add_func ("/entry/completion", test_completion);
+   g_test_add_func ("/entry/progress-pulse-step", test_progress_pulse_step);
+   g_test_add_func ("/entry/overwrite-mode", test_overwrite_mode);
++  g_test_add_func ("/entry/grab-focus-without-selecting", test_grab_focus_without_selecting);
+ 
+   return g_test_run();
+ }

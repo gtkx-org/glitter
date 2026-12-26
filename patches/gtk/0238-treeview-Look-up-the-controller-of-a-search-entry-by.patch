@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 19:53:34 +0100
+Subject: [PATCH] treeview: Look up the controller of a search entry by its
+ type
+
+gtk_tree_view_set_search_entry() takes a GtkEntry or a GtkSearchEntry. Use
+the same code to find the key controller when the entry is set, when it is
+replaced and when the tree view goes away.
+
+Packet: gtk-tree-view-search-entry-controller
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtktreeview.c b/gtk/deprecated/gtktreeview.c
+index 2eea58626dfd476396e77b801a7d8a604e9bb5f2..8c8fa89f2ad9df7e8747ca136e932c7a9e8ec5cc 100644
+--- a/gtk/deprecated/gtktreeview.c
++++ b/gtk/deprecated/gtktreeview.c
+@@ -1998,6 +1998,17 @@ gtk_tree_view_free_rbtree (GtkTreeView *tree_view)
+   priv->prelight_node = NULL;
+ }
+ 
++static GtkEventController *
++gtk_tree_view_get_search_entry_controller (GtkTreeView *tree_view)
++{
++  GtkTreeViewPrivate *priv = gtk_tree_view_get_instance_private (tree_view);
++
++  if (GTK_IS_ENTRY (priv->search_entry))
++    return gtk_entry_get_key_controller (GTK_ENTRY (priv->search_entry));
++  else
++    return gtk_search_entry_get_key_controller (GTK_SEARCH_ENTRY (priv->search_entry));
++}
++
+ static void
+ gtk_tree_view_destroy_search_popover (GtkTreeView *tree_view)
+ {
+@@ -2074,17 +2085,11 @@ gtk_tree_view_dispose (GObject *object)
+ 
+   if (priv->search_custom_entry_set)
+     {
+-      GtkEventController *controller;
+-
+       g_signal_handlers_disconnect_by_func (priv->search_entry,
+                                             G_CALLBACK (gtk_tree_view_search_init),
+                                             tree_view);
+ 
+-      if (GTK_IS_ENTRY (priv->search_entry))
+-        controller = gtk_entry_get_key_controller (GTK_ENTRY (priv->search_entry));
+-      else
+-        controller = gtk_search_entry_get_key_controller (GTK_SEARCH_ENTRY (priv->search_entry));
+-      g_signal_handlers_disconnect_by_func (controller,
++      g_signal_handlers_disconnect_by_func (gtk_tree_view_get_search_entry_controller (tree_view),
+                                             G_CALLBACK (gtk_tree_view_search_key_pressed),
+                                             tree_view);
+ 
+@@ -13677,7 +13682,7 @@ gtk_tree_view_set_search_entry (GtkTreeView *tree_view,
+ 	  priv->search_entry_changed_id = 0;
+ 	}
+ 
+-      g_signal_handlers_disconnect_by_func (gtk_entry_get_key_controller (GTK_ENTRY (priv->search_entry)),
++      g_signal_handlers_disconnect_by_func (gtk_tree_view_get_search_entry_controller (tree_view),
+ 					    G_CALLBACK (gtk_tree_view_search_key_pressed),
+ 					    tree_view);
+ 
+@@ -13690,8 +13695,6 @@ gtk_tree_view_set_search_entry (GtkTreeView *tree_view,
+ 
+   if (entry)
+     {
+-      GtkEventController *controller;
+-
+       priv->search_entry = GTK_WIDGET (g_object_ref (entry));
+       priv->search_custom_entry_set = TRUE;
+ 
+@@ -13703,11 +13706,7 @@ gtk_tree_view_set_search_entry (GtkTreeView *tree_view,
+ 			      tree_view);
+ 	}
+ 
+-      if (GTK_IS_ENTRY (entry))
+-        controller = gtk_entry_get_key_controller (GTK_ENTRY (entry));
+-      else
+-        controller = gtk_search_entry_get_key_controller (GTK_SEARCH_ENTRY (entry));
+-      g_signal_connect (controller, "key-pressed",
++      g_signal_connect (gtk_tree_view_get_search_entry_controller (tree_view), "key-pressed",
+                         G_CALLBACK (gtk_tree_view_search_key_pressed), tree_view);
+ 
+       gtk_tree_view_search_init (priv->search_entry, tree_view);
+diff --git a/testsuite/gtk/treeview.c b/testsuite/gtk/treeview.c
+index 69a1b155a5f82be39c71f2d2910014ad1313798c..6605a2b7aa7aebf3610fb0fb5f2f81410662ab12 100644
+--- a/testsuite/gtk/treeview.c
++++ b/testsuite/gtk/treeview.c
+@@ -368,6 +368,26 @@ test_child_node (void)
+   g_object_unref (view);
+ }
+ 
++static void
++test_search_entry_change (void)
++{
++  GtkWidget *view = g_object_ref_sink (gtk_tree_view_new ());
++  GtkWidget *search_entry = g_object_ref_sink (gtk_search_entry_new ());
++  GtkWidget *entry = g_object_ref_sink (gtk_entry_new ());
++
++  gtk_tree_view_set_search_entry (GTK_TREE_VIEW (view), GTK_EDITABLE (search_entry));
++  gtk_tree_view_set_search_entry (GTK_TREE_VIEW (view), GTK_EDITABLE (entry));
++  g_assert_true (gtk_tree_view_get_search_entry (GTK_TREE_VIEW (view)) == GTK_EDITABLE (entry));
++
++  gtk_tree_view_set_search_entry (GTK_TREE_VIEW (view), GTK_EDITABLE (search_entry));
++  gtk_tree_view_set_search_entry (GTK_TREE_VIEW (view), NULL);
++  g_assert_null (gtk_tree_view_get_search_entry (GTK_TREE_VIEW (view)));
++
++  g_object_unref (view);
++  g_object_unref (search_entry);
++  g_object_unref (entry);
++}
++
+ int
+ main (int    argc,
+       char **argv)
+@@ -383,6 +403,7 @@ main (int    argc,
+   g_test_add_func ("/TreeView/selection/count", test_selection_count);
+   g_test_add_func ("/TreeView/selection/empty", test_selection_empty);
+   g_test_add_func ("/TreeView/child-node", test_child_node);
++  g_test_add_func ("/TreeView/search-entry/change", test_search_entry_change);
+ 
+   return g_test_run ();
+ }

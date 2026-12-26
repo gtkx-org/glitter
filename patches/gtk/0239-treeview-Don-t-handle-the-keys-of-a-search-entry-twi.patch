@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 19:53:53 +0100
+Subject: [PATCH] treeview: Don't handle the keys of a search entry twice
+
+The tree view forwards a key that it has no use for to its search entry.
+The keys of an entry that the application set come from that entry already,
+so its controllers and key bindings handled them twice. Escape emitted
+GtkSearchEntry::stop-search twice, for example. Forward only the keys of
+the search popover.
+
+Packet: gtk-tree-view-search-entry-keys
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtktreeview.c b/gtk/deprecated/gtktreeview.c
+index 8c8fa89f2ad9df7e8747ca136e932c7a9e8ec5cc..22849cd9ff6a88c61c1d77a6ef6a76ecac63fed4 100644
+--- a/gtk/deprecated/gtktreeview.c
++++ b/gtk/deprecated/gtktreeview.c
+@@ -13920,7 +13920,7 @@ gtk_tree_view_search_key_pressed (GtkEventControllerKey *key,
+       gdk_source_set_static_name_by_id (priv->typeselect_flush_timeout, "[gtk] gtk_tree_view_search_entry_flush_timeout");
+     }
+ 
+-  if (!retval)
++  if (!retval && !priv->search_custom_entry_set)
+     gtk_event_controller_key_forward (key, priv->search_entry);
+ 
+   return retval;
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index c4f1fe89b84ff735cb0868992e392ca71242c72d..25969124a0cd1ade132fdc16c1f6d02059fb5762 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -104,7 +104,6 @@ tests = [
+   },
+   { 'name': 'treepath' },
+   { 'name': 'treesorter' },
+-  { 'name': 'treeview' },
+   { 'name': 'typename' },
+   { 'name': 'revealer-size' },
+   { 'name': 'widgetorder' },
+@@ -147,6 +146,7 @@ internal_tests = [
+   { 'name': 'bitmask' },
+   { 'name': 'popovermenu' },
+   { 'name': 'searchbar' },
++  { 'name': 'treeview' },
+ ]
+ 
+ is_debug = get_option('buildtype').startswith('debug')
+diff --git a/testsuite/gtk/treeview.c b/testsuite/gtk/treeview.c
+index 6605a2b7aa7aebf3610fb0fb5f2f81410662ab12..125cd82be89d1ef26eb4141a7bd64b522ad6e273 100644
+--- a/testsuite/gtk/treeview.c
++++ b/testsuite/gtk/treeview.c
+@@ -17,6 +17,9 @@
+ 
+ #include <gtk/gtk.h>
+ 
++#include "gdk/gdkeventsprivate.h"
++#include "gtk/gtkprivate.h"
++
+ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+ 
+ static void
+@@ -388,6 +391,53 @@ test_search_entry_change (void)
+   g_object_unref (entry);
+ }
+ 
++static gboolean
++count_key (GtkEventControllerKey *controller,
++           guint                  keyval,
++           guint                  keycode,
++           GdkModifierType        state,
++           int                   *count)
++{
++  (*count)++;
++
++  return GDK_EVENT_PROPAGATE;
++}
++
++static void
++test_search_entry_key (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  GtkWidget *view = gtk_tree_view_new ();
++  GtkWidget *entry = gtk_entry_new ();
++  GtkEventController *controller = gtk_event_controller_key_new ();
++  GdkTranslatedKey key = { .keyval = GDK_KEY_F5 };
++  GdkEvent *event;
++  int count = 0;
++
++  g_signal_connect (controller, "key-pressed", G_CALLBACK (count_key), &count);
++  gtk_widget_add_controller (entry, controller);
++
++  gtk_tree_view_set_search_entry (GTK_TREE_VIEW (view), GTK_EDITABLE (entry));
++  gtk_box_append (GTK_BOX (box), entry);
++  gtk_box_append (GTK_BOX (box), view);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++  while (!gdk_surface_get_mapped (gtk_native_get_surface (GTK_NATIVE (window))))
++    g_main_context_iteration (NULL, TRUE);
++  gtk_widget_grab_focus (entry);
++
++  event = gdk_key_event_new (GDK_KEY_PRESS,
++                             gtk_native_get_surface (GTK_NATIVE (window)), NULL,
++                             GDK_CURRENT_TIME, 0, 0, FALSE, &key, &key, NULL);
++  gtk_main_do_event (event);
++  gdk_event_unref (event);
++
++  g_assert_cmpint (count, ==, 1);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int    argc,
+       char **argv)
+@@ -404,6 +454,7 @@ main (int    argc,
+   g_test_add_func ("/TreeView/selection/empty", test_selection_empty);
+   g_test_add_func ("/TreeView/child-node", test_child_node);
+   g_test_add_func ("/TreeView/search-entry/change", test_search_entry_change);
++  g_test_add_func ("/TreeView/search-entry/key", test_search_entry_key);
+ 
+   return g_test_run ();
+ }
