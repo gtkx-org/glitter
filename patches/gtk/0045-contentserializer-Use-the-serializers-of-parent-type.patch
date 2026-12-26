@@ -8,13 +8,71 @@ holds a texture or a file with the type of the instance, such as
 GdkMemoryTexture or GLocalFile, offered no mime types, so other apps
 could not read it from the clipboard or from a drag.
 
+Use the serializer of a parent type both to offer the mime types and
+to write the value.
+
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1301
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3273
 Packet: gtk-serialize-subtypes
 Forwarded: no
 Applied-Upstream: no
 
+diff --git a/gdk/gdkclipboard.c b/gdk/gdkclipboard.c
+index c413151782b2eb3705d9964d13a33621087619ac..aaaa530e0a0314f110d049b1f763c94a4f38aa5d 100644
+--- a/gdk/gdkclipboard.c
++++ b/gdk/gdkclipboard.c
+@@ -21,7 +21,7 @@
+ #include "gdkclipboardprivate.h"
+ 
+ #include "gdkcontentdeserializer.h"
+-#include "gdkcontentformats.h"
++#include "gdkcontentformatsprivate.h"
+ #include "gdkcontentproviderimpl.h"
+ #include "gdkcontentproviderprivate.h"
+ #include "gdkcontentserializer.h"
+@@ -1051,7 +1051,7 @@ gdk_clipboard_write_async (GdkClipboard        *clipboard,
+                            gpointer             user_data)
+ {
+   GdkClipboardPrivate *priv = gdk_clipboard_get_instance_private (clipboard);
+-  GdkContentFormats *formats, *mime_formats;
++  GdkContentFormats *formats;
+   GTask *task;
+   GType gtype;
+ 
+@@ -1089,9 +1089,7 @@ gdk_clipboard_write_async (GdkClipboard        *clipboard,
+       return;
+     }
+ 
+-  mime_formats = gdk_content_formats_new ((const char *[2]) { mime_type, NULL }, 1);
+-  mime_formats = gdk_content_formats_union_serialize_gtypes (mime_formats);
+-  gtype = gdk_content_formats_match_gtype (formats, mime_formats);
++  gtype = gdk_content_formats_match_serialize_gtype (formats, mime_type);
+   if (gtype != G_TYPE_INVALID)
+     {
+       GValue value = G_VALUE_INIT;
+@@ -1123,7 +1121,6 @@ gdk_clipboard_write_async (GdkClipboard        *clipboard,
+                                _("No compatible formats to transfer clipboard contents."));
+     }
+ 
+-  gdk_content_formats_unref (mime_formats);
+   gdk_content_formats_unref (formats);
+   g_object_unref (task);
+ }
+diff --git a/gdk/gdkcontentformatsprivate.h b/gdk/gdkcontentformatsprivate.h
+index 45576424eb82cc3d59fa819535ac614cf3319001..5466cc701b9de3a7d2e35290d72eb9cc948506a4 100644
+--- a/gdk/gdkcontentformatsprivate.h
++++ b/gdk/gdkcontentformatsprivate.h
+@@ -26,6 +26,8 @@ G_BEGIN_DECLS
+ void gdk_content_init_serializers (void);
+ void gdk_content_init_deserializers (void);
+ 
++GType gdk_content_formats_match_serialize_gtype (const GdkContentFormats *formats,
++                                                 const char              *mime_type);
+ 
+ G_END_DECLS
+ 
 diff --git a/gdk/gdkcontentserializer.c b/gdk/gdkcontentserializer.c
-index f466a000d5a8fcd40f739362a94d9c6aee72fd1c..a07c70acf2bb5b3977ae7e447715058c214851e9 100644
+index f466a000d5a8fcd40f739362a94d9c6aee72fd1c..294ce19ab471ba2ef43a472006b2fb632fe1ffc2 100644
 --- a/gdk/gdkcontentserializer.c
 +++ b/gdk/gdkcontentserializer.c
 @@ -433,6 +433,7 @@ lookup_serializer (const char *mime_type,
@@ -78,3 +136,380 @@ index f466a000d5a8fcd40f739362a94d9c6aee72fd1c..a07c70acf2bb5b3977ae7e447715058c
      }
  
    gdk_content_formats_unref (formats);
+@@ -516,6 +532,44 @@ gdk_content_formats_union_serialize_mime_types (GdkContentFormats *formats)
+   return gdk_content_formats_builder_free_to_formats (builder);
+ }
+ 
++/*< private >
++ * gdk_content_formats_match_serialize_gtype:
++ * @formats: a `GdkContentFormats`
++ * @mime_type: the mime type to serialize to
++ *
++ * Finds the first `GType` in @formats that can be serialized to
++ * @mime_type. Types with a serializer of their own are preferred
++ * over types that use the serializer of a parent type.
++ *
++ * Returns: The matching `GType` or %G_TYPE_INVALID if none.
++ */
++GType
++gdk_content_formats_match_serialize_gtype (const GdkContentFormats *formats,
++                                           const char              *mime_type)
++{
++  const GType *gtypes;
++  gsize i, n_gtypes;
++  GType match = G_TYPE_INVALID;
++
++  gtypes = gdk_content_formats_get_gtypes (formats, &n_gtypes);
++
++  for (i = 0; i < n_gtypes; i++)
++    {
++      Serializer *serializer = lookup_serializer (mime_type, gtypes[i]);
++
++      if (serializer == NULL)
++        continue;
++
++      if (serializer->type == gtypes[i])
++        return gtypes[i];
++
++      if (match == G_TYPE_INVALID)
++        match = gtypes[i];
++    }
++
++  return match;
++}
++
+ static void
+ serialize_not_found (GdkContentSerializer *serializer)
+ {
+diff --git a/gdk/gdkdrag.c b/gdk/gdkdrag.c
+index fa86c5600551d3443bf5f24d12e24ada8dbb6b52..630c7571dc84553c0c7955869378a815e17894df 100644
+--- a/gdk/gdkdrag.c
++++ b/gdk/gdkdrag.c
+@@ -43,7 +43,7 @@
+ #include "gdkdisplay.h"
+ #include "gdksurface.h"
+ #include <glib/gi18n-lib.h>
+-#include "gdkcontentformats.h"
++#include "gdkcontentformatsprivate.h"
+ #include "gdkcontentprovider.h"
+ #include "gdkcontentserializer.h"
+ #include "gdkcursor.h"
+@@ -542,7 +542,7 @@ gdk_drag_write_async (GdkDrag             *drag,
+                       gpointer             user_data)
+ {
+   GdkDragPrivate *priv = gdk_drag_get_instance_private (drag);
+-  GdkContentFormats *formats, *mime_formats;
++  GdkContentFormats *formats;
+   GTask *task;
+   GType gtype;
+ 
+@@ -572,9 +572,7 @@ gdk_drag_write_async (GdkDrag             *drag,
+       return;
+     }
+ 
+-  mime_formats = gdk_content_formats_new ((const char *[2]) { mime_type, NULL }, 1);
+-  mime_formats = gdk_content_formats_union_serialize_gtypes (mime_formats);
+-  gtype = gdk_content_formats_match_gtype (formats, mime_formats);
++  gtype = gdk_content_formats_match_serialize_gtype (formats, mime_type);
+   if (gtype != G_TYPE_INVALID)
+     {
+       GValue value = G_VALUE_INIT;
+@@ -606,7 +604,6 @@ gdk_drag_write_async (GdkDrag             *drag,
+                                _("No compatible formats to transfer clipboard contents."));
+     }
+ 
+-  gdk_content_formats_unref (mime_formats);
+   gdk_content_formats_unref (formats);
+   g_object_unref (task);
+ }
+diff --git a/testsuite/gdk/clipboard.c b/testsuite/gdk/clipboard.c
+index 8d0e891781c8afb263c4fd9e2a4985d53273e94b..f4729630163cfd0ca29657919b8908f3302dfaca 100644
+--- a/testsuite/gdk/clipboard.c
++++ b/testsuite/gdk/clipboard.c
+@@ -439,6 +439,117 @@ test_clipboard_buffer_to_string (void)
+   g_object_unref (buffer);
+ }
+ 
++static void
++stream_received (GObject      *source,
++                 GAsyncResult *res,
++                 gpointer      data)
++{
++  GInputStream **stream = data;
++  GError *error = NULL;
++
++  *stream = gdk_clipboard_read_finish (GDK_CLIPBOARD (source), res, NULL, &error);
++  g_assert_no_error (error);
++
++  g_main_context_wakeup (NULL);
++}
++
++static void
++splice_done (GObject      *source,
++             GAsyncResult *res,
++             gpointer      data)
++{
++  gboolean *done = data;
++  GError *error = NULL;
++
++  g_output_stream_splice_finish (G_OUTPUT_STREAM (source), res, &error);
++  g_assert_no_error (error);
++
++  *done = TRUE;
++
++  g_main_context_wakeup (NULL);
++}
++
++static GBytes *
++copy_with_instance_type (gpointer    object,
++                         const char *mime_type)
++{
++  GdkClipboard *clipboard;
++  GValue value = G_VALUE_INIT;
++  GInputStream *stream = NULL;
++  GOutputStream *out;
++  gboolean done = FALSE;
++  GBytes *bytes;
++
++  clipboard = gdk_display_get_clipboard (gdk_display_get_default ());
++
++  g_value_init (&value, G_OBJECT_TYPE (object));
++  g_value_set_object (&value, object);
++  gdk_clipboard_set_value (clipboard, &value);
++  g_value_unset (&value);
++
++  g_assert_true (gdk_content_formats_contain_mime_type (gdk_clipboard_get_formats (clipboard), mime_type));
++
++  gdk_clipboard_read_async (clipboard, (const char *[2]) { mime_type, NULL },
++                            G_PRIORITY_DEFAULT, NULL, stream_received, &stream);
++
++  while (stream == NULL)
++    g_main_context_iteration (NULL, TRUE);
++
++  out = g_memory_output_stream_new_resizable ();
++  g_output_stream_splice_async (out, stream,
++                                G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE | G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET,
++                                G_PRIORITY_DEFAULT, NULL, splice_done, &done);
++
++  while (!done)
++    g_main_context_iteration (NULL, TRUE);
++
++  bytes = g_memory_output_stream_steal_as_bytes (G_MEMORY_OUTPUT_STREAM (out));
++
++  g_object_unref (out);
++  g_object_unref (stream);
++
++  return bytes;
++}
++
++static void
++test_clipboard_texture_subtype (void)
++{
++  char *filename;
++  GdkTexture *texture, *result;
++  GBytes *bytes;
++  GError *error = NULL;
++
++  filename = g_test_build_filename (G_TEST_DIST, "clipboard-data", "image.png", NULL);
++  texture = gdk_texture_new_from_filename (filename, &error);
++  g_assert_no_error (error);
++
++  bytes = copy_with_instance_type (texture, "image/png");
++  result = gdk_texture_new_from_bytes (bytes, &error);
++  g_assert_no_error (error);
++  compare_textures (texture, result);
++
++  g_bytes_unref (bytes);
++  g_object_unref (result);
++  g_object_unref (texture);
++  g_free (filename);
++}
++
++static void
++test_clipboard_file_subtype (void)
++{
++  const char *uri = "file:///etc/passwd\r\n";
++  GFile *file;
++  GBytes *bytes;
++
++  file = g_file_new_for_path ("/etc/passwd");
++
++  bytes = copy_with_instance_type (file, "text/uri-list");
++  g_assert_cmpmem (g_bytes_get_data (bytes, NULL), g_bytes_get_size (bytes), uri, strlen (uri));
++
++  g_bytes_unref (bytes);
++  g_object_unref (file);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -455,6 +566,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/clipboard/files", test_clipboard_files);
+   g_test_add_func ("/clipboard/string-to-buffer", test_clipboard_string_to_buffer);
+   g_test_add_func ("/clipboard/buffer-to-string", test_clipboard_buffer_to_string);
++  g_test_add_func ("/clipboard/texture-subtype", test_clipboard_texture_subtype);
++  g_test_add_func ("/clipboard/file-subtype", test_clipboard_file_subtype);
+ 
+   return g_test_run ();
+ }
+diff --git a/testsuite/gdk/drag.c b/testsuite/gdk/drag.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..f533299fb423d86c22e999e9b6de761b6cfe281f
+--- /dev/null
++++ b/testsuite/gdk/drag.c
+@@ -0,0 +1,142 @@
++#include <gtk.h>
++
++#include "gdk/gdkdragprivate.h"
++
++typedef GdkDrag TestDrag;
++typedef GdkDragClass TestDragClass;
++
++static GType test_drag_get_type (void);
++
++G_DEFINE_TYPE (TestDrag, test_drag, GDK_TYPE_DRAG)
++
++static void
++test_drag_class_init (TestDragClass *klass)
++{
++}
++
++static void
++test_drag_init (TestDrag *drag)
++{
++}
++
++static void
++write_done (GObject      *source,
++            GAsyncResult *res,
++            gpointer      data)
++{
++  gboolean *done = data;
++  GError *error = NULL;
++
++  gdk_drag_write_finish (GDK_DRAG (source), res, &error);
++  g_assert_no_error (error);
++
++  *done = TRUE;
++
++  g_main_context_wakeup (NULL);
++}
++
++static GBytes *
++drag_with_instance_type (gpointer    object,
++                         const char *mime_type)
++{
++  GdkDisplay *display = gdk_display_get_default ();
++  GdkSurface *surface;
++  GdkContentProvider *content;
++  GdkDrag *drag;
++  GValue value = G_VALUE_INIT;
++  GOutputStream *stream;
++  gboolean done = FALSE;
++  GBytes *bytes;
++
++  g_value_init (&value, G_OBJECT_TYPE (object));
++  g_value_set_object (&value, object);
++  content = gdk_content_provider_new_for_value (&value);
++  g_value_unset (&value);
++
++  surface = gdk_surface_new_toplevel (display);
++  drag = g_object_new (test_drag_get_type (),
++                       "device", gdk_seat_get_pointer (gdk_display_get_default_seat (display)),
++                       "content", content,
++                       "surface", surface,
++                       NULL);
++
++  stream = g_memory_output_stream_new_resizable ();
++  gdk_drag_write_async (drag, g_intern_string (mime_type), stream,
++                        G_PRIORITY_DEFAULT, NULL, write_done, &done);
++
++  while (!done)
++    g_main_context_iteration (NULL, TRUE);
++
++  g_output_stream_close (stream, NULL, NULL);
++  bytes = g_memory_output_stream_steal_as_bytes (G_MEMORY_OUTPUT_STREAM (stream));
++
++  g_object_unref (stream);
++  g_object_unref (drag);
++  g_object_unref (content);
++  gdk_surface_destroy (surface);
++
++  return bytes;
++}
++
++static void
++test_drag_texture_subtype (void)
++{
++  char *filename;
++  GdkTexture *texture, *result;
++  GBytes *bytes;
++  GError *error = NULL;
++
++  if (gdk_display_get_default_seat (gdk_display_get_default ()) == NULL)
++    {
++      g_test_skip ("a drag needs a seat");
++      return;
++    }
++
++  filename = g_test_build_filename (G_TEST_DIST, "clipboard-data", "image.png", NULL);
++  texture = gdk_texture_new_from_filename (filename, &error);
++  g_assert_no_error (error);
++
++  bytes = drag_with_instance_type (texture, "image/png");
++  result = gdk_texture_new_from_bytes (bytes, &error);
++  g_assert_no_error (error);
++  g_assert_cmpint (gdk_texture_get_width (result), ==, gdk_texture_get_width (texture));
++  g_assert_cmpint (gdk_texture_get_height (result), ==, gdk_texture_get_height (texture));
++
++  g_bytes_unref (bytes);
++  g_object_unref (result);
++  g_object_unref (texture);
++  g_free (filename);
++}
++
++static void
++test_drag_file_subtype (void)
++{
++  const char *uri = "file:///etc/passwd\r\n";
++  GFile *file;
++  GBytes *bytes;
++
++  if (gdk_display_get_default_seat (gdk_display_get_default ()) == NULL)
++    {
++      g_test_skip ("a drag needs a seat");
++      return;
++    }
++
++  file = g_file_new_for_path ("/etc/passwd");
++
++  bytes = drag_with_instance_type (file, "text/uri-list");
++  g_assert_cmpmem (g_bytes_get_data (bytes, NULL), g_bytes_get_size (bytes), uri, strlen (uri));
++
++  g_bytes_unref (bytes);
++  g_object_unref (file);
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/drag/texture-subtype", test_drag_texture_subtype);
++  g_test_add_func ("/drag/file-subtype", test_drag_file_subtype);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gdk/meson.build b/testsuite/gdk/meson.build
+index 3c567055c9ddbb049142d612ec28b25fbc37690e..7ea21b1fac8de6f25a5468b87303f1f6e37a9194 100644
+--- a/testsuite/gdk/meson.build
++++ b/testsuite/gdk/meson.build
+@@ -76,6 +76,7 @@ endforeach
+ internal_tests = [
+   { 'name': 'colorstate-internal' },
+   { 'name': 'dihedral' },
++  { 'name': 'drag' },
+   { 'name': 'image' },
+   { 'name': 'memorytexture', 'sources': [ 'gdktestutils.c' ] },
+   { 'name': 'mipmap', 'sources': [ 'gdktestutils.c' ] },

@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 12:33:24 +0100
+Subject: [PATCH] drag: Release the device
+
+GdkDrag takes a reference to its device, as it does to its surface.
+Release both when the drag is finalized, as GdkDrop does.
+
+Test included.
+
+Packet: gdk-drag-device-reference
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/gdkdrag.c b/gdk/gdkdrag.c
+index 630c7571dc84553c0c7955869378a815e17894df..8c3cc9f9316b193636a4bed79061626a08cc13ad 100644
+--- a/gdk/gdkdrag.c
++++ b/gdk/gdkdrag.c
+@@ -347,6 +347,7 @@ gdk_drag_finalize (GObject *object)
+   g_clear_object (&priv->content);
+   g_clear_pointer (&priv->formats, gdk_content_formats_unref);
+ 
++  g_clear_object (&priv->device);
+   g_clear_object (&priv->surface);
+ 
+   G_OBJECT_CLASS (gdk_drag_parent_class)->finalize (object);
+diff --git a/testsuite/gdk/drag.c b/testsuite/gdk/drag.c
+index f533299fb423d86c22e999e9b6de761b6cfe281f..cefe356d774682dcfad263248a39447c3480cb01 100644
+--- a/testsuite/gdk/drag.c
++++ b/testsuite/gdk/drag.c
+@@ -130,6 +130,42 @@ test_drag_file_subtype (void)
+   g_object_unref (file);
+ }
+ 
++static void
++test_drag_device (void)
++{
++  GdkDisplay *display = gdk_display_get_default ();
++  GdkSeat *seat = gdk_display_get_default_seat (display);
++  GdkDevice *device;
++  GdkSurface *surface;
++  GdkContentProvider *content;
++  GdkDrag *drag;
++  guint ref_count;
++
++  if (seat == NULL)
++    {
++      g_test_skip ("a drag needs a seat");
++      return;
++    }
++
++  device = gdk_seat_get_pointer (seat);
++  surface = gdk_surface_new_toplevel (display);
++  content = gdk_content_provider_new_typed (G_TYPE_STRING, "text");
++  ref_count = G_OBJECT (device)->ref_count;
++
++  drag = g_object_new (test_drag_get_type (),
++                       "device", device,
++                       "content", content,
++                       "surface", surface,
++                       NULL);
++  g_assert_true (gdk_drag_get_device (drag) == device);
++  g_assert_finalize_object (drag);
++
++  g_assert_cmpuint (G_OBJECT (device)->ref_count, ==, ref_count);
++
++  g_object_unref (content);
++  gdk_surface_destroy (surface);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -137,6 +173,7 @@ main (int argc, char *argv[])
+ 
+   g_test_add_func ("/drag/texture-subtype", test_drag_texture_subtype);
+   g_test_add_func ("/drag/file-subtype", test_drag_file_subtype);
++  g_test_add_func ("/drag/device", test_drag_device);
+ 
+   return g_test_run ();
+ }

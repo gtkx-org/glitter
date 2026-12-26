@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 11:22:54 +0100
+Subject: [PATCH] windowhandle: Leave a press on a drag source to the drag
+
+GtkDragSource waits a moment after the press before it begins a drag, to
+tell it from a click. In a header bar, a pointer that moved far enough
+in that time began to move the window, which then ended the gesture of
+the drag source. Let the window handle wait while a drag source of the
+pressed widget does.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3275
+Packet: gtk-drag-source-moves-window
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwindowhandle.c b/gtk/gtkwindowhandle.c
+index e77f6307a2668c9c9134189e66cc36615e160079..8f4b886a2aac3a6269875884c0509b6566dbf40a 100644
+--- a/gtk/gtkwindowhandle.c
++++ b/gtk/gtkwindowhandle.c
+@@ -434,6 +434,9 @@ drag_gesture_update_cb (GtkGestureDrag  *gesture,
+       GtkNative *native;
+       GdkSurface *surface;
+ 
++      if (gtk_drag_source_is_waiting (GTK_GESTURE (gesture)))
++        return;
++
+       gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+ 
+       gtk_gesture_drag_get_start_point (gesture, &start_x, &start_y);
+diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
+index 88cbfc1a9ec468b461c9c359c9ee9c2c03992b86..232b9cd3050d179b20b250d4d266b720aa0db90b 100644
+--- a/testsuite/gtk/gestures.c
++++ b/testsuite/gtk/gestures.c
+@@ -1628,6 +1628,57 @@ test_drag_item_with_rubberband (void)
+   g_object_unref (source);
+ }
+ 
++static void
++test_drag_in_window_handle (gconstpointer data)
++{
++  gboolean quick = GPOINTER_TO_INT (data);
++  GtkWidget *window, *handle, *child;
++  GtkGesture *source;
++  graphene_point_t point;
++  double x, y;
++  gboolean done = FALSE;
++  int n_prepared = 0;
++
++  source = GTK_GESTURE (gtk_drag_source_new ());
++  g_signal_connect (source, "prepare", G_CALLBACK (count_prepare), &n_prepared);
++  child = gtk_label_new ("Child");
++  gtk_widget_add_controller (child, GTK_EVENT_CONTROLLER (source));
++  handle = gtk_window_handle_new ();
++  gtk_window_handle_set_child (GTK_WINDOW_HANDLE (handle), child);
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 200, 200);
++  gtk_window_set_child (GTK_WINDOW (window), handle);
++  show_toplevel (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  g_assert_true (gtk_widget_compute_point (child, window, &GRAPHENE_POINT_INIT (10, 10), &point));
++
++  gtk_native_get_surface_transform (GTK_NATIVE (window), &x, &y);
++
++  point_update (&mouse_state, window, x + point.x, y + point.y);
++  point_press (&mouse_state, window, 1);
++
++  /* The window handle leaves the press to the source while it can still become a drag */
++  if (quick)
++    {
++      point_update (&mouse_state, window, x + point.x + 60, y + point.y + 60);
++      g_assert_cmpint (n_prepared, ==, 0);
++      g_assert_cmpint (gtk_gesture_get_sequence_state (source, NULL), ==, GTK_EVENT_SEQUENCE_NONE);
++    }
++
++  g_timeout_add_once (300, set_done, &done);
++  while (!done)
++    g_main_context_iteration (NULL, TRUE);
++
++  /* The source refuses the drag, so the window handle claims the press to move the window */
++  point_update (&mouse_state, window, x + point.x + 61, y + point.y + 61);
++  g_assert_cmpint (n_prepared, ==, 1);
++  g_assert_cmpint (gtk_gesture_get_sequence_state (source, NULL), ==, GTK_EVENT_SEQUENCE_DENIED);
++
++  point_release (&mouse_state, 1);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1643,6 +1694,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/gestures/claim/late-capture", test_late_claim_capture);
+   g_test_add_func ("/gestures/group", test_group);
+   g_test_add_func ("/gestures/drag/item-with-rubberband", test_drag_item_with_rubberband);
++  g_test_add_data_func ("/gestures/drag/in-window-handle/quick", GINT_TO_POINTER (TRUE), test_drag_in_window_handle);
++  g_test_add_data_func ("/gestures/drag/in-window-handle/slow", GINT_TO_POINTER (FALSE), test_drag_in_window_handle);
+ #if 0
+   g_test_add_func ("/gestures/grabs/gestures-outside-grab", test_gestures_outside_grab);
+   g_test_add_func ("/gestures/grabs/gestures-inside-grab", test_gestures_inside_grab);

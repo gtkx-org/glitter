@@ -7,43 +7,52 @@ A dropdown is labelled by its button content. When that content has no
 text, computing the name stopped there with an empty name, and the label
 that the application had set was ignored.
 
-Only stop at a labelled-by or described-by relation that adds text.
+Only stop at a labelled-by or described-by relation that adds text, or
+that leads back to a widget whose text is being read. A spin button that
+is labelled by the box around it is one: its value is not part of its
+name.
 
-Test included.
+Tests included.
 
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1867
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1947
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3280
 Packet: gtk-dropdown-label-ignored
 Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtkatcontext.c b/gtk/gtkatcontext.c
-index 0fd549f9e41ebc15ee7930240c395bcca85d7464..869cf0e9ab8efb59159f4526d2ea124a3e7c38f2 100644
+index 0fd549f9e41ebc15ee7930240c395bcca85d7464..c9d900acbf6d4e946a38631c16cdd91051a6cf06 100644
 --- a/gtk/gtkatcontext.c
 +++ b/gtk/gtkatcontext.c
-@@ -1486,6 +1486,7 @@ gtk_at_context_get_text_accumulate (GtkATContext          *self,
+@@ -1486,6 +1486,8 @@ gtk_at_context_get_text_accumulate (GtkATContext          *self,
            value = gtk_accessible_attribute_set_get_value (self->relations, relation);
  
            GList *list = gtk_reference_list_accessible_value_get (value);
 +          gsize len = res->len;
++          gboolean visited = FALSE;
  
            for (GList *l = list; l != NULL; l = l->next)
              {
-@@ -1501,7 +1502,8 @@ gtk_at_context_get_text_accumulate (GtkATContext          *self,
+@@ -1499,9 +1501,12 @@ gtk_at_context_get_text_accumulate (GtkATContext          *self,
+ 
+                   g_object_unref (rel_context);
                  }
++              else
++                visited = TRUE;
              }
  
 -          return;
-+          if (res->len > len)
++          if (visited || res->len > len)
 +            return;
          }
  
        /* Step 2.C */
 diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
-index c4832ab6c25464265afb3a3c2d54fa46c1eb6cd7..823819164db96f9236a30461a26f8074e162dd89 100644
+index c4832ab6c25464265afb3a3c2d54fa46c1eb6cd7..1ff358d90f61ad387009a6d63d69cf088c9ac063 100644
 --- a/testsuite/a11y/names.c
 +++ b/testsuite/a11y/names.c
-@@ -207,6 +207,35 @@ test_name_range (void)
+@@ -207,6 +207,69 @@ test_name_range (void)
    gtk_window_destroy (GTK_WINDOW (window));
  }
  
@@ -76,14 +85,49 @@ index c4832ab6c25464265afb3a3c2d54fa46c1eb6cd7..823819164db96f9236a30461a26f8074
 +  gtk_window_destroy (GTK_WINDOW (window));
 +}
 +
++static void
++test_name_labelled_by_parent (void)
++{
++  GtkWidget *window, *box, *spin;
++  GtkATContext *context;
++  char *name;
++
++  spin = gtk_spin_button_new_with_range (0, 10, 1);
++  box = g_object_new (GTK_TYPE_BOX,
++                      "accessible-role", GTK_ACCESSIBLE_ROLE_GROUP,
++                      NULL);
++  gtk_box_append (GTK_BOX (box), gtk_label_new ("label"));
++  gtk_box_append (GTK_BOX (box), spin);
++  gtk_accessible_update_relation (GTK_ACCESSIBLE (spin),
++                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY, box, NULL,
++                                  -1);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++
++  context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (spin));
++
++  /* The value of the spin button is part of the box, but not of its label */
++  name = gtk_at_context_get_name (context);
++  g_assert_cmpstr (name, ==, "label");
++
++  g_free (name);
++
++  g_object_unref (context);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
  int
  main (int argc, char *argv[])
  {
-@@ -218,6 +247,7 @@ main (int argc, char *argv[])
+@@ -218,6 +281,8 @@ main (int argc, char *argv[])
    g_test_add_func ("/a11y/name/label", test_name_label);
    g_test_add_func ("/a11y/name/prohibited", test_name_prohibited);
    g_test_add_func ("/a11y/name/range", test_name_range);
 +  g_test_add_func ("/a11y/name/dropdown", test_name_dropdown);
++  g_test_add_func ("/a11y/name/labelled-by-parent", test_name_labelled_by_parent);
  
    return g_test_run ();
  }

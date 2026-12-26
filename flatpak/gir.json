@@ -4,11 +4,15 @@
   "build-commands": [
     "meson setup build -Dintrospection=enabled -Dtests=false -Dman-pages=disabled -Ddocumentation=false -Dsysprof=disabled",
     "ninja -C build -j ${FLATPAK_BUILDER_N_JOBS}",
+    "meson setup build/gdk-pixbuf gdk-pixbuf -Dintrospection=enabled -Dtests=false -Dinstalled_tests=false -Dman=false -Dgtk_doc=false -Dpng=disabled -Djpeg=disabled -Dtiff=disabled -Dothers=disabled -Dgio_sniffing=false",
+    "ninja -C build/gdk-pixbuf -j ${FLATPAK_BUILDER_N_JOBS}",
     "find build -name '*.gir' -exec install -D -m 644 -t ${FLATPAK_DEST}/share/gir-1.0 {} +"
   ],
   "cleanup": ["*"],
   "sources": [
     { "type": "archive", "library": "glib-headers" },
-    { "type": "patch", "library": "glib-headers" }
+    { "type": "patch", "library": "glib-headers" },
+    { "type": "archive", "library": "gdk-pixbuf", "dest": "gdk-pixbuf" },
+    { "type": "patch", "library": "gdk-pixbuf", "dest": "gdk-pixbuf" }
   ]
 }

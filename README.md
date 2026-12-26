@@ -26,7 +26,7 @@ A single executable, such as one from `bun build --compile`, cannot hold the lib
 
 Flathub requires an application to build its libraries from source. `glitter-<version>-flatpak.tar.xz` holds modules for a [Flatpak manifest](https://docs.flatpak.org/en/latest/manifests.html#modules) that build the patched libraries into `/app`, on the GNOME runtime of the same GNOME version. The dynamic linker looks there before it looks in the runtime, so the application does not need `glitter.node`.
 
-Unpack the archive beside the manifest as `glitter`, and list `glitter/glitter.json` before the modules that use GTK. Add `glitter/gtksourceview.json`, `glitter/vte.json` and `glitter/libshumate.json` after it if the application uses GtkSourceView, VTE or libshumate, and `glitter/gir.json` if your build generates bindings from GIR files: it builds those of the GLib that Glitter is built against, and nothing of it stays in the application.
+Unpack the archive beside the manifest as `glitter`, and list `glitter/glitter.json` before the modules that use GTK. Add `glitter/gtksourceview.json`, `glitter/vte.json` and `glitter/libshumate.json` after it if the application uses GtkSourceView, VTE or libshumate, and `glitter/gir.json` if your build generates bindings from GIR files: it builds those of the GLib and gdk-pixbuf that Glitter is built against, and nothing of it stays in the application.
 
 `flatpak/` describes the modules. A `library` in it is a name in `sources.json` or a folder in `patches/`. `pango-flatpak` is the version of Pango in the runtime, whose other libraries use the copy in `/app` too.
 

@@ -5,7 +5,7 @@ set -euo pipefail
 libraries=$(realpath "$1")
 shift
 cd "$(dirname "$0")"
-[ $# -gt 0 ] || set -- list-scroll popover-focus menu-key submenu-selected submenu-rest item-drag
+[ $# -gt 0 ] || set -- list-scroll popover-focus menu-key submenu-selected submenu-rest item-drag header-drag
 
 in_mutter() {
   dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1024x768 -- \

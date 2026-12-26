@@ -15,10 +15,10 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
-index deeb1639348fd814bfcee227a04e144143b5eedc..3ba2af7bc00f6abee84a5b0ca80ac93867258372 100644
+index ec0ff5b23301027e4251ff3fed7f50ccaefd121d..40f33b4aa3bdd2323d410eba0224dcf0391fe7f0 100644
 --- a/gtk/gtklistbase.c
 +++ b/gtk/gtklistbase.c
-@@ -80,6 +80,8 @@ struct _GtkListBasePrivate
+@@ -79,6 +79,8 @@ struct _GtkListBasePrivate
    double anchor_align_across;
    GtkPackType anchor_side_along;
    GtkPackType anchor_side_across;
@@ -27,7 +27,7 @@ index deeb1639348fd814bfcee227a04e144143b5eedc..3ba2af7bc00f6abee84a5b0ca80ac938
    /* the item to scroll to once the list has a size */
    GtkListItemTracker *pending_scroll;
    GtkScrollInfo *pending_scroll_info;
-@@ -2229,6 +2231,7 @@ gtk_list_base_update_adjustments (GtkListBase *self)
+@@ -2196,6 +2198,7 @@ gtk_list_base_update_adjustments (GtkListBase *self)
      {
        value_across = 0;
        value_along = 0;
@@ -35,7 +35,7 @@ index deeb1639348fd814bfcee227a04e144143b5eedc..3ba2af7bc00f6abee84a5b0ca80ac938
      }
    else
      {
-@@ -2244,6 +2247,8 @@ gtk_list_base_update_adjustments (GtkListBase *self)
+@@ -2211,6 +2214,8 @@ gtk_list_base_update_adjustments (GtkListBase *self)
              value_along += area.height;
            value_across -= priv->anchor_align_across * page_across;
            value_along -= priv->anchor_align_along * page_along;
@@ -44,7 +44,7 @@ index deeb1639348fd814bfcee227a04e144143b5eedc..3ba2af7bc00f6abee84a5b0ca80ac938
          }
        else
          {
-@@ -2447,6 +2452,7 @@ gtk_list_base_set_anchor (GtkListBase *self,
+@@ -2414,6 +2419,7 @@ gtk_list_base_set_anchor (GtkListBase *self,
    priv->anchor_side_across = anchor_side_across;
    priv->anchor_align_along = anchor_align_along;
    priv->anchor_side_along = anchor_side_along;
@@ -52,7 +52,7 @@ index deeb1639348fd814bfcee227a04e144143b5eedc..3ba2af7bc00f6abee84a5b0ca80ac938
  
    gtk_widget_queue_allocate (GTK_WIDGET (self));
  }
-@@ -2479,6 +2485,7 @@ gtk_list_base_set_anchor_max_widgets (GtkListBase *self,
+@@ -2446,6 +2452,7 @@ gtk_list_base_set_anchor_max_widgets (GtkListBase *self,
                                        guint        n_above_below)
  {
    GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
@@ -60,7 +60,7 @@ index deeb1639348fd814bfcee227a04e144143b5eedc..3ba2af7bc00f6abee84a5b0ca80ac938
  
    priv->center_widgets = n_center;
    priv->above_below_widgets = n_above_below;
-@@ -2489,6 +2496,7 @@ gtk_list_base_set_anchor_max_widgets (GtkListBase *self,
+@@ -2456,6 +2463,7 @@ gtk_list_base_set_anchor_max_widgets (GtkListBase *self,
                              priv->anchor_side_across,
                              priv->anchor_align_along,
                              priv->anchor_side_along);
@@ -68,7 +68,7 @@ index deeb1639348fd814bfcee227a04e144143b5eedc..3ba2af7bc00f6abee84a5b0ca80ac938
  }
  
  GtkSelectionModel *
-@@ -2516,6 +2524,7 @@ gtk_list_base_set_model (GtkListBase       *self,
+@@ -2483,6 +2491,7 @@ gtk_list_base_set_model (GtkListBase       *self,
        priv->model = g_object_ref (model);
        gtk_list_item_manager_set_model (priv->item_manager, model);
        gtk_list_base_set_anchor (self, 0, 0.0, GTK_PACK_START, 0.0, GTK_PACK_START);
