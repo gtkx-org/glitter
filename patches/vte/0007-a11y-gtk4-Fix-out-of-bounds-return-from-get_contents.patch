@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Luk=C3=A1=C5=A1=20Tyrychtr?= <ltyrycht@redhat.com>
+Date: Thu, 29 Oct 2026 15:17:43 +0100
+Subject: [PATCH] a11y: gtk4: Fix out-of-bounds return from get_contents_at
+
+Previously, we clamped anything higher than n_chars to it and
+then returned the whole text.
+
+Return empty text in these invalid cases instead.
+
+Bug: https://gitlab.gnome.org/GNOME/vte/-/work_items/2974
+Forwarded: not-needed
+Applied-Upstream: main, commit:39dc6648b29eaf17df52333340416a1d6dce00a0
+
+diff --git a/src/vteaccess-gtk4.cc b/src/vteaccess-gtk4.cc
+index ff89a9d62fc5703b7562eb106ffa51c65bdf7438..b055a48d86e0d37db889adbd930242db3e049e2f 100644
+--- a/src/vteaccess-gtk4.cc
++++ b/src/vteaccess-gtk4.cc
+@@ -450,16 +450,13 @@ vte_accessible_text_get_contents_at (GtkAccessibleText            *accessible,
+ 
+         contents = &state->contents[state->contents_flip];
+ 
+-        if (contents->string == nullptr) {
++        if (contents->string == nullptr ||
++            offset >= contents->n_chars) {
+                 *start = 0;
+                 *end = 0;
+                 return nullptr;
+         }
+ 
+-        if (offset > contents->n_chars) {
+-                offset = contents->n_chars;
+-        }
+-
+         switch (granularity) {
+         case GTK_ACCESSIBLE_TEXT_GRANULARITY_CHARACTER: {
+                 *start = offset;
+@@ -468,7 +465,6 @@ vte_accessible_text_get_contents_at (GtkAccessibleText            *accessible,
+         }
+ 
+         case GTK_ACCESSIBLE_TEXT_GRANULARITY_LINE: {
+-                guint char_offset = *char_positions_index (&contents->characters, offset);
+                 guint line;
+ 
+                 for (line = 0;
