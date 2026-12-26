@@ -1,0 +1,18 @@
+{
+  "name": "gtksourceview",
+  "buildsystem": "meson",
+  "config-opts": [
+    "--buildtype=release",
+    "--optimization=2",
+    "-Dintrospection=enabled",
+    "-Dvapi=false",
+    "-Ddocumentation=false",
+    "-Dbuild-testsuite=false",
+    "-Dsysprof=false"
+  ],
+  "cleanup": ["/include", "/lib/pkgconfig", "/share/gir-1.0", "/share/icons/hicolor/icon-theme.cache"],
+  "sources": [
+    { "type": "archive", "library": "gtksourceview" },
+    { "type": "patch", "library": "gtksourceview" }
+  ]
+}

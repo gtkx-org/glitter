@@ -9,6 +9,7 @@ media code as a module and load it when a media file is first created.
 Without it, GtkMediaFile reports that it has no media support.
 
 Forwarded: not-needed
+Flatpak: not-needed
 
 diff --git a/gtk/gtkmediafile.c b/gtk/gtkmediafile.c
 index 228e19838e440abfb6747ba91cf49f8cee02cb75..1bd791634ebdb6db51b6664798ca7bc56dd1fd96 100644

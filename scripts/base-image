@@ -11,6 +11,7 @@ declare -A references=(
   [alma8]=docker.io/library/almalinux:8
   [alma9]=docker.io/library/almalinux:9
   [alma10]=docker.io/library/almalinux:10
+  [gnome50]=ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
 )
 
 for name in "$@"; do

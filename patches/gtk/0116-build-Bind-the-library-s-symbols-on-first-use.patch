@@ -9,6 +9,7 @@ opens it after GTK, because Glitter opens GTK first, so don't bind the calls
 when GTK is opened.
 
 Forwarded: not-needed
+Flatpak: not-needed
 
 diff --git a/meson.build b/meson.build
 index 272fdbfc7d946c9dd5e134280ff9ed7582020996..14fa4de5868086e4b879ddf34ee16f2e5caf4f6a 100644

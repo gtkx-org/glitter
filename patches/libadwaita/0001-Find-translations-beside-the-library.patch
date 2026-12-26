@@ -8,6 +8,7 @@ with. Glitter is installed inside each application, so look beside the
 loaded library.
 
 Forwarded: not-needed
+Flatpak: not-needed
 
 diff --git a/src/adw-main.c b/src/adw-main.c
 index 0acd82c2686e607e1048ab1ad91db37af86328b2..6251d00b77b7983dc27b23c33744d37e6088f52c 100644

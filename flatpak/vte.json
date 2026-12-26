@@ -1,0 +1,20 @@
+{
+  "name": "vte",
+  "buildsystem": "meson",
+  "config-opts": [
+    "--buildtype=release",
+    "--optimization=2",
+    "-Dgtk3=false",
+    "-Dgir=true",
+    "-Dvapi=false",
+    "-Ddocs=false",
+    "-Dapp=false",
+    "-Dglade=false",
+    "-Dterminfo=false"
+  ],
+  "cleanup": ["/etc", "/include", "/lib/pkgconfig", "/lib/systemd", "/libexec", "/share/gir-1.0"],
+  "sources": [
+    { "type": "archive", "library": "vte" },
+    { "type": "patch", "library": "vte" }
+  ]
+}

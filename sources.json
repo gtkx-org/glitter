@@ -87,6 +87,11 @@
       "COPYING"
     ]
   },
+  "pango-flatpak": {
+    "version": "1.57.1",
+    "url": "https://download.gnome.org/sources/pango/1.57/pango-1.57.1.tar.xz",
+    "sha256": "e65d6d117080dc3aeeb7d8b4b3b518f7383aa2e6cfce23117c623cd624764c2f"
+  },
   "harfbuzz": {
     "version": "14.1.0",
     "url": "https://github.com/harfbuzz/harfbuzz/releases/download/14.1.0/harfbuzz-14.1.0.tar.xz",
@@ -304,5 +309,15 @@
     "version": "1.24.12",
     "url": "https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.24.12.tar.xz",
     "sha256": "3d386af3d1dbd1a06c74a6251250c269b481e703f0e3255ba89ef6c1e063afea"
+  },
+  "sassc": {
+    "version": "3.6.2",
+    "url": "https://github.com/sass/sassc/archive/3.6.2/sassc-3.6.2.tar.gz",
+    "sha256": "608dc9002b45a91d11ed59e352469ecc05e4f58fc1259fc9a9f5b8f0f8348a03"
+  },
+  "libsass": {
+    "version": "3.6.6",
+    "url": "https://github.com/sass/libsass/archive/3.6.6/libsass-3.6.6.tar.gz",
+    "sha256": "11f0bb3709a4f20285507419d7618f3877a425c0131ea8df40fe6196129df15d"
   }
 }

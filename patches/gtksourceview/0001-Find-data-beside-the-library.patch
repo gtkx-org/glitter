@@ -8,6 +8,7 @@ schema in the prefix it was configured with. Glitter is installed inside
 each application, so look beside the loaded library.
 
 Forwarded: not-needed
+Flatpak: not-needed
 
 diff --git a/gtksourceview/gtksourceinit.c b/gtksourceview/gtksourceinit.c
 index c1b7b4b81a6ee0b2b7b84523d52da83e9b73155f..795e3f07ce24599a22d26d1eea6c5ffaa14f77da 100644

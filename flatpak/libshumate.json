@@ -1,0 +1,25 @@
+{
+  "name": "libshumate",
+  "buildsystem": "meson",
+  "config-opts": [
+    "--buildtype=release",
+    "--optimization=2",
+    "-Dgir=true",
+    "-Dvapi=false",
+    "-Dgtk_doc=false",
+    "-Dsysprof=disabled"
+  ],
+  "cleanup": ["/include", "/lib/pkgconfig", "/share/gir-1.0"],
+  "modules": [
+    {
+      "name": "protobuf-c",
+      "config-opts": ["--disable-protoc", "--disable-static"],
+      "cleanup": ["/include", "/lib/pkgconfig", "*.la"],
+      "sources": [{ "type": "archive", "library": "protobuf-c" }]
+    }
+  ],
+  "sources": [
+    { "type": "archive", "library": "libshumate" },
+    { "type": "patch", "library": "libshumate" }
+  ]
+}

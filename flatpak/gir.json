@@ -1,0 +1,11 @@
+{
+  "name": "glitter-gir",
+  "buildsystem": "simple",
+  "build-commands": [
+    "meson setup build -Dintrospection=enabled -Dtests=false -Dman-pages=disabled -Ddocumentation=false -Dsysprof=disabled",
+    "ninja -C build -j ${FLATPAK_BUILDER_N_JOBS}",
+    "find build -name '*.gir' -exec install -D -m 644 -t ${FLATPAK_DEST}/share/gir-1.0 {} +"
+  ],
+  "cleanup": ["*"],
+  "sources": [{ "type": "archive", "library": "glib-headers" }]
+}

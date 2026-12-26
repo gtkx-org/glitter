@@ -8,6 +8,7 @@ was configured with. Glitter is installed inside each application, so
 take the prefix from the path of the loaded library.
 
 Forwarded: not-needed
+Flatpak: not-needed
 
 diff --git a/gtk/gtkprivate.c b/gtk/gtkprivate.c
 index 85799235c87d89f3d39c12884d8fba20ae6352fb..d9de1868d237316094197dd5d1139d050f9952d8 100644

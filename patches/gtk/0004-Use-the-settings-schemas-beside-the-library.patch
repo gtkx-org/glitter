@@ -8,6 +8,7 @@ none, or those of an older GTK. Look the schemas up beside the loaded
 library first.
 
 Forwarded: not-needed
+Flatpak: not-needed
 
 diff --git a/gtk/gtkcolorchooserwidget.c b/gtk/gtkcolorchooserwidget.c
 index 382f143c839953497023b065deb81e74b6553b50..ef55b8872218ace2091b6114139ff7133f4fafb4 100644
