@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 02:56:26 +0100
+Subject: [PATCH] lib: Find translations beside the library
+
+VTE looks for its translations in the prefix it was configured with.
+Glitter is installed inside each application, so look beside the loaded
+library.
+
+Forwarded: not-needed
+
+diff --git a/meson.build b/meson.build
+index 76d59f0e2e976354afdb73880954cf1f6f6089b3..287fe2f0b40046167eda55ec1e6765f19ad94740 100644
+--- a/meson.build
++++ b/meson.build
+@@ -297,6 +297,7 @@ endforeach
+ 
+ # Check for functions
+ 
++libdl_dep = cxx.find_library('dl', required: false)
+ libm_dep = cxx.find_library('m')
+ 
+ # Note that we cannot use compiler.has_function() due to
+diff --git a/src/meson.build b/src/meson.build
+index ac1df21f16f2a0c789d7b09142cdde0a72f031e7..dd2c5fbf1b808db2825fe81a49db35e899b34f21 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -353,6 +353,7 @@ libvte_common_deps = libvte_common_public_deps + [
+   gnutls_dep,
+   icu_dep,
+   pcre2_dep,
++  libdl_dep,
+   libm_dep,
+   liblz4_dep,
+   pthreads_dep,
+diff --git a/src/vtegtk.cc b/src/vtegtk.cc
+index 0a37ea30794285cd70366806af93e4c38f4cd18b..a4f89f34e8c61ab0764b0ae6aa49602be605f70f 100644
+--- a/src/vtegtk.cc
++++ b/src/vtegtk.cc
+@@ -35,6 +35,7 @@
+ #include <exception>
+ #include <stdexcept>
+ 
++#include <dlfcn.h>
+ #include <pwd.h>
+ 
+ #if __has_include(<locale.h>)
+@@ -1263,6 +1264,19 @@ catch (...)
+         vte::log_exception();
+ }
+ 
++/* The translations are beside the loaded library, not in the configured prefix. */
++static vte::glib::StringPtr
++get_localedir()
++{
++        auto info = Dl_info{};
++        if (dladdr(reinterpret_cast<void*>(&get_localedir), &info) == 0 ||
++            !g_path_is_absolute(info.dli_fname))
++                return vte::glib::take_string(g_strdup(LOCALEDIR));
++
++        auto const libdir = vte::glib::take_string(g_path_get_dirname(info.dli_fname));
++        return vte::glib::take_string(g_canonicalize_filename("../share/locale", libdir.get()));
++}
++
+ static void
+ vte_terminal_class_init(VteTerminalClass *klass)
+ {
+@@ -1272,7 +1286,7 @@ vte_terminal_class_init(VteTerminalClass *klass)
+ 	_VTE_DEBUG_IF (vte::debug::category::UPDATES) gdk_window_set_debug_updates(TRUE);
+ #endif
+ 
+-	bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
++	bindtextdomain(GETTEXT_PACKAGE, get_localedir().get());
+ 	bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
+ 
+ 	auto gobject_class = G_OBJECT_CLASS(klass);

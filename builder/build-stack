@@ -69,6 +69,11 @@ build_libjpeg-turbo() {
   make -C /work/build/libjpeg-turbo -j "$jobs" install
 }
 
+build_lz4() {
+  unpack lz4
+  make -C /work/src/lz4/lib -j "$jobs" install PREFIX=$deps BUILD_SHARED=no
+}
+
 # GLib is the system's, not Glitter's, outside of its own libraries
 glib_options=(
   -Dtests=false -Dman-pages=disabled -Ddocumentation=false -Dsysprof=disabled -Dselinux=enabled -Dlibmount=enabled
@@ -147,6 +152,11 @@ build_gtksourceview() {
   with_meson gtksourceview gtksourceview $prefix -Dintrospection=enabled -Dvapi=false -Ddocumentation=false \
     -Dbuild-testsuite=false -Dsysprof=false -Dc_link_args=-Wl,--exclude-libs,libxml2.a:libpcre2-8.a
 }
+# Without ICU, whose soname changes with every release, a terminal supports only UTF-8
+build_vte() {
+  with_meson vte vte $prefix -Dgtk3=false -Dgir=true -Dvapi=false -Ddocs=false -Dapp=false -Dglade=false -Dterminfo=false \
+    -Dicu=false -Dcpp_link_args=-Wl,--exclude-libs,liblz4.a:libpcre2-8.a:libsimdutf.a:libfmt.a
+}
 
 build_loader() {
   local version
@@ -156,9 +166,9 @@ build_loader() {
 }
 
 all=(
-  libffi pcre2 libxml2 libyaml libjpeg-turbo tiff freetype fribidi pixman glib-headers-bootstrap gobject-introspection
+  libffi pcre2 libxml2 libyaml lz4 libjpeg-turbo tiff freetype fribidi pixman glib-headers-bootstrap gobject-introspection
   glib-headers glib wayland wayland-protocols fontconfig harfbuzz graphene gdk-pixbuf cairo pango gstreamer
-  gst-plugins-base gst-plugins-bad gtk libxmlb appstream libadwaita gtksourceview loader
+  gst-plugins-base gst-plugins-bad gtk libxmlb appstream libadwaita gtksourceview vte loader
 )
 [ $# -gt 0 ] || set -- "${all[@]}"
 mkdir -p /work/logs

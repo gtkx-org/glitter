@@ -56,7 +56,7 @@ cp -r $prefix/share/gtk-4.0/emoji "$root/share/gtk-4.0/"
 (cd $prefix/share && find locale \( -name gtk40.mo -o -name libadwaita.mo \) -exec cp --parents {} "$root/share/" \;)
 
 cp /glitter/VERSION /glitter/depends.json "$root/"
-mapfile -t components < <(jq -r 'to_entries[] | select(.value.license) | .key' /glitter/sources.json | grep -vx gtksourceview)
+mapfile -t components < <(jq -r 'to_entries[] | select(.value.license) | .key' /glitter/sources.json | grep -vxE 'gtksourceview|vte|lz4')
 write_notice "$root" NOTICE "Glitter $version contains the free software below, in part modified. The license texts are in licenses/.
 
 GTK, libadwaita, GLib, Pango, Cairo, FriBidi, AppStream and libxmlb are covered by the GNU Lesser General Public
@@ -66,25 +66,39 @@ License. You may replace the libraries in lib/ with modified versions of your ow
 mkdir "/work/stage/$name-gir"
 cp $deps/share/gir-1.0/*.gir $prefix/share/gir-1.0/*.gir "/work/stage/$name-gir/"
 
-# An optional library is unpacked over the main archive, so its files are named after it, except for the licenses
-optional=/work/stage/$name-gtksourceview
-mkdir -p "$optional/lib/girepository-1.0" "$optional/share/gir-1.0"
-cp -L $prefix/lib/libgtksourceview-5.so.0 "$optional/lib/"
-strip --strip-unneeded "$optional/lib/libgtksourceview-5.so.0"
-cp $prefix/lib/girepository-1.0/GtkSource-5.typelib "$optional/lib/girepository-1.0/"
-mv "/work/stage/$name-gir/GtkSource-5.gir" "$optional/share/gir-1.0/"
-cp -r $prefix/share/gtksourceview-5 "$optional/share/"
-(cd $prefix/share && cp --parents icons/hicolor/scalable/actions/*.svg "$optional/share/")
-(cd $prefix/share && find locale -name gtksourceview-5.mo -exec cp --parents {} "$optional/share/" \;)
-cp /glitter/depends-gtksourceview.json "$optional/"
-write_notice "$optional" NOTICE-gtksourceview "GtkSourceView in Glitter $version contains the free software below, in part modified. The license texts are in licenses/.
+# stage_optional <library> <file> <namespace> <text domain> <introduction> <component>...: stage a library that has an
+# archive of its own. It is unpacked over the main archive, so its files are named after it, except for the licenses.
+stage_optional() {
+  local library=$1 file=$2 namespace=$3 domain=$4 introduction=$5 folder=/work/stage/$name-$1
+  shift 5
+  mkdir -p "$folder/lib/girepository-1.0" "$folder/share/gir-1.0"
+  cp -L "$prefix/lib/$file" "$folder/lib/"
+  strip --strip-unneeded "$folder/lib/$file"
+  cp "$prefix/lib/girepository-1.0/$namespace.typelib" "$folder/lib/girepository-1.0/"
+  mv "/work/stage/$name-gir/$namespace.gir" "$folder/share/gir-1.0/"
+  (cd $prefix/share && find locale -name "$domain.mo" -exec cp --parents {} "$folder/share/" \;)
+  cp "/glitter/depends-$library.json" "$folder/"
+  write_notice "$folder" "NOTICE-$library" "$introduction" "$library" "$@"
+}
+
+stage_optional gtksourceview libgtksourceview-5.so.0 GtkSource-5 gtksourceview-5 "GtkSourceView in Glitter $version contains the free software below, in part modified. The license texts are in licenses/.
 
 GtkSourceView is covered by the GNU Lesser General Public License. You may replace the library in lib/ with a modified
-version of your own." gtksourceview libxml2 pcre2
+version of your own." libxml2 pcre2
+cp -r $prefix/share/gtksourceview-5 "/work/stage/$name-gtksourceview/share/"
+(cd $prefix/share && cp --parents icons/hicolor/scalable/actions/*.svg "/work/stage/$name-gtksourceview/share/")
+
+stage_optional vte libvte-2.91-gtk4.so.0 Vte-3.91 vte-2.91 "VTE in Glitter $version contains the free software below, in part modified. The license texts are in licenses/.
+
+It is built without ICU, so a terminal supports only UTF-8: vte_terminal_set_encoding() fails for any other encoding,
+and vte_get_encodings() lists none.
+
+VTE is covered by the GNU Lesser General Public License, version 3. You may replace the library in lib/ with a modified
+version of your own. The sources of fmt, simdutf and fast_float, which it contains, are in VTE's source archive." lz4 pcre2
 
 chmod -R u=rwX,go=rX /work/stage
 cd /work/stage
-for folder in "$name" "$name-gir" "$name-gtksourceview"; do
+for folder in "$name" "$name-gir" "$name-gtksourceview" "$name-vte"; do
   tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:?}" --owner=0 --group=0 --numeric-owner -cJf "/work/dist/$folder.tar.xz" "$folder"
   (cd /work/dist && sha256sum "$folder.tar.xz" > "$folder.tar.xz.sha256")
 done

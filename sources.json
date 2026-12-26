@@ -32,6 +32,23 @@
       "COPYING"
     ]
   },
+  "vte": {
+    "version": "0.84.3",
+    "url": "https://download.gnome.org/sources/vte/0.84/vte-0.84.3.tar.xz",
+    "sha256": "eb3cfccf16d394956ab3f339115aa20b0c736ffbd279daf980a660deb70f985d",
+    "git": "https://gitlab.gnome.org/GNOME/vte.git",
+    "tag": "0.84.3",
+    "license": "LGPL-3.0-or-later AND CC-BY-4.0 AND X11 AND MIT AND BSL-1.0",
+    "licenseFiles": [
+      "COPYING.LGPL3",
+      "COPYING.GPL3",
+      "COPYING.CC-BY-4-0",
+      "COPYING.XTERM",
+      "subprojects/fmt/LICENSE",
+      "subprojects/simdutf/LICENSE-MIT",
+      "subprojects/fast_float/LICENSE-BOOST"
+    ]
+  },
   "glib": {
     "version": "2.88.4",
     "url": "https://download.gnome.org/sources/glib/2.88/glib-2.88.4.tar.xz",
@@ -205,6 +222,15 @@
     "license": "BSD-3-Clause WITH PCRE2-exception",
     "licenseFiles": [
       "LICENCE.md"
+    ]
+  },
+  "lz4": {
+    "version": "1.12.0",
+    "url": "https://github.com/lz4/lz4/releases/download/v1.12.0/lz4-1.12.0.tar.gz",
+    "sha256": "90da509d3f0e5d4c6457ab1046a32c986a8e0785ab899086df1cffbcc2220954",
+    "license": "BSD-2-Clause",
+    "licenseFiles": [
+      "lib/LICENSE"
     ]
   },
   "libjpeg-turbo": {
