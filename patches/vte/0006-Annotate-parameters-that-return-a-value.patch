@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 02:56:26 +0100
+Subject: [PATCH] Annotate parameters that return a value
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1645
+Packet: vte-annotations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/vtegtk.cc b/src/vtegtk.cc
+index 34b0a16dc2a985c9d258537f6881b0e93848d4bf..3e9da9773054d9135e463a8958b4b85838a0ef41 100644
+--- a/src/vtegtk.cc
++++ b/src/vtegtk.cc
+@@ -7863,8 +7863,8 @@ catch (...)
+ /**
+  * vte_event_context_get_coordinates:
+  * @context: the #VteEventContext
+- * @x: (nullable): location to store the X coordinate
+- * @y: (nullable): location to store the Y coordinate
++ * @x: (out) (optional): location to store the X coordinate
++ * @y: (out) (optional): location to store the Y coordinate
+  *
+  * Returns: %TRUE if the event has coordinates attached
+  *   that are within the terminal, with @x and @y filled in;
+diff --git a/src/vteuuid.cc b/src/vteuuid.cc
+index 71eb8829083f32a77aee50e416f8e04695d1d1f7..bb007951ea0d714e6a3dfb8e2060167caa167a25 100644
+--- a/src/vteuuid.cc
++++ b/src/vteuuid.cc
+@@ -226,7 +226,7 @@ catch (...)
+  * vte_uuid_free_to_string:
+  * @uuid: (transfer full): a #VteUuid
+  * @fmt: a #VteUuidFormat
+- * @len: (optional): a location to store the length of the returned string, or %NULL
++ * @len: (out) (optional): a location to store the length of the returned string, or %NULL
+  *
+  * Frees @uuid and returns its string representation, see
+  * vte_uuid_to_string() for more information.

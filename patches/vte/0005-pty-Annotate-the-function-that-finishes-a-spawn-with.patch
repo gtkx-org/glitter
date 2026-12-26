@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 02:56:26 +0100
+Subject: [PATCH] pty: Annotate the function that finishes a spawn with
+ descriptors
+
+The scanner looks for a function with the same name, which does not exist.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1321
+Packet: vte-pty-spawn-with-fds-finish-func
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/vtepty.cc b/src/vtepty.cc
+index 7302501647e71b92b0c0474f0280ba8b9d04bbdb..292e2f6a04095e97a6bcf86722c6da0e92f70b32 100644
+--- a/src/vtepty.cc
++++ b/src/vtepty.cc
+@@ -718,7 +718,7 @@ _vte_pty_check_envv(char const* const* strv) noexcept
+ }
+ 
+ /**
+- * vte_pty_spawn_with_fds_async:
++ * vte_pty_spawn_with_fds_async: (finish-func spawn_finish)
+  * @pty: a #VtePty
+  * @working_directory: (allow-none): the name of a directory the command should start
+  *   in, or %NULL to use the current working directory
