@@ -1,0 +1,26 @@
+#!/bin/bash
+# archive-flatpak: write the modules that build the patched libraries in a Flatpak, with their patches, to dist/
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+name=glitter-$(cat VERSION)-flatpak
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p dist "$stage/$name"
+
+patches=$(grep -rL '^Flatpak: not-needed$' patches | sort | jq -Rn '[inputs]')
+for module in flatpak/*.json; do
+  jq --slurpfile sources sources.json --argjson patches "$patches" '
+    walk(
+      if type == "object" and has("library") then
+        .library as $library | del(.library) + (
+          if .type == "archive" then $sources[0][$library] | { url, sha256 }
+          else { paths: ($patches | map(select(startswith("patches/\($library)/")))) } end
+        )
+      else . end
+    )' "$module" > "$stage/$name/${module#*/}"
+done
+jq -r '.. | .paths? // empty | .[]' "$stage/$name"/*.json | xargs cp --parents -t "$stage/$name"
+tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX \
+  -cJf "dist/$name.tar.xz" -C "$stage" "$name"
+(cd dist && sha256sum "$name.tar.xz" > "$name.tar.xz.sha256")

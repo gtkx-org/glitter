@@ -1,0 +1,16 @@
+#!/bin/bash
+# flatpak: build the modules of the Flatpak archive on the GNOME runtime, install them with a small application and run it
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+scripts/base-image gnome50
+rm -rf build/flatpak/source
+mkdir -p build/flatpak/source/glitter
+tar xf "dist/glitter-$(cat VERSION)-flatpak.tar.xz" -C build/flatpak/source/glitter --strip-components 1
+cp test/flatpak.json test/flatpak.js build/flatpak/source/
+podman run --rm --name glitter-flatpak --privileged --volume "$PWD/build/flatpak:/work" --env JOBS="${JOBS:-6}" \
+  --workdir /work localhost/glitter-base-gnome50 bash -c '
+    flatpak-builder --jobs="$JOBS" --disable-rofiles-fuse --force-clean --install --state-dir=state app source/flatpak.json &&
+      dbus-run-session -- xvfb-run --auto-servernum \
+        flatpak run --env=GSK_RENDERER=cairo --env=G_DEBUG=fatal-criticals --env=GTK_IM_MODULE=ibus org.gtkx.GlitterTest
+  '

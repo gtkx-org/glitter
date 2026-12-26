@@ -22,6 +22,14 @@ A single executable, such as one from `bun build --compile`, cannot hold the lib
 
 `glitter.node` keeps the symbols of the libraries local. If your application looks up GTK's functions by name in the whole process, for example for the signal handlers in a `GtkBuilder` file, open `libgtk-4.so.1` again with `RTLD_GLOBAL`. Open gtk4-layer-shell with `RTLD_GLOBAL` too, after `glitter.node` and before that.
 
+## Building in a Flatpak
+
+Flathub requires an application to build its libraries from source. `glitter-<version>-flatpak.tar.xz` holds modules for a [Flatpak manifest](https://docs.flatpak.org/en/latest/manifests.html#modules) that build the patched libraries into `/app`, on the GNOME runtime of the same GNOME version. The dynamic linker looks there before it looks in the runtime, so the application does not need `glitter.node`.
+
+Unpack the archive beside the manifest as `glitter`, and list `glitter/glitter.json` before the modules that use GTK. Add `glitter/gtksourceview.json`, `glitter/vte.json` and `glitter/libshumate.json` after it if the application uses GtkSourceView, VTE or libshumate, and `glitter/gir.json` if your build generates bindings from GIR files: it builds those of the GLib that Glitter is built against, and nothing of it stays in the application.
+
+`flatpak/` describes the modules. A `library` in it is a name in `sources.json` or a folder in `patches/`. `pango-flatpak` is the version of Pango in the runtime, whose other libraries use the copy in `/app` too.
+
 ## Building
 
 You need Podman, Git, `jq` and `curl`, and Node.js for the test of the loader.
@@ -30,6 +38,7 @@ You need Podman, Git, `jq` and `curl`, and Node.js for the test of the loader.
 scripts/build                 # everything, from clean
 scripts/build gtk libadwaita  # only these components, after a complete build
 scripts/archive-sources       # the sources of the committed release
+scripts/archive-flatpak       # the modules for a Flatpak
 ```
 
 The archives are written to `dist/`, each with its SHA-256 file:
@@ -37,13 +46,14 @@ The archives are written to `dist/`, each with its SHA-256 file:
 - `glitter-<version>-linux-<arch>.tar.xz` is what an application carries.
 - `glitter-<version>-linux-<arch>-gtksourceview.tar.xz` adds GtkSourceView to it, `glitter-<version>-linux-<arch>-vte.tar.xz` adds VTE and `glitter-<version>-linux-<arch>-libshumate.tar.xz` adds libshumate. The GIR file is in `share/gir-1.0` and the typelib in `lib/girepository-1.0`, and an application needs neither to run.
 - `glitter-<version>-linux-<arch>-gir.tar.xz` holds the GIR files of the main archive to generate bindings from.
+- `glitter-<version>-flatpak.tar.xz` holds the modules for a Flatpak, with their patches.
 - `glitter-<version>-sources.tar` holds the exact sources, patches and scripts. Publish it with every release, because the LGPL requires it.
 
 The build uses six jobs. Set `JOBS` to change that. The log of each component is in `build/logs/`.
 
 ## Releases
 
-Every push is built and tested for x86-64 and arm64. To release, set `VERSION`, merge, and push a tag with that version: the workflow publishes the archives of both architectures and the sources as a GitHub release.
+Every push is built and tested for x86-64 and arm64. To release, set `VERSION`, merge, and push a tag with that version: the workflow publishes the archives of both architectures, the modules for a Flatpak and the sources as a GitHub release.
 
 ## Testing
 
@@ -53,6 +63,7 @@ test/loader                       # the loader's choices and the system's librar
 test/pointer                      # lists and menus with a pointer and a keyboard, in a headless Mutter or Sway on Debian 13
 test/install build/test           # install and run the package on every supported distribution
 test/install build/test debian12  # or only on some
+test/flatpak                      # build the modules for a Flatpak on the GNOME runtime and run a program on them
 ```
 
 `test/pointer` runs the programs in `test/programs`, or only those you name. To run them with a GTK build on your own system, give its library folder to `test/programs/run`.
@@ -81,6 +92,7 @@ End the message of every commit with these fields, which follow [DEP-3](https://
 | `Packet` | the folder that holds the reproduction and the upstream draft |
 | `Bug` | the upstream issue, if there is one |
 | `Forwarded` | the upstream merge request, `no`, or `not-needed` for a patch that only Glitter needs |
+| `Flatpak` | `not-needed` for a patch that a library in `/app` does not need because `glitter.node` does not load it, so the modules for a Flatpak leave it out |
 | `Applied-Upstream` | `no`, or the release or branch and the commit |
 
 To patch another library, add its `git` repository and `tag` to `sources.json`.
@@ -91,8 +103,9 @@ To patch another library, add its `git` repository and `tag` to `sources.json`.
 2. Run `scripts/import-patches <library>`. When a patch conflicts, resolve it in `src/<library>` and run `git am --continue`, or `git am --skip` when `Applied-Upstream` says that the release has it.
 3. Run `scripts/export-patches <library>`.
 4. Compare the versions that GTK's `meson.build` requires with `loader/groups.def` and `sources.json`, and those of libshumate with `loader/libshumate.def`.
-5. Set `VERSION` to the GNOME release and our own counter, such as `50.1`.
-6. Build and run every test.
+5. For a new GNOME release, change the runtime in `test/flatpak.json`, `test/flatpak` and `scripts/base-image`, and `pango-flatpak` in `sources.json` to the Pango of that runtime.
+6. Set `VERSION` to the GNOME release and our own counter, such as `50.1`.
+7. Build and run every test.
 
 ## License
 

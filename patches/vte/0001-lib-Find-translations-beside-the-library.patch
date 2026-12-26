@@ -8,6 +8,7 @@ Glitter is installed inside each application, so look beside the loaded
 library.
 
 Forwarded: not-needed
+Flatpak: not-needed
 
 diff --git a/meson.build b/meson.build
 index 76d59f0e2e976354afdb73880954cf1f6f6089b3..287fe2f0b40046167eda55ec1e6765f19ad94740 100644

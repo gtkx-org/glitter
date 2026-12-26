@@ -68,11 +68,13 @@ jobs:
           path: cache
           key: sources-${{ hashFiles('sources.json') }}
       - name: Archive the sources
-        run: scripts/archive-sources
+        run: scripts/archive-sources && scripts/archive-flatpak
+      - name: Build the modules for a Flatpak and run a program on them
+        run: JOBS=$(nproc) test/flatpak
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: glitter-sources
-          path: dist/glitter-*-sources.tar*
+          path: dist/glitter-*
           if-no-files-found: error
 
   release:

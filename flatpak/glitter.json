@@ -1,0 +1,89 @@
+{
+  "name": "glitter",
+  "buildsystem": "simple",
+  "build-commands": [],
+  "modules": [
+    {
+      "name": "sassc",
+      "buildsystem": "simple",
+      "build-commands": [
+        "make -j${FLATPAK_BUILDER_N_JOBS} SASS_LIBSASS_PATH=${PWD}/libsass",
+        "install -D bin/sassc ${FLATPAK_DEST}/bin/sassc"
+      ],
+      "cleanup": ["*"],
+      "sources": [
+        { "type": "archive", "library": "sassc" },
+        { "type": "archive", "library": "libsass", "dest": "libsass" }
+      ]
+    },
+    {
+      "name": "pango",
+      "buildsystem": "meson",
+      "config-opts": [
+        "--buildtype=release",
+        "--optimization=2",
+        "-Dintrospection=enabled",
+        "-Dbuild-testsuite=false",
+        "-Dbuild-examples=false",
+        "-Dman-pages=false",
+        "-Dsysprof=disabled"
+      ],
+      "cleanup": ["/bin", "/include", "/lib/pkgconfig", "/share/gir-1.0"],
+      "sources": [
+        { "type": "archive", "library": "pango-flatpak" },
+        { "type": "patch", "library": "pango" }
+      ]
+    },
+    {
+      "name": "gtk",
+      "buildsystem": "meson",
+      "config-opts": [
+        "--buildtype=release",
+        "--optimization=2",
+        "-Dintrospection=enabled",
+        "-Dvulkan=enabled",
+        "-Dmedia-gstreamer=enabled",
+        "-Dprint-cups=enabled",
+        "-Dbuild-demos=false",
+        "-Dbuild-testsuite=false",
+        "-Dbuild-examples=false",
+        "-Dbuild-tests=false",
+        "-Dcolord=disabled",
+        "-Dtracker=disabled",
+        "-Dsysprof=disabled"
+      ],
+      "cleanup": [
+        "/bin",
+        "/include",
+        "/lib/pkgconfig",
+        "/share/bash-completion",
+        "/share/gettext",
+        "/share/gir-1.0",
+        "/share/gtk-4.0/valgrind",
+        "/share/mime"
+      ],
+      "sources": [
+        { "type": "archive", "library": "gtk" },
+        { "type": "patch", "library": "gtk" }
+      ]
+    },
+    {
+      "name": "libadwaita",
+      "buildsystem": "meson",
+      "config-opts": [
+        "--buildtype=release",
+        "--optimization=2",
+        "-Dintrospection=enabled",
+        "-Dvapi=false",
+        "-Ddocumentation=false",
+        "-Dtests=false",
+        "-Dexamples=false"
+      ],
+      "cleanup": ["/bin", "/include", "/lib/pkgconfig", "/share/gir-1.0"],
+      "sources": [
+        { "type": "archive", "library": "libadwaita" },
+        { "type": "patch", "library": "libadwaita" }
+      ]
+    }
+  ]
+}
