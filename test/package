@@ -1,5 +1,5 @@
 #!/bin/bash
-# package: build a deb and an rpm of the test application with the newest archive's files in build/test
+# package: build a deb and an rpm of the test application with the newest archives' files in build/test
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -13,11 +13,15 @@ podman run --rm --name glitter-package --security-opt label=disable --volume "$P
     case $(uname -m) in x86_64) export ARCH=amd64 archive=x64 ;; aarch64) export ARCH=arm64 archive=arm64 ;; esac
 
     rm -rf /work/test && mkdir -p $STAGE/glitter
-    tar xf "/glitter/dist/glitter-$VERSION-linux-$archive.tar.xz" -C $STAGE/glitter --strip-components=1
-    export DEPENDS=$(jq -c . $STAGE/glitter/depends.json)
+    for library in "" -gtksourceview; do
+      tar xf "/glitter/dist/glitter-$VERSION-linux-$archive$library.tar.xz" -C $STAGE/glitter --strip-components=1
+    done
+    export DEPENDS=$(jq -cs "def lists: {depends: (map(.depends) | add), recommends: (map(.recommends) | add)};
+      {deb: (map(.deb) | lists), rpm: (map(.rpm) | lists)}" $STAGE/glitter/depends*.json)
+    cp /glitter/test/probe.lang $STAGE/
     gcc -Wall -Werror -o $STAGE/probe /glitter/test/probe.c -ldl
     gcc -Wall -Werror -Wno-deprecated-declarations -shared -fPIC -o $STAGE/window.so /glitter/test/window.c \
-      $(pkg-config --cflags --libs libadwaita-1) -Wl,--allow-shlib-undefined
+      $(pkg-config --cflags --libs libadwaita-1 gtksourceview-5) -Wl,--allow-shlib-undefined
     gcc -Wall -Werror -shared -fPIC -o $STAGE/system.so /glitter/test/system.c $(pkg-config --cflags --libs gtk4) -ldl \
       -Wl,--allow-shlib-undefined
     envsubst < /glitter/test/nfpm.yaml > /work/test/nfpm.yaml

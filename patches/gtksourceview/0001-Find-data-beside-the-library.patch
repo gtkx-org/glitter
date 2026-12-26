@@ -1,0 +1,192 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:02:48 +0100
+Subject: [PATCH] Find data beside the library
+
+GtkSourceView looks for its translations, icons, font and language
+schema in the prefix it was configured with. Glitter is installed inside
+each application, so look beside the loaded library.
+
+Forwarded: not-needed
+
+diff --git a/gtksourceview/gtksourceinit.c b/gtksourceview/gtksourceinit.c
+index c1b7b4b81a6ee0b2b7b84523d52da83e9b73155f..795e3f07ce24599a22d26d1eea6c5ffaa14f77da 100644
+--- a/gtksourceview/gtksourceinit.c
++++ b/gtksourceview/gtksourceinit.c
+@@ -148,7 +148,7 @@ get_locale_dir (void)
+ #elif defined (OS_OSX)
+ 	locale_dir = dirs_os_x_get_locale_dir ();
+ #else
+-	locale_dir = g_build_filename (DATADIR, "locale", NULL);
++	locale_dir = g_build_filename (_gtk_source_utils_get_datadir (), "locale", NULL);
+ #endif
+ 
+ 	return locale_dir;
+@@ -180,6 +180,7 @@ gtk_source_init (void)
+ 	{
+ 		GdkDisplay *display;
+ 		gchar *locale_dir;
++		gchar *icon_dir;
+ 
+ 		locale_dir = get_locale_dir ();
+ 		bindtextdomain (GETTEXT_PACKAGE, locale_dir);
+@@ -251,7 +252,9 @@ gtk_source_init (void)
+ 
+ 			/* Add path to internal scalable icons */
+ 			icon_theme = gtk_icon_theme_get_for_display (display);
+-			gtk_icon_theme_add_search_path (icon_theme, HICOLORDIR);
++			icon_dir = g_build_filename (_gtk_source_utils_get_datadir (), "icons", NULL);
++			gtk_icon_theme_add_search_path (icon_theme, icon_dir);
++			g_free (icon_dir);
+ 		}
+ 
+ 		done = TRUE;
+diff --git a/gtksourceview/gtksourcelanguagemanager.c b/gtksourceview/gtksourcelanguagemanager.c
+index eb827d442645d8b8198780462250aee3747d9049..aff5492b4eef965a03a27fcab728cea8b583c6a3 100644
+--- a/gtksourceview/gtksourcelanguagemanager.c
++++ b/gtksourceview/gtksourcelanguagemanager.c
+@@ -45,7 +45,6 @@
+ #define RNG_SCHEMA_FILE          "language2.rng"
+ #define LANGUAGE_DIR             "language-specs"
+ #define LANG_FILE_SUFFIX         ".lang"
+-#define FALLBACK_RNG_SCHEMA_FILE PACKAGE_DATADIR "/language-specs/" RNG_SCHEMA_FILE
+ 
+ enum {
+ 	PROP_0,
+@@ -68,7 +67,7 @@ struct _GtkSourceLanguageManager
+ 
+ static GtkSourceLanguageManager *default_instance;
+ static GParamSpec *properties[N_PROPS];
+-static const char *default_rng_file = FALLBACK_RNG_SCHEMA_FILE;
++static const char *default_rng_file;
+ 
+ G_DEFINE_TYPE (GtkSourceLanguageManager, gtk_source_language_manager, G_TYPE_OBJECT)
+ 
+@@ -374,14 +373,7 @@ gtk_source_language_manager_get_search_path (GtkSourceLanguageManager *lm)
+ void
+ _gtk_source_language_manager_set_rng_file (const char *rng_file)
+ {
+-	if (rng_file == NULL)
+-	{
+-		default_rng_file = FALLBACK_RNG_SCHEMA_FILE;
+-	}
+-	else
+-	{
+-		default_rng_file = g_intern_string (rng_file);
+-	}
++	default_rng_file = g_intern_string (rng_file);
+ }
+ 
+ /**
+@@ -419,10 +411,21 @@ _gtk_source_language_manager_get_rng_file (GtkSourceLanguageManager *lm)
+ 
+ 		if (lm->rng_file == NULL)
+ 		{
+-			if (g_file_test (default_rng_file, G_FILE_TEST_EXISTS))
+-			{
+-				lm->rng_file = g_strdup (default_rng_file);
+-			}
++			gchar *file;
++
++			if (default_rng_file != NULL)
++				file = g_strdup (default_rng_file);
++			else
++				file = g_build_filename (_gtk_source_utils_get_datadir (),
++				                         "gtksourceview-" GSV_API_VERSION_S,
++				                         LANGUAGE_DIR,
++				                         RNG_SCHEMA_FILE,
++				                         NULL);
++
++			if (g_file_test (file, G_FILE_TEST_EXISTS))
++				lm->rng_file = file;
++			else
++				g_free (file);
+ 		}
+ 	}
+ 
+diff --git a/gtksourceview/gtksourceutils-private.h b/gtksourceview/gtksourceutils-private.h
+index 71929fa5fa50f34fbcb5b6c57bb45721f87b09a9..ed1fb8b444de8416b62decb02276050ab6bf7e59 100644
+--- a/gtksourceview/gtksourceutils-private.h
++++ b/gtksourceview/gtksourceutils-private.h
+@@ -26,6 +26,8 @@
+ 
+ G_BEGIN_DECLS
+ 
++G_GNUC_INTERNAL
++const gchar *_gtk_source_utils_get_datadir               (void);
+ G_GNUC_INTERNAL
+ gchar  **_gtk_source_utils_get_default_dirs              (const gchar                 *basename);
+ G_GNUC_INTERNAL
+diff --git a/gtksourceview/gtksourceutils.c b/gtksourceview/gtksourceutils.c
+index 740cd931e23ea5898ef7cbdfe878e52f09caead7..bf093671fb3aa3cb4420ed3aae7d797277924587 100644
+--- a/gtksourceview/gtksourceutils.c
++++ b/gtksourceview/gtksourceutils.c
+@@ -51,6 +51,7 @@
+ # define aligned_free(x) free (x)
+ #endif
+ 
++#include <dlfcn.h>
+ #include <errno.h>
+ #include <math.h>
+ #include <string.h>
+@@ -246,6 +247,32 @@ gtk_source_utils_escape_search_text (const gchar* text)
+ 
+ #define GSV_DATA_SUBDIR "gtksourceview-" GSV_API_VERSION_S
+ 
++/* The data is beside the loaded library, not in the configured prefix. */
++const gchar *
++_gtk_source_utils_get_datadir (void)
++{
++	static const gchar *datadir = NULL;
++
++	if (g_once_init_enter (&datadir))
++	{
++		const gchar *path = DATADIR;
++		Dl_info info;
++
++		if (dladdr ((gconstpointer) _gtk_source_utils_get_datadir, &info) != 0 &&
++		    g_path_is_absolute (info.dli_fname))
++		{
++			gchar *libdir = g_path_get_dirname (info.dli_fname);
++
++			path = g_canonicalize_filename ("../share", libdir);
++			g_free (libdir);
++		}
++
++		g_once_init_leave (&datadir, path);
++	}
++
++	return datadir;
++}
++
+ gchar **
+ _gtk_source_utils_get_default_dirs (const gchar *basename)
+ {
+@@ -268,14 +295,12 @@ _gtk_source_utils_get_default_dirs (const gchar *basename)
+ 	                                         basename,
+ 	                                         NULL));
+ 
+-#ifdef DATADIR
+ 	/* Our installation data dir */
+ 	g_ptr_array_add (dirs,
+-	                 g_build_filename (DATADIR,
++	                 g_build_filename (_gtk_source_utils_get_datadir (),
+ 	                                   GSV_DATA_SUBDIR,
+ 	                                   basename,
+ 	                                   NULL));
+-#endif
+ 
+ 	/* For directories that support resource:// include that next */
+ 	if (g_str_equal (basename, "styles") ||
+diff --git a/gtksourceview/meson.build b/gtksourceview/meson.build
+index 19655e1b93c29f21beefe822d6e6c823001fafa5..38bf435cacd86b40089988c636d0d6713e727a92 100644
+--- a/gtksourceview/meson.build
++++ b/gtksourceview/meson.build
+@@ -160,6 +160,7 @@ core_deps = [
+   pangoft2_dep,
+   fontconfig_dep,
+   pcre2_dep,
++  cc.find_library('dl', required: false),
+ ]
+ 
+ # We have no way to know from the gtk4_dep whether Vulkan support

@@ -21,6 +21,17 @@
       "COPYING"
     ]
   },
+  "gtksourceview": {
+    "version": "5.20.0",
+    "url": "https://download.gnome.org/sources/gtksourceview/5.20/gtksourceview-5.20.0.tar.xz",
+    "sha256": "e38bcd23f52b86eadf0fe4d8bde698e3a8ca102322b8b4cf1a51ac294a448c1b",
+    "git": "https://gitlab.gnome.org/GNOME/gtksourceview.git",
+    "tag": "5.20.0",
+    "license": "LGPL-2.1-or-later",
+    "licenseFiles": [
+      "COPYING"
+    ]
+  },
   "glib": {
     "version": "2.88.4",
     "url": "https://download.gnome.org/sources/glib/2.88/glib-2.88.4.tar.xz",

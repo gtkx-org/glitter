@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:05:06 +0100
+Subject: [PATCH] buffer: Finish joining lines at trailing whitespace
+
+Joining lines up to the end of a buffer that ends in whitespace never
+returned. Stop when only whitespace is left, which stays as it is.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2580
+Packet: gtksourceview-join-lines-trailing-whitespace
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourcebuffer.c b/gtksourceview/gtksourcebuffer.c
+index a9aabbf2b47f88ba0e2fe9a34231b0d8889844b9..621e749d53f59db8441406e0e11b7014a4e45f46 100644
+--- a/gtksourceview/gtksourcebuffer.c
++++ b/gtksourceview/gtksourcebuffer.c
+@@ -2667,13 +2667,15 @@ gtk_source_buffer_join_lines (GtkSourceBuffer *buffer,
+ 		} while (gtk_text_iter_forward_char (&iter) &&
+ 			 gtk_text_iter_compare (&iter, end) < 0);
+ 
+-		if (!gtk_text_iter_is_end (&iter))
++		if (gtk_text_iter_is_end (&iter))
+ 		{
+-			gtk_text_buffer_delete (text_buffer, start, &iter);
+-			if (!gtk_text_iter_ends_line (start))
+-			{
+-				gtk_text_buffer_insert (text_buffer, start, " ", 1);
+-			}
++			break;
++		}
++
++		gtk_text_buffer_delete (text_buffer, start, &iter);
++		if (!gtk_text_iter_ends_line (start))
++		{
++			gtk_text_buffer_insert (text_buffer, start, " ", 1);
+ 		}
+ 
+ 		move_to_line_text_end (start);
+diff --git a/testsuite/test-buffer.c b/testsuite/test-buffer.c
+index b748e7e6fec3c042005d4c822b144c126c368320..7570e30f30daaccbcd7dfdc34aabea42968d551d 100644
+--- a/testsuite/test-buffer.c
++++ b/testsuite/test-buffer.c
+@@ -237,6 +237,9 @@ test_join_lines (void)
+ 	do_test_join_lines (buffer, "some\ntext\nmore", "some\ntext more", 6, -1);
+ 	do_test_join_lines (buffer, "some\n   text\nmore", "some text\nmore", 0, 5);
+ 	do_test_join_lines (buffer, "some\ntext\n\n\nmore", "some text\n\nmore", 0, 10);
++	do_test_join_lines (buffer, "some\ntext\n", "some text\n", 0, -1);
++	do_test_join_lines (buffer, "some  ", "some  ", 0, -1);
++	do_test_join_lines (buffer, "\n\n", "\n\n", 0, -1);
+ 
+ 	g_object_unref (buffer);
+ }

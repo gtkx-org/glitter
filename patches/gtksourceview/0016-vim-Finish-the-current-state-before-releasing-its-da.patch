@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:05:54 +0100
+Subject: [PATCH] vim: Finish the current state before releasing its data
+
+Disposing the command bar, a motion or a selection finishes it first,
+which uses its text and marks. Release those afterwards.
+
+Packet: gtksourceview-vim-im-context
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/vim/gtksourcevimcommandbar.c b/gtksourceview/vim/gtksourcevimcommandbar.c
+index 56354d7d77fbf45f0b8b150385e805989a7e2d32..3952a33b8dcae7b0f5f0d2dde79ce75109faebab 100644
+--- a/gtksourceview/vim/gtksourcevimcommandbar.c
++++ b/gtksourceview/vim/gtksourcevimcommandbar.c
+@@ -59,6 +59,8 @@ gtk_source_vim_command_bar_dispose (GObject *object)
+ {
+ 	GtkSourceVimCommandBar *self = (GtkSourceVimCommandBar *)object;
+ 
++	G_OBJECT_CLASS (gtk_source_vim_command_bar_parent_class)->dispose (object);
++
+ 	g_clear_pointer (&self->typed, g_free);
+ 
+ 	if (self->buffer != NULL)
+@@ -68,8 +70,6 @@ gtk_source_vim_command_bar_dispose (GObject *object)
+ 	}
+ 
+ 	g_clear_object (&self->command);
+-
+-	G_OBJECT_CLASS (gtk_source_vim_command_bar_parent_class)->dispose (object);
+ }
+ 
+ static void
+diff --git a/gtksourceview/vim/gtksourcevimmotion.c b/gtksourceview/vim/gtksourcevimmotion.c
+index 6ff0d5163b95bac096e0c5e27589bff1562b0de9..895abac59b9db0762063a69865ac2579eb1ad8ef 100644
+--- a/gtksourceview/vim/gtksourcevimmotion.c
++++ b/gtksourceview/vim/gtksourcevimmotion.c
+@@ -2036,6 +2036,8 @@ gtk_source_vim_motion_dispose (GObject *object)
+ {
+ 	GtkSourceVimMotion *self = (GtkSourceVimMotion *)object;
+ 
++	G_OBJECT_CLASS (gtk_source_vim_motion_parent_class)->dispose (object);
++
+ 	g_clear_pointer (&self->chained, g_ptr_array_unref);
+ 
+ 	g_clear_object (&self->mark);
+@@ -2045,8 +2047,6 @@ gtk_source_vim_motion_dispose (GObject *object)
+ 		g_string_free (self->command_text, TRUE);
+ 		self->command_text = NULL;
+ 	}
+-
+-	G_OBJECT_CLASS (gtk_source_vim_motion_parent_class)->dispose (object);
+ }
+ 
+ static void
+diff --git a/gtksourceview/vim/gtksourcevimvisual.c b/gtksourceview/vim/gtksourcevimvisual.c
+index 9a14d54cf248e03d27140b825fdf2f3e01904637..90d8f1b970cde1f35f5336865d2e51bca5053645 100644
+--- a/gtksourceview/vim/gtksourcevimvisual.c
++++ b/gtksourceview/vim/gtksourcevimvisual.c
+@@ -946,6 +946,8 @@ gtk_source_vim_visual_dispose (GObject *object)
+ {
+ 	GtkSourceVimVisual *self = (GtkSourceVimVisual *)object;
+ 
++	G_OBJECT_CLASS (gtk_source_vim_visual_parent_class)->dispose (object);
++
+ 	if (self->cursor)
+ 	{
+ 		GtkTextMark *mark = self->cursor;
+@@ -974,8 +976,6 @@ gtk_source_vim_visual_dispose (GObject *object)
+ 
+ 	gtk_source_vim_state_release (&self->motion);
+ 	gtk_source_vim_state_release (&self->command);
+-
+-	G_OBJECT_CLASS (gtk_source_vim_visual_parent_class)->dispose (object);
+ }
+ 
+ static void
+diff --git a/testsuite/test-vim-state.c b/testsuite/test-vim-state.c
+index 27243c2386fc3f50213407f215a409cf3564aa54..d6a7c294e8d31590303d467858db8c81a7cc5413 100644
+--- a/testsuite/test-vim-state.c
++++ b/testsuite/test-vim-state.c
+@@ -59,6 +59,59 @@ test_parents (void)
+ 	g_assert_finalize_object (view);
+ }
+ 
++static GtkSourceVim *
++type_keys (GtkSourceView *view,
++           const char    *keys)
++{
++	GtkSourceVim *vim = gtk_source_vim_new (view);
++
++	for (const char *key = keys; *key; key++)
++	{
++		GtkSourceVimState *current = gtk_source_vim_state_get_current (GTK_SOURCE_VIM_STATE (vim));
++		char string[] = { *key, 0 };
++
++		GTK_SOURCE_VIM_STATE_GET_CLASS (current)->handle_keypress (current, gdk_unicode_to_keyval (*key), 0, 0, string);
++	}
++
++	return vim;
++}
++
++static const char *unfinished_input[] = { "/", "/o", ":", ":s", "i", "v", "v/", "V", "vj", "d", "dt", "3", "\"" };
++
++static void
++test_dispose_with_unfinished_input (void)
++{
++	for (guint i = 0; i < G_N_ELEMENTS (unfinished_input); i++)
++	{
++		GtkSourceView *view = g_object_ref_sink (GTK_SOURCE_VIEW (gtk_source_view_new ()));
++		GtkSourceVim *vim;
++
++		gtk_text_buffer_set_text (gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)), "one\ntwo\n", -1);
++		vim = type_keys (view, unfinished_input[i]);
++
++		g_object_run_dispose (G_OBJECT (vim));
++		g_assert_finalize_object (vim);
++		g_assert_finalize_object (view);
++	}
++}
++
++static void
++test_dispose_after_view (void)
++{
++	for (guint i = 0; i < G_N_ELEMENTS (unfinished_input); i++)
++	{
++		GtkSourceView *view = g_object_ref_sink (GTK_SOURCE_VIEW (gtk_source_view_new ()));
++		GtkSourceVim *vim;
++
++		gtk_text_buffer_set_text (gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)), "one\ntwo\n", -1);
++		vim = type_keys (view, unfinished_input[i]);
++
++		g_assert_finalize_object (view);
++		g_object_run_dispose (G_OBJECT (vim));
++		g_assert_finalize_object (vim);
++	}
++}
++
+ int
+ main (int argc,
+       char *argv[])
+@@ -69,6 +122,8 @@ main (int argc,
+ 	gtk_source_init ();
+ 	g_test_init (&argc, &argv, NULL);
+ 	g_test_add_func ("/GtkSourceView/vim-state/set-parent", test_parents);
++	g_test_add_func ("/GtkSourceView/vim-state/dispose-with-unfinished-input", test_dispose_with_unfinished_input);
++	g_test_add_func ("/GtkSourceView/vim-state/dispose-after-view", test_dispose_after_view);
+ 	ret = g_test_run ();
+ 	gtk_source_finalize ();
+ 	return ret;

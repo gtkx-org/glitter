@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #define EXPORT __attribute__ ((visibility ("default")))
 #define N_ELEMENTS(array) (sizeof (array) / sizeof *(array))
@@ -22,6 +23,9 @@ static const Group groups[] = {
 #include "groups.def"
 #undef GROUP
 };
+
+/* Libraries that have an archive of their own. An application that needs one unpacks it over the main archive. */
+static const char *const optional_libraries[] = { "libgtksourceview-5.so.0" };
 
 static const char *const system_dirs[] = { "/usr/lib/" MULTIARCH, "/usr/lib64" };
 
@@ -123,12 +127,11 @@ folder_of (const char *file)
   return path;
 }
 
-/* Returns the folder of the copy to open, or NULL without one. A single executable unpacks the loader without its
- * libraries, and then they are in a glitter folder beside the executable. */
+/* Returns the folder of the application's own copy, which may not exist, or NULL when it is unknown. A single
+ * executable unpacks the loader without its libraries, and then they are in a glitter folder beside the executable. */
 static char *
-find_copy (void)
+own_copy (void)
 {
-  const char *shared = "/usr/lib/glitter/" GLITTER_MAJOR;
   Dl_info loader;
   char *copy;
 
@@ -142,26 +145,43 @@ find_copy (void)
       copy = join (folder_of ("/proc/self/exe"), "glitter");
     }
 
-  if (copy_release (shared) >= copy_release (copy))
+  return copy;
+}
+
+/* Opens a library that the copy or the application's own one has. A shared copy may lack one that the application needs. */
+static int
+open_optional_library (const char *root, const char *own, const char *library)
+{
+  const char *const copies[] = { root, own };
+
+  for (size_t i = 0; i < N_ELEMENTS (copies); i++)
     {
-      free (copy);
-      copy = strdup (shared);
+      char *libdir = join (copies[i], "lib");
+      char *path = join (libdir, library);
+      int found = access (path, F_OK) == 0;
+      int opened = found && open_library (libdir, library);
+
+      free (path);
+      free (libdir);
+      if (found)
+        return opened;
     }
 
-  return copy_release (copy) < 0 ? NULL : copy;
+  return 1;
 }
 
 /* Returns NULL, or a message when a library does not open. */
 EXPORT const char *
 glitter_open (void)
 {
-  char *root = find_copy ();
+  const char *shared = "/usr/lib/glitter/" GLITTER_MAJOR;
+  char *own = own_copy ();
+  const char *root = own && copy_release (own) > copy_release (shared) ? own : shared;
   char *libdir;
 
-  if (!root)
+  if (!own || copy_release (root) < 0)
     return "Glitter does not find its libraries";
   libdir = join (root, "lib");
-  free (root);
 
   for (size_t i = 0; i < N_ELEMENTS (groups); i++)
     if (is_carried (&groups[i]))
@@ -177,6 +197,11 @@ glitter_open (void)
   if (!open_library (libdir, "libgtk-4.so.1") || !open_library (libdir, "libadwaita-1.so.0"))
     return dlerror ();
   free (libdir);
+
+  for (size_t i = 0; i < N_ELEMENTS (optional_libraries); i++)
+    if (!open_optional_library (root, own, optional_libraries[i]))
+      return dlerror ();
+  free (own);
 
   return NULL;
 }

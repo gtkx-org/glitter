@@ -143,6 +143,10 @@ build_libadwaita() {
   with_meson libadwaita libadwaita $prefix -Dintrospection=enabled -Dvapi=false -Ddocumentation=false -Dtests=false \
     -Dexamples=false -Dc_link_args=-Wl,--exclude-libs,libappstream.a:libxmlb.a:libyaml.a:libxml2.a
 }
+build_gtksourceview() {
+  with_meson gtksourceview gtksourceview $prefix -Dintrospection=enabled -Dvapi=false -Ddocumentation=false \
+    -Dbuild-testsuite=false -Dsysprof=false -Dc_link_args=-Wl,--exclude-libs,libxml2.a:libpcre2-8.a
+}
 
 build_loader() {
   local version
@@ -154,7 +158,7 @@ build_loader() {
 all=(
   libffi pcre2 libxml2 libyaml libjpeg-turbo tiff freetype fribidi pixman glib-headers-bootstrap gobject-introspection
   glib-headers glib wayland wayland-protocols fontconfig harfbuzz graphene gdk-pixbuf cairo pango gstreamer
-  gst-plugins-base gst-plugins-bad gtk libxmlb appstream libadwaita loader
+  gst-plugins-base gst-plugins-bad gtk libxmlb appstream libadwaita gtksourceview loader
 )
 [ $# -gt 0 ] || set -- "${all[@]}"
 mkdir -p /work/logs

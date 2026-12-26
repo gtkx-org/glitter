@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:05:54 +0100
+Subject: [PATCH] vim: Let an input method without a widget be reset
+
+An event controller resets its input method when the focus changes,
+also while the method has no client widget. There is no state to reset
+then.
+
+Packet: gtksourceview-vim-im-context
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourcevimimcontext.c b/gtksourceview/gtksourcevimimcontext.c
+index 366fd2c0c1a4c6ba28a568622257eed653bf7d13..ee3bd5d562c231260a4debf60759ef994592da47 100644
+--- a/gtksourceview/gtksourcevimimcontext.c
++++ b/gtksourceview/gtksourcevimimcontext.c
+@@ -317,7 +317,8 @@ gtk_source_vim_im_context_reset (GtkIMContext *context)
+ 
+ 	g_return_if_fail (GTK_SOURCE_IS_VIM_IM_CONTEXT (self));
+ 
+-	gtk_source_vim_reset (self->vim);
++	if (self->vim != NULL)
++		gtk_source_vim_reset (self->vim);
+ }
+ 
+ static void
+diff --git a/testsuite/test-vim-state.c b/testsuite/test-vim-state.c
+index d6a7c294e8d31590303d467858db8c81a7cc5413..3f8bde6b0bfb534ac5d34f54b441e6d99787f192 100644
+--- a/testsuite/test-vim-state.c
++++ b/testsuite/test-vim-state.c
+@@ -112,6 +112,21 @@ test_dispose_after_view (void)
+ 	}
+ }
+ 
++static void
++test_reset_without_client_widget (void)
++{
++	GtkIMContext *context = gtk_source_vim_im_context_new ();
++	GtkWidget *view = g_object_ref_sink (gtk_source_view_new ());
++
++	gtk_im_context_reset (context);
++	gtk_im_context_set_client_widget (context, view);
++	gtk_im_context_set_client_widget (context, NULL);
++	gtk_im_context_reset (context);
++
++	g_assert_finalize_object (context);
++	g_assert_finalize_object (view);
++}
++
+ int
+ main (int argc,
+       char *argv[])
+@@ -124,6 +139,7 @@ main (int argc,
+ 	g_test_add_func ("/GtkSourceView/vim-state/set-parent", test_parents);
+ 	g_test_add_func ("/GtkSourceView/vim-state/dispose-with-unfinished-input", test_dispose_with_unfinished_input);
+ 	g_test_add_func ("/GtkSourceView/vim-state/dispose-after-view", test_dispose_after_view);
++	g_test_add_func ("/GtkSourceView/vim-im-context/reset-without-client-widget", test_reset_without_client_widget);
+ 	ret = g_test_run ();
+ 	gtk_source_finalize ();
+ 	return ret;

@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:05:54 +0100
+Subject: [PATCH] vim: Leave the parent state as it is without a view
+
+Disposing a state pops it from its parent, which restores the position
+of the cursor. There is none to restore once the view is gone.
+
+Packet: gtksourceview-vim-im-context
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/vim/gtksourcevimstate.c b/gtksourceview/vim/gtksourcevimstate.c
+index e9894705c373747c8c6cfdb1c024f37d70680397..39e5127560b8e67657f79b13f838d1e9ce7cbe0b 100644
+--- a/gtksourceview/vim/gtksourcevimstate.c
++++ b/gtksourceview/vim/gtksourcevimstate.c
+@@ -289,7 +289,8 @@ gtk_source_vim_state_dispose (GObject *object)
+ 	}
+ 
+ 	if (priv->parent != NULL &&
+-	    gtk_source_vim_state_get_child (priv->parent) == self)
++	    gtk_source_vim_state_get_child (priv->parent) == self &&
++	    gtk_source_vim_state_get_view (self) != NULL)
+ 	{
+ 		gtk_source_vim_state_pop (self);
+ 	}

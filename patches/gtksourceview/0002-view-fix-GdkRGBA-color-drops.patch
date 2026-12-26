@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christian Hergert <christian@sourceandstack.com>
+Date: Thu, 5 Nov 2026 06:33:17 -0800
+Subject: [PATCH] view: fix GdkRGBA color drops
+
+The handler takes the position as the two doubles that GtkDropTarget
+passes.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/1404
+Bug: https://gitlab.gnome.org/GNOME/gtksourceview/-/issues/422
+Forwarded: not-needed
+Applied-Upstream: 5.22.1, commit:6959237de4623d8b4954cadbbde1078333d1aecf
+
+diff --git a/gtksourceview/gtksourceview.c b/gtksourceview/gtksourceview.c
+index 80f2840a15b242950c80af9fea0c80fc3a664b14..1c3868cda7821d2a3f156a395ba4d7a120590c38 100644
+--- a/gtksourceview/gtksourceview.c
++++ b/gtksourceview/gtksourceview.c
+@@ -329,8 +329,8 @@ static void           gtk_source_view_snapshot             (GtkWidget
+ static void           gtk_source_view_queue_draw           (GtkSourceView           *view);
+ static gboolean       gtk_source_view_rgba_drop            (GtkDropTarget           *dest,
+                                                             const GValue            *value,
+-                                                            int                      x,
+-                                                            int                      y,
++                                                            double                   x,
++                                                            double                   y,
+                                                             GtkSourceView           *view);
+ static void           gtk_source_view_populate_extra_menu  (GtkSourceView           *view);
+ static void           gtk_source_view_real_push_snippet    (GtkSourceView           *view,
+@@ -4806,18 +4806,19 @@ insert_rgba_at_iter (GtkSourceView *view,
+ static gboolean
+ gtk_source_view_rgba_drop (GtkDropTarget *dest,
+                            const GValue  *value,
+-                           int            x,
+-                           int            y,
++                           double         x,
++                           double         y,
+                            GtkSourceView *view)
+ {
+ 	const GdkRGBA *rgba;
+ 	GtkTextIter pos;
++	int buffer_x, buffer_y;
+ 
+ 	rgba = g_value_get_boxed (value);
+ 	gtk_text_view_window_to_buffer_coords (GTK_TEXT_VIEW (view),
+ 	                                       GTK_TEXT_WINDOW_WIDGET,
+-	                                       x, y, &x, &y);
+-	gtk_text_view_get_iter_at_location (GTK_TEXT_VIEW (view), &pos, x, y);
++	                                       x, y, &buffer_x, &buffer_y);
++	gtk_text_view_get_iter_at_location (GTK_TEXT_VIEW (view), &pos, buffer_x, buffer_y);
+ 	insert_rgba_at_iter (view, rgba, &pos);
+ 
+ 	return TRUE;

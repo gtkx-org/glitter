@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:41:36 +0100
+Subject: [PATCH] Annotate that a category may have no mark attributes
+
+The function returns NULL for a category without attributes, but the
+introspection data promised an object, so the types of language bindings
+were wrong.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3245
+Packet: gtksourceview-mark-attributes-nullable
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourceview.c b/gtksourceview/gtksourceview.c
+index 47683f1b9847c05eebfbf85dbafe72f24629ea81..b0f6972678ad06008076b79015447a1e6dd1d5ea 100644
+--- a/gtksourceview/gtksourceview.c
++++ b/gtksourceview/gtksourceview.c
+@@ -5535,8 +5535,8 @@ gtk_source_view_set_mark_attributes (GtkSourceView           *view,
+  *
+  * Gets attributes and priority for the @category.
+  *
+- * Returns: (transfer none): #GtkSourceMarkAttributes for the @category.
+- * The object belongs to @view, so it must not be unreffed.
++ * Returns: (transfer none) (nullable): #GtkSourceMarkAttributes for the @category,
++ * or %NULL if it has none. The object belongs to @view, so it must not be unreffed.
+  */
+ GtkSourceMarkAttributes *
+ gtk_source_view_get_mark_attributes (GtkSourceView *view,

@@ -1,5 +1,7 @@
-/* A window with the widgets that need Glitter's own data: settings schemas, emoji and translations. */
+/* A window with the widgets that need Glitter's own data: settings schemas, emoji, translations and the schema of
+ * GtkSourceView's language files. */
 #include <adwaita.h>
+#include <gtksourceview/gtksource.h>
 
 static void
 check_ellipsis (GtkWidget *widget)
@@ -20,6 +22,27 @@ check_ellipsis (GtkWidget *widget)
   g_object_unref (layout);
 }
 
+static GtkWidget *
+new_source_view (void)
+{
+  const char *folders[] = { "/usr/lib/glitter-probe", "resource:///org/gnome/gtksourceview/language-specs/", NULL };
+  GtkSourceLanguageManager *languages = gtk_source_language_manager_get_default ();
+  GtkSourceBuffer *buffer = gtk_source_buffer_new (NULL);
+  GtkWidget *view = gtk_source_view_new_with_buffer (buffer);
+  GtkTextIter start, end;
+
+  gtk_source_language_manager_set_search_path (languages, folders);
+  gtk_source_buffer_set_language (buffer, gtk_source_language_manager_get_language (languages, "probe"));
+  gtk_text_buffer_set_text (GTK_TEXT_BUFFER (buffer), "glitter", -1);
+  gtk_text_buffer_get_bounds (GTK_TEXT_BUFFER (buffer), &start, &end);
+  gtk_source_buffer_ensure_highlight (buffer, &start, &end);
+  g_print ("the source view %s keywords\n",
+           gtk_source_buffer_iter_has_context_class (buffer, &start, "keyword") ? "highlights" : "misses");
+  g_object_unref (buffer);
+
+  return view;
+}
+
 static void
 activate (GtkApplication *app)
 {
@@ -32,6 +55,7 @@ activate (GtkApplication *app)
   gtk_box_append (GTK_BOX (box), gtk_color_chooser_widget_new ());
   gtk_box_append (GTK_BOX (box), gtk_file_chooser_widget_new (GTK_FILE_CHOOSER_ACTION_OPEN));
   gtk_box_append (GTK_BOX (box), gtk_video_new_for_filename ("/etc/os-release"));
+  gtk_box_append (GTK_BOX (box), new_source_view ());
   gtk_widget_set_parent (gtk_emoji_chooser_new (), entry);
   adw_application_window_set_content (ADW_APPLICATION_WINDOW (window), box);
   gtk_window_present (GTK_WINDOW (window));

@@ -9,6 +9,8 @@ contents:
     dst: /usr/lib/glitter-probe/probe
   - src: ${STAGE}/window.so
     dst: /usr/lib/glitter-probe/window.so
+  - src: ${STAGE}/probe.lang
+    dst: /usr/lib/glitter-probe/probe.lang
   - src: ${STAGE}/glitter/
     dst: /usr/lib/glitter-probe/glitter
     type: tree
