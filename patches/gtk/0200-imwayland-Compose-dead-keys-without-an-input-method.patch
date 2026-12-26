@@ -1,0 +1,322 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:07:41 +0100
+Subject: [PATCH] imwayland: Compose dead keys without an input method
+
+A compositor can offer text input when no input method runs. All keys
+reach the widget then, and the context committed only those that have a
+character, which dropped dead keys and the Compose key. Derive from
+GtkIMContextSimple again, which composes them. The keys that an input
+method takes still don't reach the context.
+
+Ctrl+Shift+U is left to the application, as before, and a sequence ends
+when the focus leaves.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3240
+Packet: gtk-wayland-dead-keys
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkimcontextwayland.c b/gtk/gtkimcontextwayland.c
+index 89f9669a5888f15607d1fd6d479291dca8f83a9c..e04a6c891f142f6f0003f88240750a9a348f653a 100644
+--- a/gtk/gtkimcontextwayland.c
++++ b/gtk/gtkimcontextwayland.c
+@@ -52,7 +52,7 @@ struct _GtkIMContextWaylandGlobal
+ 
+ struct _GtkIMContextWaylandClass
+ {
+-  GtkIMContextClass parent_class;
++  GtkIMContextSimpleClass parent_class;
+ };
+ 
+ struct preedit {
+@@ -66,9 +66,13 @@ struct surrounding_delete {
+   guint after_length;
+ };
+ 
++/* The input method that the compositor runs handles compose sequences and dead
++ * keys. When there is none, their keys come here, and the parent class
++ * handles them.
++ */
+ struct _GtkIMContextWayland
+ {
+-  GtkIMContext parent_instance;
++  GtkIMContextSimple parent_instance;
+   GtkWidget *widget;
+ 
+   struct {
+@@ -90,6 +94,7 @@ struct _GtkIMContextWayland
+   guint use_preedit : 1;
+ };
+ 
++static void leave_text_input (GtkIMContextWayland *self);
+ static void gtk_im_context_wayland_focus_out (GtkIMContext *context);
+ 
+ static void commit_state (GtkIMContextWayland *context);
+@@ -97,7 +102,7 @@ static void notify_surrounding_text (GtkIMContextWayland *context);
+ static void notify_cursor_location (GtkIMContextWayland *context);
+ static void notify_content_type (GtkIMContextWayland *context);
+ 
+-G_DEFINE_TYPE_WITH_CODE (GtkIMContextWayland, gtk_im_context_wayland, GTK_TYPE_IM_CONTEXT,
++G_DEFINE_TYPE_WITH_CODE (GtkIMContextWayland, gtk_im_context_wayland, GTK_TYPE_IM_CONTEXT_SIMPLE,
+                          gtk_im_module_ensure_extension_point ();
+                          g_io_extension_point_implement (GTK_IM_MODULE_EXTENSION_POINT_NAME,
+                                                          g_define_type_id,
+@@ -542,7 +547,7 @@ gtk_im_context_wayland_finalize (GObject *object)
+ {
+   GtkIMContextWayland *context = GTK_IM_CONTEXT_WAYLAND (object);
+ 
+-  gtk_im_context_wayland_focus_out (GTK_IM_CONTEXT (context));
++  leave_text_input (context);
+ 
+   g_clear_object (&context->widget);
+   g_free (context->surrounding.text);
+@@ -578,6 +583,19 @@ find_char_start (const char *text,
+   return g_utf8_offset_to_pointer (text, g_utf8_strlen (text, index)) - text;
+ }
+ 
++static gboolean
++is_composing (GtkIMContext *context)
++{
++  char *text;
++  gboolean composing;
++
++  GTK_IM_CONTEXT_CLASS (gtk_im_context_wayland_parent_class)->get_preedit_string (context, &text, NULL, NULL);
++  composing = *text != '\0';
++  g_free (text);
++
++  return composing;
++}
++
+ static void
+ gtk_im_context_wayland_get_preedit_string (GtkIMContext   *context,
+                                            char          **str,
+@@ -587,6 +605,12 @@ gtk_im_context_wayland_get_preedit_string (GtkIMContext   *context,
+   GtkIMContextWayland *context_wayland = GTK_IM_CONTEXT_WAYLAND (context);
+   const char *preedit_str;
+ 
++  if (is_composing (context))
++    {
++      GTK_IM_CONTEXT_CLASS (gtk_im_context_wayland_parent_class)->get_preedit_string (context, str, attrs, cursor_pos);
++      return;
++    }
++
+   if (attrs)
+     *attrs = NULL;
+ 
+@@ -631,42 +655,18 @@ gtk_im_context_wayland_get_preedit_string (GtkIMContext   *context,
+     }
+ }
+ 
+-static void
+-gtk_im_context_commit_char (GtkIMContext *context,
+-                            gunichar      ch)
+-{
+-  char buf[8] = { 0, };
+-
+-  g_unichar_to_utf8 (ch, buf);
+-
+-  g_signal_emit_by_name (context, "commit", buf);
+-}
+-
+ static gboolean
+ gtk_im_context_wayland_filter_keypress (GtkIMContext *context,
+                                         GdkEvent     *event)
+ {
+-  guint keyval, state;
+-  gunichar ch;
+   GdkModifierType no_text_input_mask = GDK_ALT_MASK|GDK_CONTROL_MASK;
+ 
+-  if (gdk_event_get_event_type (event) == GDK_KEY_RELEASE)
+-    return FALSE;
+-
+-  keyval = gdk_key_event_get_keyval (event);
+-  state = gdk_event_get_modifier_state (event);
+-
+-  if (state & no_text_input_mask)
++  /* The parent class would take Ctrl+Shift+U from the application */
++  if ((gdk_event_get_modifier_state (event) & no_text_input_mask) &&
++      !is_composing (context))
+     return FALSE;
+ 
+-  ch = gdk_keyval_to_unicode (keyval);
+-  if (ch != 0 && !g_unichar_iscntrl (ch))
+-    {
+-      gtk_im_context_commit_char (context, ch);
+-      return TRUE;
+-    }
+-
+-  return FALSE;
++  return GTK_IM_CONTEXT_CLASS (gtk_im_context_wayland_parent_class)->filter_keypress (context, event);
+ }
+ 
+ static void
+@@ -832,9 +832,9 @@ gtk_im_context_wayland_focus_in (GtkIMContext *context)
+ }
+ 
+ static void
+-gtk_im_context_wayland_focus_out (GtkIMContext *context)
++leave_text_input (GtkIMContextWayland *self)
+ {
+-  GtkIMContextWayland *self = GTK_IM_CONTEXT_WAYLAND (context);
++  GtkIMContext *context = GTK_IM_CONTEXT (self);
+   GtkIMContextWaylandGlobal *global;
+ 
+   if (self->widget == NULL)
+@@ -852,11 +852,30 @@ gtk_im_context_wayland_focus_out (GtkIMContext *context)
+     g_clear_weak_pointer (&global->current);
+ }
+ 
++static void
++gtk_im_context_wayland_focus_out (GtkIMContext *context)
++{
++  g_object_ref (context);
++
++  /* A compose sequence ends when the focus leaves */
++  GTK_IM_CONTEXT_CLASS (gtk_im_context_wayland_parent_class)->reset (context);
++
++  leave_text_input (GTK_IM_CONTEXT_WAYLAND (context));
++
++  g_object_unref (context);
++}
++
+ static void
+ gtk_im_context_wayland_reset (GtkIMContext *context)
+ {
++  g_object_ref (context);
++
+   notify_im_change (GTK_IM_CONTEXT_WAYLAND (context),
+                     ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
++
++  GTK_IM_CONTEXT_CLASS (gtk_im_context_wayland_parent_class)->reset (context);
++
++  g_object_unref (context);
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/imcontext.c b/testsuite/gtk/imcontext.c
+index 6f493c279676b805bb222433ea375d41fe5daad9..ff487f602faffead2b8bf0896a59d4919ca40280 100644
+--- a/testsuite/gtk/imcontext.c
++++ b/testsuite/gtk/imcontext.c
+@@ -251,9 +251,10 @@ check_flag (gboolean *flag)
+ }
+ 
+ static gboolean
+-press_key (GtkIMContext *context,
+-           GtkWidget    *window,
+-           guint         keyval)
++press_key_with_state (GtkIMContext    *context,
++                      GtkWidget       *window,
++                      guint            keyval,
++                      GdkModifierType  state)
+ {
+   GdkTranslatedKey key = { .keyval = keyval };
+   GdkEvent *event;
+@@ -261,13 +262,21 @@ press_key (GtkIMContext *context,
+ 
+   event = gdk_key_event_new (GDK_KEY_PRESS,
+                              gtk_native_get_surface (GTK_NATIVE (window)), NULL,
+-                             GDK_CURRENT_TIME, 0, 0, FALSE, &key, &key, NULL);
++                             GDK_CURRENT_TIME, 0, state, FALSE, &key, &key, NULL);
+   handled = gtk_im_context_filter_keypress (context, event);
+   gdk_event_unref (event);
+ 
+   return handled;
+ }
+ 
++static gboolean
++press_key (GtkIMContext *context,
++           GtkWidget    *window,
++           guint         keyval)
++{
++  return press_key_with_state (context, window, keyval, 0);
++}
++
+ static void
+ test_simple_key_drops_context (void)
+ {
+@@ -741,6 +750,76 @@ test_wayland_preedit_cursor (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++append_text (GtkIMContext *context,
++             const char   *text,
++             GString      *string)
++{
++  g_string_append (string, text);
++}
++
++static void
++test_wayland_compose (void)
++{
++  GtkWidget *window;
++  GtkIMContext *context;
++  GString *committed;
++  char *preedit;
++
++  window = gtk_window_new ();
++  gtk_widget_realize (window);
++  context = create_focused_context (window);
++  if (context == NULL)
++    {
++      g_test_skip ("The compositor has no text input");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  committed = g_string_new ("");
++  g_signal_connect (context, "commit", G_CALLBACK (append_text), committed);
++
++  g_assert_true (press_key (context, window, GDK_KEY_dead_acute));
++  g_assert_cmpstr (committed->str, ==, "");
++  gtk_im_context_get_preedit_string (context, &preedit, NULL, NULL);
++  g_assert_cmpstr (preedit, !=, "");
++  g_free (preedit);
++
++  g_assert_true (press_key (context, window, GDK_KEY_e));
++  g_assert_cmpstr (committed->str, ==, "\303\251");
++  gtk_im_context_get_preedit_string (context, &preedit, NULL, NULL);
++  g_assert_cmpstr (preedit, ==, "");
++  g_free (preedit);
++
++  g_assert_true (press_key (context, window, GDK_KEY_Multi_key));
++  g_assert_true (press_key (context, window, GDK_KEY_o));
++  g_assert_true (press_key (context, window, GDK_KEY_c));
++  g_assert_cmpstr (committed->str, ==, "\303\251\302\251");
++
++  /* A reset ends the sequence, and so does the focus when it leaves */
++  g_assert_true (press_key (context, window, GDK_KEY_dead_acute));
++  gtk_im_context_reset (context);
++  g_assert_true (press_key (context, window, GDK_KEY_e));
++  g_assert_cmpstr (committed->str, ==, "\303\251\302\251e");
++
++  g_assert_true (press_key (context, window, GDK_KEY_dead_acute));
++  gtk_im_context_focus_out (context);
++  gtk_im_context_get_preedit_string (context, &preedit, NULL, NULL);
++  g_assert_cmpstr (preedit, ==, "");
++  g_free (preedit);
++  gtk_im_context_focus_in (context);
++  g_assert_true (press_key (context, window, GDK_KEY_e));
++  g_assert_cmpstr (committed->str, ==, "\303\251\302\251ee");
++
++  /* The shortcut for a code point is left to the application */
++  g_assert_false (press_key_with_state (context, window, GDK_KEY_U, GDK_CONTROL_MASK | GDK_SHIFT_MASK));
++  g_assert_cmpstr (committed->str, ==, "\303\251\302\251ee");
++
++  g_string_free (committed, TRUE);
++  g_object_unref (context);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ count_signal (int *count)
+ {
+@@ -1004,6 +1083,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/im-context/wayland/surrounding-copy", test_wayland_surrounding_copy);
+   g_test_add_func ("/im-context/wayland/valid-text", test_wayland_valid_text);
+   g_test_add_func ("/im-context/wayland/preedit-cursor", test_wayland_preedit_cursor);
++  g_test_add_func ("/im-context/wayland/compose", test_wayland_compose);
+   g_test_add_data_func ("/im-context/wayland/preedit-start-moves-focus", "preedit-start", test_wayland_preedit_moves_focus);
+   g_test_add_data_func ("/im-context/wayland/preedit-changed-moves-focus", "preedit-changed", test_wayland_preedit_moves_focus);
+   g_test_add_func ("/im-context/wayland/preedit-end-moves-focus", test_wayland_preedit_end_moves_focus);

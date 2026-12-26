@@ -47,9 +47,12 @@ Every push is built and tested for x86-64 and arm64. To release, set `VERSION`, 
 ```sh
 test/package                      # a deb and an rpm of a small application, in build/test/
 test/loader                       # the loader's choices and the system's libraries that link GTK, on Debian 13
+test/pointer                      # lists and menus with a pointer and a keyboard, in a headless Mutter on Debian 13
 test/install build/test           # install and run the package on every supported distribution
 test/install build/test debian12  # or only on some
 ```
+
+`test/pointer` runs the programs in `test/programs`, or only those you name. To run them with a GTK build on your own system, give its library folder to `test/programs/run`.
 
 `test/install` takes any folder with a deb and an rpm, so you can also give it the packages of a real application.
 

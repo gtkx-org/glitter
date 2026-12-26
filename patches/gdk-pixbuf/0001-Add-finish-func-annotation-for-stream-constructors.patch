@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Emmanuele Bassi <ebassi@gnome.org>
+Date: Wed, 25 Jun 2025 21:47:07 +0100
+Subject: [PATCH] Add finish-func annotation for stream constructors
+
+Both new_from_stream() and new_from_stream_at_scale() are finished by
+the new_from_stream_finish() function.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3239
+Packet: gdk-pixbuf-finish-functions
+Forwarded: not-needed
+Applied-Upstream: 2.43.3, commit:da3b63291eea802bd3ac0862ac98de26faebec21
+
+diff --git a/gdk-pixbuf/gdk-pixbuf-io.c b/gdk-pixbuf/gdk-pixbuf-io.c
+index e1df5900fa38a72fa994af3de9354ed4f18e1703..5bd132defcf9b1083af00ef2bb485389345e2cf5 100644
+--- a/gdk-pixbuf/gdk-pixbuf-io.c
++++ b/gdk-pixbuf/gdk-pixbuf-io.c
+@@ -1653,13 +1653,13 @@ out:
+ 
+ 
+ /**
+- * gdk_pixbuf_new_from_stream_at_scale_async:
++ * gdk_pixbuf_new_from_stream_at_scale_async: (finish-func gdk_pixbuf_new_from_stream_finish)
+  * @stream: a `GInputStream` from which to load the pixbuf
+  * @width: the width the image should have or -1 to not constrain the width
+  * @height: the height the image should have or -1 to not constrain the height
+  * @preserve_aspect_ratio: `TRUE` to preserve the image's aspect ratio
+- * @cancellable: (allow-none): optional `GCancellable` object, `NULL` to ignore
+- * @callback: a `GAsyncReadyCallback` to call when the pixbuf is loaded
++ * @cancellable: (nullable): optional `GCancellable` object, `NULL` to ignore
++ * @callback: (scope async) (closure user_data): a `GAsyncReadyCallback` to call when the pixbuf is loaded
+  * @user_data: the data to pass to the callback function
+  *
+  * Creates a new pixbuf by asynchronously loading an image from an input stream.
+@@ -1870,10 +1870,10 @@ gdk_pixbuf_new_from_resource_at_scale (const char *resource_path,
+ }
+ 
+ /**
+- * gdk_pixbuf_new_from_stream_async:
++ * gdk_pixbuf_new_from_stream_async: (finish-func gdk_pixbuf_new_from_stream_finish)
+  * @stream: a `GInputStream` from which to load the pixbuf
+- * @cancellable: (allow-none): optional `GCancellable` object, `NULL` to ignore
+- * @callback: a `GAsyncReadyCallback` to call when the pixbuf is loaded
++ * @cancellable: (nullable): optional `GCancellable` object, `NULL` to ignore
++ * @callback: (scope async) (closure user_data): a `GAsyncReadyCallback` to call when the pixbuf is loaded
+  * @user_data: the data to pass to the callback function
+  *
+  * Creates a new pixbuf by asynchronously loading an image from an input stream.

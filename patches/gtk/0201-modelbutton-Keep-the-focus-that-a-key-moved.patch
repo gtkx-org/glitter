@@ -1,0 +1,280 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 01:07:41 +0100
+Subject: [PATCH] modelbutton: Keep the focus that a key moved
+
+A menu item takes the focus when the pointer has rested on it for 80 ms
+while a submenu is open. A key that moved the focus in this time was
+undone. The surface also repeats the last motion after a layout, which
+started the wait again. Give up the wait when a key has moved the focus,
+and ignore the repeated motion after it.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3234
+Packet: gtk-menu-key-after-motion
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmodelbutton.c b/gtk/gtkmodelbutton.c
+index 1ea47fdc4dc61c4ea2610705dbcbf1044b107487..1680f79d942ea93bd25e3a3066b3800b6f43338a 100644
+--- a/gtk/gtkmodelbutton.c
++++ b/gtk/gtkmodelbutton.c
+@@ -173,6 +173,9 @@ struct _GtkModelButton
+   GtkSizeGroup *indicators;
+   char *accel;
+   guint open_timeout;
++  gpointer open_timeout_focus; /* only to compare */
++  double last_x, last_y;
++  guint last_key_moves;
+   GtkEventController *controller;
+ 
+   guint active : 1;
+@@ -1417,6 +1420,38 @@ open_submenu (gpointer data)
+   return G_SOURCE_REMOVE;
+ }
+ 
++static gpointer
++get_focus (GtkModelButton *button)
++{
++  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (button));
++
++  return root ? gtk_root_get_focus (root) : NULL;
++}
++
++static guint
++get_key_moves (GtkModelButton *button)
++{
++  GtkWidget *menu = gtk_widget_get_ancestor (GTK_WIDGET (button), GTK_TYPE_POPOVER_MENU);
++
++  return menu ? gtk_popover_menu_get_n_key_moves (GTK_POPOVER_MENU (menu)) : 0;
++}
++
++static gboolean
++open_timeout_cb (gpointer data)
++{
++  GtkModelButton *button = data;
++
++  /* A key has moved the focus since the pointer moved */
++  if (get_key_moves (button) != button->last_key_moves &&
++      get_focus (button) != button->open_timeout_focus)
++    {
++      button->open_timeout = 0;
++      return G_SOURCE_REMOVE;
++    }
++
++  return open_submenu (button);
++}
++
+ #define OPEN_TIMEOUT 80
+ 
+ static void
+@@ -1429,7 +1464,9 @@ start_open (GtkModelButton *button)
+       gtk_widget_get_visible (button->popover))
+     return;
+ 
+-  button->open_timeout = g_timeout_add (OPEN_TIMEOUT, open_submenu, button);
++  button->open_timeout_focus = get_focus (button);
++  button->last_key_moves = get_key_moves (button);
++  button->open_timeout = g_timeout_add (OPEN_TIMEOUT, open_timeout_cb, button);
+   gdk_source_set_static_name_by_id (button->open_timeout, "[gtk] open_submenu");
+ }
+ 
+@@ -1476,13 +1513,36 @@ pointer_cb (GObject    *object,
+     }
+ }
+ 
++static void
++enter_cb (GtkEventController *controller,
++          double              x,
++          double              y,
++          gpointer            data)
++{
++  GtkModelButton *button = data;
++
++  button->last_x = x;
++  button->last_y = y;
++  button->last_key_moves = get_key_moves (button);
++}
++
+ static void
+ motion_cb (GtkEventController *controller,
+            double              x,
+            double              y,
+            gpointer            data)
+ {
+-  start_open (GTK_MODEL_BUTTON (data));
++  GtkModelButton *button = data;
++
++  /* The surface repeats the last motion after a layout, which a key can cause */
++  if (x == button->last_x && y == button->last_y &&
++      get_key_moves (button) != button->last_key_moves)
++    return;
++
++  button->last_x = x;
++  button->last_y = y;
++
++  start_open (button);
+ }
+ 
+ static void
+@@ -1556,6 +1616,7 @@ gtk_model_button_init (GtkModelButton *self)
+ 
+   controller = gtk_event_controller_motion_new ();
+   g_signal_connect (controller, "notify::contains-pointer", G_CALLBACK (pointer_cb), self);
++  g_signal_connect (controller, "enter", G_CALLBACK (enter_cb), self);
+   g_signal_connect (controller, "motion", G_CALLBACK (motion_cb), self);
+   gtk_widget_add_controller (GTK_WIDGET (self), controller);
+ 
+diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
+index 12a3559e467434e736cb27d6b9494ca98a83c976..cbc33c4d4e25d87bcdb7ef7cbe6340da0b7711f8 100644
+--- a/gtk/gtkpopovermenu.c
++++ b/gtk/gtkpopovermenu.c
+@@ -173,6 +173,7 @@ struct _GtkPopoverMenu
+   GtkWidget *parent_menu;
+   GMenuModel *model;
+   GtkPopoverMenuFlags flags;
++  guint n_key_moves;
+ };
+ 
+ struct _GtkPopoverMenuClass
+@@ -232,6 +233,13 @@ gtk_popover_menu_close_submenus (GtkPopoverMenu *menu)
+     }
+ }
+ 
++/* How often a key was there to move the focus in the menu or its submenus */
++guint
++gtk_popover_menu_get_n_key_moves (GtkPopoverMenu *menu)
++{
++  return menu->n_key_moves;
++}
++
+ GtkWidget *
+ gtk_popover_menu_get_active_item (GtkPopoverMenu *menu)
+ {
+@@ -481,6 +489,8 @@ gtk_popover_menu_focus (GtkWidget        *widget,
+ {
+   GtkPopoverMenu *menu = GTK_POPOVER_MENU (widget);
+ 
++  menu->n_key_moves++;
++
+   if (gtk_widget_get_first_child (widget) == NULL)
+     {
+       return FALSE;
+diff --git a/gtk/gtkpopovermenuprivate.h b/gtk/gtkpopovermenuprivate.h
+index 6be819f70eb3dae77a7eca81e77bc0fcb1b16770..dc2b0a11c7a6ed5b2f321a1d247b4cb78ca06c8b 100644
+--- a/gtk/gtkpopovermenuprivate.h
++++ b/gtk/gtkpopovermenuprivate.h
+@@ -25,6 +25,7 @@ GtkWidget *gtk_popover_menu_get_active_item  (GtkPopoverMenu *menu);
+ void       gtk_popover_menu_set_active_item  (GtkPopoverMenu *menu,
+                                               GtkWidget      *item);
+ void       gtk_popover_menu_leave_active_item (GtkPopoverMenu *menu);
++guint      gtk_popover_menu_get_n_key_moves  (GtkPopoverMenu *menu);
+ GtkWidget *gtk_popover_menu_get_open_submenu (GtkPopoverMenu *menu);
+ void       gtk_popover_menu_set_open_submenu (GtkPopoverMenu *menu,
+                                               GtkWidget      *submenu);
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 20deacc3fe022e6e1c9b465d121ff84b5e96d157..c420599c2881bdf9913504d450fce38a5fbe35db 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -968,6 +968,94 @@ test_selected_with_open_submenu (void)
+   g_object_unref (model);
+ }
+ 
++static void
++emit_pointer (GtkWidget  *widget,
++              const char *signal,
++              double      x,
++              double      y)
++{
++  GListModel *controllers = gtk_widget_observe_controllers (widget);
++
++  for (guint i = 0; i < g_list_model_get_n_items (controllers); i++)
++    {
++      GtkEventController *controller = g_list_model_get_item (controllers, i);
++
++      if (GTK_IS_EVENT_CONTROLLER_MOTION (controller))
++        g_signal_emit_by_name (controller, signal, x, y);
++      g_object_unref (controller);
++    }
++
++  g_object_unref (controllers);
++}
++
++static void
++set_done (gpointer data)
++{
++  gboolean *done = data;
++
++  *done = TRUE;
++}
++
++static void
++wait_for_timeouts (void)
++{
++  gboolean done = FALSE;
++
++  g_timeout_add_once (300, set_done, &done);
++  while (!done)
++    g_main_context_iteration (NULL, TRUE);
++}
++
++static void
++test_key_after_motion (void)
++{
++  GMenu *model;
++  GtkWidget *popover, *entry, *other;
++  GtkRoot *root;
++
++  model = create_model ();
++  popover = open_menu (model, GTK_POPOVER_MENU_NESTED);
++  root = gtk_widget_get_root (popover);
++  entry = find_button (popover, "Open");
++  other = find_button (popover, "First");
++
++  set_contains_pointer (popover, TRUE);
++  set_contains_pointer (other, TRUE);
++  g_assert_true (gtk_root_get_focus (root) == other);
++
++  /* The motion that enters the item comes with the same position */
++  g_assert_true (gtk_widget_grab_focus (entry));
++  emit_pointer (other, "enter", 3, 5);
++  emit_pointer (other, "motion", 3, 5);
++  wait_for_timeouts ();
++  g_assert_true (gtk_root_get_focus (root) == other);
++
++  /* Something else than a key moves the focus */
++  emit_pointer (other, "motion", 4, 5);
++  g_assert_true (gtk_widget_grab_focus (entry));
++  wait_for_timeouts ();
++  g_assert_true (gtk_root_get_focus (root) == other);
++
++  emit_pointer (other, "motion", 5, 5);
++  g_assert_true (gtk_widget_child_focus (popover, GTK_DIR_DOWN));
++  entry = gtk_root_get_focus (root);
++  g_assert_true (entry != other);
++  wait_for_timeouts ();
++  g_assert_true (gtk_root_get_focus (root) == entry);
++
++  /* The surface repeats the motion after a layout */
++  emit_pointer (other, "motion", 5, 5);
++  wait_for_timeouts ();
++  g_assert_true (gtk_root_get_focus (root) == entry);
++
++  emit_pointer (other, "motion", 6, 5);
++  wait_for_timeouts ();
++  g_assert_true (gtk_root_get_focus (root) == other);
++
++  close_menu (popover);
++  g_object_unref (model);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1005,6 +1093,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/popover/grow/entry", GSIZE_TO_POINTER (GTK_TYPE_ENTRY), test_grow);
+   g_test_add_data_func ("/popover/grow/label", GSIZE_TO_POINTER (GTK_TYPE_LABEL), test_grow);
+   g_test_add_data_func ("/popover/grow/list-view", GSIZE_TO_POINTER (GTK_TYPE_LIST_VIEW), test_grow);
++  g_test_add_func ("/popover/menu/key-after-motion", test_key_after_motion);
+ 
+   return g_test_run ();
+ }

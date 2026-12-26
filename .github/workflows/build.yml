@@ -39,6 +39,8 @@ jobs:
         run: test/package
       - name: Test the loader
         run: test/loader
+      - name: Use lists and menus with a pointer
+        run: test/pointer
       - name: Install and run the package on every supported distribution
         run: test/install build/test
       - name: Upload the logs

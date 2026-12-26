@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sat, 26 Dec 2026 00:59:57 +0100
+Subject: [PATCH] listbase: Wait for a size before scrolling to an item
+
+Without a size, a list can't tell if an item is visible, so it put the
+item at its start. A list that got the focus before its first size
+scrolled its selected item to the top, and scroll_to() did the same.
+Remember the item and scroll to it once the list has a size.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3236
+Packet: gtk-list-scroll-before-size
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 8590df7d30e29866306ce9baba399351bd0437a7..8cce9f04e9c972f50dcf41435b8d6799a775b2b7 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -79,6 +79,9 @@ struct _GtkListBasePrivate
+   double anchor_align_across;
+   GtkPackType anchor_side_along;
+   GtkPackType anchor_side_across;
++  /* the item to scroll to once the list has a size */
++  GtkListItemTracker *pending_scroll;
++  GtkScrollInfo *pending_scroll_info;
+   guint n_retries;
+   guint center_widgets;
+   guint above_below_widgets;
+@@ -166,6 +169,19 @@ gtk_list_base_get_adjustment_values (GtkListBase    *self,
+     *page_size = gtk_adjustment_get_page_size (priv->adjustment[orientation]);
+ }
+ 
++static void
++gtk_list_base_clear_pending_scroll (GtkListBase *self)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++
++  if (priv->pending_scroll)
++    {
++      gtk_list_item_tracker_free (priv->item_manager, priv->pending_scroll);
++      priv->pending_scroll = NULL;
++    }
++  g_clear_pointer (&priv->pending_scroll_info, gtk_scroll_info_unref);
++}
++
+ static void
+ gtk_list_base_adjustment_value_changed_cb (GtkAdjustment *adjustment,
+                                            GtkListBase   *self)
+@@ -177,6 +193,8 @@ gtk_list_base_adjustment_value_changed_cb (GtkAdjustment *adjustment,
+   GtkPackType side_across, side_along;
+   guint pos;
+ 
++  gtk_list_base_clear_pending_scroll (self);
++
+   gtk_list_base_get_adjustment_values (self, OPPOSITE_ORIENTATION (priv->orientation), &area.x, &total_size, &area.width);
+   if (total_size == area.width)
+     align_across = 0.5;
+@@ -688,6 +706,7 @@ gtk_list_base_dispose (GObject *object)
+   gtk_list_base_clear_adjustment (self, GTK_ORIENTATION_HORIZONTAL);
+   gtk_list_base_clear_adjustment (self, GTK_ORIENTATION_VERTICAL);
+ 
++  gtk_list_base_clear_pending_scroll (self);
+   if (priv->anchor)
+     {
+       gtk_list_item_tracker_free (priv->item_manager, priv->anchor);
+@@ -921,6 +940,8 @@ gtk_list_base_scroll_to_item (GtkListBase   *self,
+   GdkRectangle area, viewport;
+   int x, y;
+ 
++  gtk_list_base_clear_pending_scroll (self);
++
+   if (!gtk_list_base_get_allocation (GTK_LIST_BASE (self), pos, &area))
+     {
+       g_clear_pointer (&scroll, gtk_scroll_info_unref);
+@@ -934,6 +955,15 @@ gtk_list_base_scroll_to_item (GtkListBase   *self,
+                                        gtk_list_base_get_opposite_orientation (GTK_LIST_BASE (self)),
+                                        &viewport.x, NULL, &viewport.width);
+ 
++  /* Without a size, there is no telling if the item is visible */
++  if (viewport.height <= 0)
++    {
++      priv->pending_scroll = gtk_list_item_tracker_new (priv->item_manager);
++      gtk_list_item_tracker_set_position (priv->item_manager, priv->pending_scroll, pos, 0, 0);
++      priv->pending_scroll_info = scroll;
++      return;
++    }
++
+   gtk_scroll_info_compute_scroll (scroll, &area, &viewport, &x, &y);
+ 
+   gtk_list_base_compute_scroll_align (area.y, area.height,
+@@ -2205,6 +2235,28 @@ gtk_list_base_update_adjustments (GtkListBase *self)
+   return scrolled_across || scrolled_along;
+ }
+ 
++/* Returns TRUE if an item was waiting for the list to have a size.
++ * The anchor has moved to it then.
++ */
++static gboolean
++gtk_list_base_apply_pending_scroll (GtkListBase *self)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  GtkListItemTracker *tracker;
++
++  if (priv->pending_scroll == NULL ||
++      gtk_widget_get_size (GTK_WIDGET (self), priv->orientation) <= 0)
++    return FALSE;
++
++  tracker = g_steal_pointer (&priv->pending_scroll);
++  gtk_list_base_scroll_to_item (self,
++                                gtk_list_item_tracker_get_position (priv->item_manager, tracker),
++                                g_steal_pointer (&priv->pending_scroll_info));
++  gtk_list_item_tracker_free (priv->item_manager, tracker);
++
++  return TRUE;
++}
++
+ /*<private>
+  * gtk_list_base_allocate:
+  * @self: a `GtkListBase`
+@@ -2212,8 +2264,9 @@ gtk_list_base_update_adjustments (GtkListBase *self)
+  * Updates the adjustments and allocates the children once the tiles
+  * have been positioned.
+  *
+- * Signal handlers of the adjustments can scroll the list. In that case
+- * nothing gets allocated, and the caller must measure and position the
++ * Signal handlers of the adjustments can scroll the list, and an item can
++ * be waiting for the list to have a size before it is scrolled to. In that
++ * case nothing gets allocated, and the caller must measure and position the
+  * tiles around the new anchor and call this function again.
+  *
+  * Returns: whether the children were allocated
+@@ -2233,6 +2286,9 @@ gtk_list_base_allocate (GtkListBase *self)
+ 
+   priv->n_retries = 0;
+ 
++  if (gtk_list_base_apply_pending_scroll (self))
++    return FALSE;
++
+   gtk_css_boxes_init (&boxes, GTK_WIDGET (self));
+ 
+   gtk_list_base_allocate_children (self, &boxes);
+@@ -2416,6 +2472,7 @@ gtk_list_base_set_model (GtkListBase       *self,
+   if (priv->model == model)
+     return FALSE;
+ 
++  gtk_list_base_clear_pending_scroll (self);
+   g_clear_object (&priv->model);
+ 
+   if (model)
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index 6b3e0ad61013e8e09f227b144f34f2d24a00bab1..89343ffba9fbef280d247668072ff4ccca53ce78 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -381,6 +381,62 @@ test_scroll_to (gconstpointer type)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++/* Adds a list to an open window, and moves the focus into it before
++ * it has a size
++ */
++static void
++check_before_size (GType    type,
++                   guint    selected,
++                   gboolean grab)
++{
++  Fixture fixture;
++  GtkAdjustment *adjustment;
++  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  double item_end;
++
++  fixture.window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (fixture.window), box);
++  gtk_window_present (GTK_WINDOW (fixture.window));
++  gtk_test_widget_wait_for_draw (fixture.window);
++
++  fixture.view = create_view (type, create_selection (100, selected));
++  fixture.scrolled_window = gtk_scrolled_window_new ();
++  gtk_widget_set_size_request (fixture.scrolled_window, 200, 200);
++  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (fixture.scrolled_window), fixture.view);
++  gtk_box_append (GTK_BOX (box), fixture.scrolled_window);
++
++  if (grab)
++    g_assert_true (gtk_widget_grab_focus (fixture.view));
++  else
++    scroll_to (fixture.view, selected, GTK_LIST_SCROLL_FOCUS);
++
++  adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (fixture.view));
++  while (gtk_adjustment_get_page_size (adjustment) == 0)
++    g_main_context_iteration (NULL, TRUE);
++  gtk_test_widget_wait_for_draw (fixture.window);
++
++  /* It scrolls only as far as it has to, so the item is the last one */
++  item_end = (selected + 1) * gtk_adjustment_get_upper (adjustment) / 100;
++  g_assert_cmpfloat_with_epsilon (gtk_adjustment_get_value (adjustment),
++                                  MAX (item_end - gtk_adjustment_get_page_size (adjustment), 0), 1);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_grab_before_size (gconstpointer type)
++{
++  check_before_size (GPOINTER_TO_SIZE (type), 3, TRUE);
++  check_before_size (GPOINTER_TO_SIZE (type), 50, TRUE);
++}
++
++static void
++test_scroll_to_before_size (gconstpointer type)
++{
++  check_before_size (GPOINTER_TO_SIZE (type), 3, FALSE);
++  check_before_size (GPOINTER_TO_SIZE (type), 50, FALSE);
++}
++
+ static void
+ test_multi_selection (gconstpointer type)
+ {
+@@ -482,6 +538,8 @@ add_tests (const char *name,
+     { "unselected/tab-all", test_unselected_tab_all },
+     { "last-focused", test_last_focused },
+     { "scroll-to", test_scroll_to },
++    { "before-size/grab", test_grab_before_size },
++    { "before-size/scroll-to", test_scroll_to_before_size },
+     { "multi-selection", test_multi_selection },
+   };
+ 
