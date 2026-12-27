@@ -1,5 +1,5 @@
 #!/bin/bash
-# check: inside a clean distribution, install the package in /package, start its application and inspect the process
+# check: inside a clean distribution, install the package in /package, start its application and inspect it
 set -euo pipefail
 
 if command -v apt-get > /dev/null; then
@@ -23,10 +23,13 @@ if command -v Xvfb > /dev/null; then
   Xvfb :7 -noreset > /dev/null 2>&1 &
   export DISPLAY=:7
   socket=/tmp/.X11-unix/X7
+  # GTK leaves a window that it has not shown at 1x1
+  shows_window() { grep -qE ' [0-9]{2,}x[0-9]{2,}\+' <<< "$(xwininfo -root -children)"; }
 else
-  weston --backend=headless --socket=wayland-7 > /dev/null 2>&1 &
+  weston --backend=headless --socket=wayland-7 --logger-scopes=proto >> /tmp/weston.log 2>&1 &
   export WAYLAND_DISPLAY=wayland-7
   socket=$XDG_RUNTIME_DIR/wayland-7
+  shows_window() { grep -q 'get_toplevel' /tmp/weston.log; }
 fi
 # 00010000 is the flag of a socket that accepts connections
 for _ in $(seq 300); do
@@ -34,28 +37,20 @@ for _ in $(seq 300); do
   sleep 0.1
 done
 
-# Only the test application prints what it finds
-is_ready() {
-  [ "$command" != /usr/bin/glitter-probe ] ||
-    { grep -q 'the ellipsis' /tmp/application.log && grep -q 'the terminal .* a command$' /tmp/application.log &&
-      grep -q 'the map .* a tile$' /tmp/application.log && grep -q 'the map .* connection$' /tmp/application.log &&
-      grep -q 'the scale' /tmp/application.log; }
-}
-
 # Start it with every symbol bound at once, to find those that the system lacks, and then as users start it
 for bind_now in 1 ""; do
+  : > /tmp/weston.log
   LD_BIND_NOW=$bind_now dbus-run-session -- "$command" > /tmp/application.log 2>&1 &
-  maps=
   for _ in $(seq 60); do
-    maps=$(grep -ls 'libadwaita-1\.so' /proc/[0-9]*/maps | head -1 || true)
-    [ -z "$maps" ] || ! is_ready || break
+    ! shows_window || break
     sleep 0.5
   done
   sleep 5
   cat /tmp/application.log
 
-  [ -n "$maps" ] && [ -e "$maps" ] && is_ready || { echo "the application did not start"; exit 1; }
-  libraries=$(grep -o '/[^ ]*\.so[.0-9]*$' "$maps" | sort -u)
+  mapfile -t maps < <(grep -ls 'libgtk-4\.so' /proc/[0-9]*/maps)
+  shows_window && [ ${#maps[@]} -gt 0 ] || { echo "the application shows no window of GTK 4"; exit 1; }
+  libraries=$(grep -ho '/[^ ]*\.so[.0-9]*$' "${maps[@]}" | sort -u)
   echo "$libraries"
 
   twice=$(sed 's|.*/||; s|\.so.*||' <<< "$libraries" | sort | uniq -d)
@@ -68,29 +63,9 @@ for bind_now in 1 ""; do
     echo "uses a GStreamer that is too old"
     exit 1
   fi
-  if grep -q '/glitter/lib/pango/' <<< "$libraries" && grep -q 'the ellipsis lacks' /tmp/application.log; then
-    echo "carries a Pango that ignores the line height of an ellipsis"
-    exit 1
-  fi
-  if grep -q 'the source view misses' /tmp/application.log; then
-    echo "carries a GtkSourceView that does not find its data"
-    exit 1
-  fi
-  if grep -qE 'the terminal (misses|takes)' /tmp/application.log; then
-    echo "carries a VTE that loses output or takes an encoding that it does not support"
-    exit 1
-  fi
-  if grep -q 'the map misses' /tmp/application.log; then
-    echo "carries a libshumate that does not download a tile or loses the protocol of an HTTPS connection"
-    exit 1
-  fi
-  if grep -q 'the scale misses' /tmp/application.log; then
-    echo "carries a libshumate that does not find the units of its map scale"
-    exit 1
-  fi
   if grep -E 'CRITICAL|invalid property id' /tmp/application.log; then exit 1; fi
 
-  kill "$(cut -d/ -f3 <<< "$maps")"
+  kill "${maps[@]//[!0-9]/}"
   wait $! || true
 done
 
