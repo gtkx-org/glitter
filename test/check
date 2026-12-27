@@ -6,12 +6,15 @@ if command -v apt-get > /dev/null; then
   package=$(echo /package/*.deb)
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y "$package"
-  command=/usr/bin/$(dpkg-deb --contents "$package" | grep -oP '\./usr/bin/\K[^ ]+')
+  files=$(dpkg --listfiles "$(dpkg-deb --field "$package" Package)")
 else
   package=$(echo /package/*.rpm)
   dnf -y install "$package"
-  command=$(rpm -qpl "$package" | grep '^/usr/bin/.')
+  files=$(rpm -qpl "$package")
 fi
+# The package may install other commands too. Exec comes first in the file, before those of the desktop actions.
+entry=$(grep '^/usr/share/applications/.*\.desktop$' <<< "$files") || { echo "the package has no desktop file"; exit 1; }
+command=$(sed -n '/^Exec *=/ { s/^Exec *= *//; s/%[a-zA-Z]//g; s/%%/%/g; p; q }' "$entry")
 
 # Gettext translates nothing in C.UTF-8, the only locale of these systems
 cp -r /usr/lib/locale/C.utf8 /usr/lib/locale/ru_RU.utf8
@@ -40,7 +43,7 @@ done
 # Start it with every symbol bound at once, to find those that the system lacks, and then as users start it
 for bind_now in 1 ""; do
   : > /tmp/weston.log
-  LD_BIND_NOW=$bind_now dbus-run-session -- "$command" > /tmp/application.log 2>&1 &
+  LD_BIND_NOW=$bind_now dbus-run-session -- sh -c "$command" > /tmp/application.log 2>&1 &
   for _ in $(seq 60); do
     ! shows_window || break
     sleep 0.5

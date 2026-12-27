@@ -18,7 +18,7 @@ podman run --rm --name glitter-package --security-opt label=disable --volume "$P
     done
     export DEPENDS=$(jq -cs "def lists: {depends: (map(.depends) | add), recommends: (map(.recommends) | add)};
       {deb: (map(.deb) | lists), rpm: (map(.rpm) | lists)}" $STAGE/glitter/depends*.json)
-    cp /glitter/test/probe.lang $STAGE/
+    cp /glitter/test/probe.lang /glitter/test/probe.desktop $STAGE/
     openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
       -keyout $STAGE/localhost.pem -out $STAGE/localhost.pem 2> /dev/null
     gcc -Wall -Werror -o $STAGE/probe /glitter/test/probe.c -ldl

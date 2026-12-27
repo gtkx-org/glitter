@@ -77,7 +77,7 @@ test/npm                          # install the packages in dist/npm/ and compar
 
 `test/pointer` runs the programs in `test/programs`, or only those you name. To run them with a GTK build on your own system, give its library folder to `test/programs/run`.
 
-`test/install` takes any folder with a deb and an rpm, so you can also give it the packages of a real application. It fails when the application shows no window, when one of its processes takes GTK or libadwaita from the system, when a library is loaded twice, and when the application logs a critical message.
+`test/install` takes any folder with a deb and an rpm, so you can also give it the packages of a real application. It starts the command in the package's desktop file, and fails when the application shows no window, when one of its processes takes GTK or libadwaita from the system, when a library is loaded twice, and when the application logs a critical message.
 
 ## Patches
 
