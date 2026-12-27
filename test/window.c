@@ -1,17 +1,47 @@
 /* A window with the widgets that need Glitter's own data: settings schemas, emoji, translations and the schema of
- * GtkSourceView's language files. A terminal runs a command in it, and a map downloads tiles. */
+ * GtkSourceView's language files. A terminal runs a command, and a map downloads tiles. The window is shown once their
+ * results are in, and a wrong result is a critical message. */
 #include <adwaita.h>
 #include <gtksourceview/gtksource.h>
 #include <shumate/shumate.h>
 #include <vte/vte.h>
 #include <locale.h>
 
+typedef enum
+{
+  RESULT_TERMINAL = 1 << 0,
+  RESULT_TILE = 1 << 1,
+  RESULT_HTTPS = 1 << 2,
+  RESULT_ALL = (1 << 3) - 1,
+} Result;
+
+static GtkWindow *window;
+static guint results;
+
+static void
+check (gboolean is_true, const char *message)
+{
+  if (is_true)
+    g_print ("%s\n", message);
+  else
+    g_critical ("failed: %s", message);
+}
+
+static void
+finish (Result result)
+{
+  if ((g_atomic_int_or (&results, result) | result) == RESULT_ALL)
+    g_idle_add_once ((GSourceOnceFunc) gtk_window_present, window);
+}
+
+/* The system's Pango may lack this fix. */
 static void
 check_ellipsis (GtkWidget *widget)
 {
   PangoLayout *layout = gtk_widget_create_pango_layout (widget, "A line that does not fit");
   PangoAttrList *attributes = pango_attr_list_new ();
   int whole, ellipsized;
+  char *maps;
 
   pango_attr_list_insert (attributes, pango_attr_line_height_new (0.5));
   pango_layout_set_attributes (layout, attributes);
@@ -19,8 +49,10 @@ check_ellipsis (GtkWidget *widget)
   pango_layout_set_width (layout, 50 * PANGO_SCALE);
   pango_layout_set_ellipsize (layout, PANGO_ELLIPSIZE_END);
   pango_layout_get_size (layout, NULL, &ellipsized);
-  g_print ("the ellipsis %s the line height\n",
-           pango_layout_is_ellipsized (layout) && ellipsized == whole ? "has" : "lacks");
+  g_file_get_contents ("/proc/self/maps", &maps, NULL, NULL);
+  if (strstr (maps, "/glitter/lib/pango/"))
+    check (pango_layout_is_ellipsized (layout) && ellipsized == whole, "the ellipsis has the line height");
+  g_free (maps);
   pango_attr_list_unref (attributes);
   g_object_unref (layout);
 }
@@ -39,24 +71,20 @@ new_source_view (void)
   gtk_text_buffer_set_text (GTK_TEXT_BUFFER (buffer), "glitter", -1);
   gtk_text_buffer_get_bounds (GTK_TEXT_BUFFER (buffer), &start, &end);
   gtk_source_buffer_ensure_highlight (buffer, &start, &end);
-  g_print ("the source view %s keywords\n",
-           gtk_source_buffer_iter_has_context_class (buffer, &start, "keyword") ? "highlights" : "misses");
+  check (gtk_source_buffer_iter_has_context_class (buffer, &start, "keyword"), "the source view highlights keywords");
   g_object_unref (buffer);
 
   return view;
 }
 
-/* The window may leave the terminal a single row, so this reads the rows above it too. */
 static void
 on_child_exited (VteTerminal *terminal)
 {
-  long column, row;
-  char *text;
+  char *text = vte_terminal_get_text_format (terminal, VTE_FORMAT_TEXT);
 
-  vte_terminal_get_cursor_position (terminal, &column, &row);
-  text = vte_terminal_get_text_range_format (terminal, VTE_FORMAT_TEXT, 0, 0, row, column, NULL);
-  g_print ("the terminal %s the output of a command\n", strstr (text, "glitter") ? "shows" : "misses");
+  check (strstr (text, "glitter") != NULL, "the terminal shows the output of a command");
   g_free (text);
+  finish (RESULT_TERMINAL);
 }
 
 static GtkWidget *
@@ -68,8 +96,8 @@ new_terminal (void)
   GError *error = NULL;
   gboolean is_set = vte_terminal_set_encoding (terminal, "ISO-8859-1", &error);
 
-  g_print ("the terminal %s an encoding other than UTF-8\n",
-           !is_set && error && g_str_equal (vte_terminal_get_encoding (terminal), "UTF-8") ? "refuses" : "takes");
+  check (!is_set && error && g_str_equal (vte_terminal_get_encoding (terminal), "UTF-8"),
+         "the terminal refuses an encoding other than UTF-8");
   g_clear_error (&error);
   g_signal_connect (terminal, "child-exited", G_CALLBACK (on_child_exited), NULL);
   vte_terminal_spawn_async (terminal, VTE_PTY_DEFAULT, NULL, command, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, -1, NULL,
@@ -103,9 +131,9 @@ serve_https (GThreadedSocketService *service, GSocketConnection *connection, GOb
   g_object_set (stream, "advertised-protocols", protocols, NULL);
   g_input_stream_read_all (g_io_stream_get_input_stream (stream), request, 3, NULL, NULL, NULL);
   g_object_get (stream, "negotiated-protocol", &agreed, NULL);
-  g_print ("the map %s the protocol of its HTTPS connection\n",
-           g_str_equal (request, agreed ? "PRI" : "GET") ? "speaks" : "misses");
+  check (g_str_equal (request, agreed ? "PRI" : "GET"), "the map speaks the protocol of its HTTPS connection");
   g_free (agreed);
+  finish (RESULT_HTTPS);
 
   return TRUE;
 }
@@ -129,7 +157,8 @@ on_tile_downloaded (ShumateDataSourceRequest *request)
 {
   GBytes *tile = shumate_data_source_request_get_data (request);
 
-  g_print ("the map %s a tile\n", tile && g_bytes_get_size (tile) == 7 ? "downloads" : "misses");
+  check (tile && g_bytes_get_size (tile) == 7, "the map downloads a tile");
+  finish (RESULT_TILE);
 }
 
 /* test/check provides the locale */
@@ -142,8 +171,8 @@ check_scale (void)
 
   setlocale (LC_MESSAGES, "ru_RU.UTF-8");
   scale = g_object_ref_sink (GTK_WIDGET (shumate_scale_new (viewport)));
-  g_print ("the scale %s its translation\n",
-           g_strcmp0 (gtk_label_get_label (GTK_LABEL (gtk_widget_get_first_child (scale))), "1\u00a0м") ? "misses" : "finds");
+  check (g_strcmp0 (gtk_label_get_label (GTK_LABEL (gtk_widget_get_first_child (scale))), "1\u00a0м") == 0,
+         "the scale finds its translation");
   setlocale (LC_MESSAGES, locale);
 
   g_object_unref (scale);
@@ -168,10 +197,10 @@ new_map (void)
 static void
 activate (GtkApplication *app)
 {
-  GtkWidget *window = adw_application_window_new (app);
   GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
   GtkWidget *entry = gtk_entry_new ();
 
+  window = GTK_WINDOW (adw_application_window_new (app));
   gtk_box_append (GTK_BOX (box), adw_header_bar_new ());
   gtk_box_append (GTK_BOX (box), entry);
   gtk_box_append (GTK_BOX (box), gtk_color_chooser_widget_new ());
@@ -182,8 +211,7 @@ activate (GtkApplication *app)
   gtk_box_append (GTK_BOX (box), new_map ());
   gtk_widget_set_parent (gtk_emoji_chooser_new (), entry);
   adw_application_window_set_content (ADW_APPLICATION_WINDOW (window), box);
-  gtk_window_present (GTK_WINDOW (window));
-  check_ellipsis (window);
+  check_ellipsis (GTK_WIDGET (window));
 }
 
 int

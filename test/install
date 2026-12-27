@@ -1,6 +1,6 @@
 #!/bin/bash
 # install <folder> [distribution]...: install the deb or rpm of a folder on each distribution, start its
-# application and check that the process uses Glitter's GTK and libadwaita. The logs are in <folder>/logs.
+# application and check that it shows a window and uses Glitter's GTK and libadwaita. The logs are in <folder>/logs.
 set -euo pipefail
 folder=$(realpath "$1")
 shift
@@ -12,9 +12,9 @@ mkdir -p "$folder/logs"
 run() {
   local distribution=$1 packages
   case $distribution in
-    debian* | ubuntu*) packages="apt-get update && apt-get install -y xvfb dbus" ;;
+    debian* | ubuntu*) packages="apt-get update && apt-get install -y xvfb x11-utils dbus" ;;
     alma10) packages="dnf -y install epel-release && dnf -y install weston dbus-daemon" ;;
-    *) packages="dnf -y install xorg-x11-server-Xvfb dbus-daemon" ;;
+    *) packages="dnf -y install xorg-x11-server-Xvfb /usr/bin/xwininfo dbus-daemon" ;;
   esac
   printf 'FROM localhost/glitter-base-%s\nRUN %s\n' "$distribution" "$packages" |
     podman build --quiet --tag "localhost/glitter-test-$distribution" - &&
