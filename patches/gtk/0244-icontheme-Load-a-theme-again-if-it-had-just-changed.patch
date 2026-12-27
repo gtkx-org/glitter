@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Sun, 27 Dec 2026 22:23:24 +0100
+Subject: [PATCH] icontheme: Load a theme again if it had just changed
+
+The theme compares the modification time of a directory in whole seconds,
+and gtk-update-icon-cache sets that time back to the time of the cache. So
+icons that were added within a second of loading the theme stayed missing
+until the directory changed again.
+
+When a directory changed right before the theme was loaded, load it again
+at the next check.
+
+Packet: gtk-icon-theme-change-in-same-second
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkicontheme.c b/gtk/gtkicontheme.c
+index ac13d6b8a0e2ff3cf43cb772f6422982ad16e92e..136512a17ffefdcebbacb730aacac3c6d1493f72 100644
+--- a/gtk/gtkicontheme.c
++++ b/gtk/gtkicontheme.c
+@@ -419,6 +419,7 @@ typedef struct
+   time_t mtime;
+   GtkIconCache *cache;
+   gboolean exists;
++  gboolean changed_recently;
+ } IconThemeDirMtime;
+ 
+ static void              gtk_icon_theme_finalize          (GObject          *object);
+@@ -1637,6 +1638,18 @@ gtk_icon_theme_get_theme_name (GtkIconTheme *self)
+   return theme_name;
+ }
+ 
++/* The modification time has a resolution of one second, and gtk-update-icon-cache
++ * sets it back to the time of the cache. A directory that has just changed can
++ * therefore change again and keep its modification time.
++ */
++static gboolean
++is_recent_mtime (time_t mtime)
++{
++  gint64 age = g_get_real_time () / G_USEC_PER_SEC - mtime;
++
++  return age >= 0 && age <= 2;
++}
++
+ static void
+ insert_theme (GtkIconTheme *self,
+               const char   *theme_name)
+@@ -1670,6 +1683,7 @@ insert_theme (GtkIconTheme *self,
+         {
+           dir_mtime.mtime = stat_buf.st_mtime;
+           dir_mtime.exists = TRUE;
++          dir_mtime.changed_recently = is_recent_mtime (stat_buf.st_mtime);
+ 
+           if (!theme_file)
+             {
+@@ -1691,6 +1705,7 @@ insert_theme (GtkIconTheme *self,
+         {
+           dir_mtime.mtime = 0;
+           dir_mtime.exists = FALSE;
++          dir_mtime.changed_recently = FALSE;
+         }
+ 
+       g_array_append_val (self->dir_mtimes, dir_mtime);
+@@ -1886,12 +1901,14 @@ load_themes (GtkIconTheme *self)
+       dir_mtime->dir = g_strdup (dir);
+       dir_mtime->mtime = 0;
+       dir_mtime->exists = FALSE;
++      dir_mtime->changed_recently = FALSE;
+       dir_mtime->cache = NULL;
+ 
+       if (g_stat (dir, &stat_buf) != 0 || !S_ISDIR (stat_buf.st_mode))
+         continue;
+       dir_mtime->mtime = stat_buf.st_mtime;
+       dir_mtime->exists = TRUE;
++      dir_mtime->changed_recently = is_recent_mtime (stat_buf.st_mtime);
+ 
+       dir_mtime->cache = gtk_icon_cache_new_for_path (dir);
+       if (dir_mtime->cache != NULL)
+@@ -2637,6 +2654,7 @@ rescan_themes (GtkIconTheme *self)
+       /* dir mtime didn't change */
+       if (stat_res == 0 && dir_mtime->exists &&
+           S_ISDIR (stat_buf.st_mode) &&
++          !dir_mtime->changed_recently &&
+           dir_mtime->mtime == stat_buf.st_mtime)
+         continue;
+       /* didn't exist before, and still doesn't */
+diff --git a/testsuite/gtk/icontheme.c b/testsuite/gtk/icontheme.c
+index b290cfe6802c1475f039835f555bcde3ff41308e..f7b9eef8192610b4be407764086ca85da35e9abb 100644
+--- a/testsuite/gtk/icontheme.c
++++ b/testsuite/gtk/icontheme.c
+@@ -1,4 +1,5 @@
+ #include <gtk/gtk.h>
++#include <glib/gstdio.h>
+ 
+ #include <string.h>
+ 
+@@ -687,6 +688,118 @@ test_inherit (void)
+                       "/icons2/scalable/one-two-symbolic-rtl.svg");
+ }
+ 
++static void
++add_theme_file (const char *theme_dir,
++                const char *name,
++                const char *contents)
++{
++  char *path = g_build_filename (theme_dir, name, NULL);
++  char *parent = g_path_get_dirname (path);
++  GError *error = NULL;
++
++  g_assert_cmpint (g_mkdir_with_parents (parent, 0755), ==, 0);
++  g_file_set_contents (path, contents, -1, &error);
++  g_assert_no_error (error);
++
++  g_free (parent);
++  g_free (path);
++}
++
++static void
++set_mtime (const char *path,
++           guint64     mtime)
++{
++  GFile *file = g_file_new_for_path (path);
++  GError *error = NULL;
++
++  g_file_set_attribute_uint64 (file, G_FILE_ATTRIBUTE_TIME_MODIFIED, mtime,
++                               G_FILE_QUERY_INFO_NONE, NULL, &error);
++  g_assert_no_error (error);
++
++  g_object_unref (file);
++}
++
++static void
++assert_example_icon (GtkIconTheme *theme,
++                     const char   *theme_dir,
++                     const char   *name)
++{
++  GtkIconPaintable *icon;
++  GFile *file;
++  char *path, *expected;
++
++  icon = gtk_icon_theme_lookup_icon (theme, "example", NULL, 32, 1, GTK_TEXT_DIR_NONE, 0);
++  file = gtk_icon_paintable_get_file (icon);
++  path = g_file_get_path (file);
++  expected = g_build_filename (theme_dir, name, NULL);
++  g_assert_cmpstr (path, ==, expected);
++
++  g_free (expected);
++  g_free (path);
++  g_object_unref (file);
++  g_object_unref (icon);
++}
++
++/* An icon that is added right after the theme was loaded
++ * doesn't change the modification time of the directory
++ */
++static void
++test_add_icon_same_mtime (void)
++{
++  const char *files[] = {
++    "24x24/apps/example.png", "24x24/apps", "24x24",
++    "32x32/apps/example.png", "32x32/apps", "32x32",
++    "index.theme", "",
++  };
++  GtkIconTheme *theme;
++  GError *error = NULL;
++  char *base_dir, *theme_dir;
++  guint64 mtime;
++
++  base_dir = g_dir_make_tmp ("icontheme-XXXXXX", &error);
++  g_assert_no_error (error);
++  theme_dir = g_build_filename (base_dir, "hicolor", NULL);
++
++  add_theme_file (theme_dir, "index.theme",
++                  "[Icon Theme]\n"
++                  "Name=Hicolor\n"
++                  "Directories=24x24/apps,32x32/apps\n"
++                  "[24x24/apps]\n"
++                  "Size=24\n"
++                  "Type=Threshold\n"
++                  "[32x32/apps]\n"
++                  "Size=32\n"
++                  "Type=Threshold\n");
++  add_theme_file (theme_dir, "24x24/apps/example.png", "");
++  mtime = g_get_real_time () / G_USEC_PER_SEC;
++  set_mtime (theme_dir, mtime);
++
++  theme = gtk_icon_theme_new ();
++  gtk_icon_theme_set_search_path (theme, (const char *[]) { base_dir, NULL });
++  assert_example_icon (theme, theme_dir, "24x24/apps/example.png");
++
++  add_theme_file (theme_dir, "32x32/apps/example.png", "");
++  set_mtime (theme_dir, mtime);
++
++  /* The theme looks for changes when it is used after more than 5 seconds */
++  g_usleep (6 * G_USEC_PER_SEC);
++  assert_example_icon (theme, theme_dir, "32x32/apps/example.png");
++
++  g_object_unref (theme);
++
++  for (guint i = 0; i < G_N_ELEMENTS (files); i++)
++    {
++      char *path = g_build_filename (theme_dir, files[i], NULL);
++
++      g_assert_cmpint (g_remove (path), ==, 0);
++      g_free (path);
++    }
++  g_assert_cmpint (g_remove (base_dir), ==, 0);
++
++  g_free (theme_dir);
++  g_free (base_dir);
++}
++
+ static void
+ require_env (const char *var)
+ {
+@@ -721,6 +834,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/icontheme/lookup_order7", test_lookup_order7);
+   g_test_add_func ("/icontheme/lookup_order8", test_lookup_order8);
+   g_test_add_func ("/icontheme/lookup_order9", test_lookup_order9);
++  g_test_add_func ("/icontheme/add-icon-same-mtime", test_add_icon_same_mtime);
+ 
+   return g_test_run();
+ }
