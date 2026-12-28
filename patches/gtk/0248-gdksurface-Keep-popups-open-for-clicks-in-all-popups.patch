@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 29 Dec 2026 00:30:06 +0100
+Subject: [PATCH] gdksurface: Keep popups open for clicks in all popups inside
+
+A click hid an autohide popup and those around it, unless it was in the
+popup itself or in a direct child. Popups can be nested deeper without
+hiding by themselves. Look at all parents of the clicked popup, and stop
+hiding at the first popup that it is in.
+
+Packet: gtk-popup-click-in-nested-popup
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/gdksurface.c b/gdk/gdksurface.c
+index 422dbd4bdd79b02c2d8ae956dadab832a5ee35be..c43bf05403f350bb955f42a28901710d78e3e1b5 100644
+--- a/gdk/gdksurface.c
++++ b/gdk/gdksurface.c
+@@ -2822,6 +2822,16 @@ gdk_surface_queue_set_is_mapped (GdkSurface *surface,
+     }
+ }
+ 
++static gboolean
++is_same_or_descendant (GdkSurface *surface,
++                       GdkSurface *ancestor)
++{
++  while (surface && surface != ancestor)
++    surface = surface->parent;
++
++  return surface != NULL;
++}
++
+ static gboolean
+ check_autohide (GdkEvent *event)
+ {
+@@ -2856,9 +2866,7 @@ check_autohide (GdkEvent *event)
+             event_surface = NULL;
+ 
+           if (grab_surface->autohide &&
+-              (!event_surface ||
+-               (grab_surface != event_surface &&
+-                grab_surface != event_surface->parent)))
++              !is_same_or_descendant (event_surface, grab_surface))
+             {
+               GdkSurface *surface = grab_surface;
+ 
+@@ -2867,7 +2875,8 @@ check_autohide (GdkEvent *event)
+                   gdk_surface_hide (surface);
+                   surface = surface->parent;
+                 }
+-              while (surface->autohide && surface != event_surface);
++              while (surface->autohide &&
++                     !is_same_or_descendant (event_surface, surface));
+ 
+               return TRUE;
+             }
+diff --git a/testsuite/gdk/autohide.c b/testsuite/gdk/autohide.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2b53224a730c28ac7829e38e1bb3387163bb311f
+--- /dev/null
++++ b/testsuite/gdk/autohide.c
+@@ -0,0 +1,106 @@
++#include <gtk/gtk.h>
++
++#include "gdk/gdkdisplayprivate.h"
++#include "gdk/gdkeventsprivate.h"
++#include "gdk/gdksurfaceprivate.h"
++
++static GdkSurface *
++create_popup (GdkSurface *parent,
++              gboolean    autohide)
++{
++  GdkSurface *surface = gdk_surface_new_popup (parent, autohide);
++
++  gdk_surface_set_is_mapped (surface, TRUE);
++
++  return surface;
++}
++
++static void
++grab_pointer (GdkSurface *surface)
++{
++  GdkDisplay *display = gdk_surface_get_display (surface);
++  GdkDevice *pointer = gdk_seat_get_pointer (gdk_display_get_default_seat (display));
++
++  _gdk_display_add_device_grab (display, pointer, surface, TRUE,
++                                GDK_ALL_EVENTS_MASK,
++                                _gdk_display_get_next_serial (display),
++                                GDK_CURRENT_TIME, FALSE);
++}
++
++static void
++click (GdkSurface *surface)
++{
++  GdkSeat *seat = gdk_display_get_default_seat (gdk_surface_get_display (surface));
++  GdkEvent *event;
++
++  event = gdk_button_event_new (GDK_BUTTON_PRESS, surface,
++                                gdk_seat_get_pointer (seat), NULL,
++                                GDK_CURRENT_TIME, 0, GDK_BUTTON_PRIMARY,
++                                1, 1, NULL);
++  gdk_surface_handle_event (event);
++  gdk_event_unref (event);
++
++  /* Surfaces report that they are hidden from an idle */
++  while (g_main_context_iteration (NULL, FALSE));
++}
++
++static void
++test_click_in_descendant (void)
++{
++  GdkSurface *toplevel, *outer, *middle, *inner;
++
++  toplevel = gdk_surface_new_toplevel (gdk_display_get_default ());
++  gdk_surface_set_is_mapped (toplevel, TRUE);
++  outer = create_popup (toplevel, TRUE);
++  middle = create_popup (outer, FALSE);
++  inner = create_popup (middle, FALSE);
++  grab_pointer (outer);
++
++  click (middle);
++  g_assert_true (gdk_surface_get_mapped (outer));
++
++  click (inner);
++  g_assert_true (gdk_surface_get_mapped (outer));
++
++  click (toplevel);
++  g_assert_false (gdk_surface_get_mapped (outer));
++
++  gdk_surface_destroy (inner);
++  gdk_surface_destroy (middle);
++  gdk_surface_destroy (outer);
++  gdk_surface_destroy (toplevel);
++}
++
++static void
++test_click_beside (void)
++{
++  GdkSurface *toplevel, *outer, *beside, *menu;
++
++  toplevel = gdk_surface_new_toplevel (gdk_display_get_default ());
++  gdk_surface_set_is_mapped (toplevel, TRUE);
++  outer = create_popup (toplevel, TRUE);
++  beside = create_popup (outer, FALSE);
++  menu = create_popup (outer, TRUE);
++  grab_pointer (outer);
++  grab_pointer (menu);
++
++  click (beside);
++  g_assert_false (gdk_surface_get_mapped (menu));
++  g_assert_true (gdk_surface_get_mapped (outer));
++
++  gdk_surface_destroy (menu);
++  gdk_surface_destroy (beside);
++  gdk_surface_destroy (outer);
++  gdk_surface_destroy (toplevel);
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_func ("/autohide/click-in-descendant", test_click_in_descendant);
++  g_test_add_func ("/autohide/click-beside", test_click_beside);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gdk/meson.build b/testsuite/gdk/meson.build
+index f157080ef90b33d3f782603394a7d923b7c02d2b..9091483235c4ee924fbc04ca127e3ddb365ae143 100644
+--- a/testsuite/gdk/meson.build
++++ b/testsuite/gdk/meson.build
+@@ -78,6 +78,7 @@ foreach t : tests
+ endforeach
+ 
+ internal_tests = [
++  { 'name': 'autohide' },
+   { 'name': 'colorstate-internal' },
+   { 'name': 'dihedral' },
+   { 'name': 'drag' },

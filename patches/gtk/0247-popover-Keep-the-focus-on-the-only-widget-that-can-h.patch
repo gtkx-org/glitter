@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 29 Dec 2026 00:30:06 +0100
+Subject: [PATCH] popover: Keep the focus on the only widget that can have it
+
+The keys that move the focus wrap around in a popover. When there was
+nothing else to focus, the scrolled window around the widget took the
+focus, and a menu passed the key on to the window behind it. Enter then
+did nothing in a menu with one item, or in the list of a drop-down after
+Tab.
+
+A scrolled window only takes the focus when none of its children can,
+so also look for a child that has the focus already.
+
+Packet: gtk-popover-only-focus-widget
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
+index 92bcf3e4fb0f05c13d6dd37967b819cae467d0dd..68304e2748e75b4e737c6a5e9bf57f1127369c00 100644
+--- a/gtk/gtkpopovermenu.c
++++ b/gtk/gtkpopovermenu.c
+@@ -575,8 +575,10 @@ gtk_popover_menu_focus (GtkWidget        *widget,
+             {
+               gtk_widget_set_focus_child (p, NULL);
+             }
+-          if (gtk_widget_focus_move (widget, direction))
+-            return TRUE;
++
++          /* The focus stays where it is if there is no other item */
++          gtk_widget_focus_move (widget, direction);
++          return TRUE;
+         }
+     }
+ 
+diff --git a/gtk/gtkscrolledwindow.c b/gtk/gtkscrolledwindow.c
+index b7096c4eddf426691e939efc2a7a9584624995e1..0df10737b753f848b13d47b2ebc00909d5bc7e21 100644
+--- a/gtk/gtkscrolledwindow.c
++++ b/gtk/gtkscrolledwindow.c
+@@ -3571,9 +3571,13 @@ gtk_scrolled_window_focus (GtkWidget        *widget,
+ {
+   GtkScrolledWindow *scrolled_window = GTK_SCROLLED_WINDOW (widget);
+   GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
++  GtkRoot *root = gtk_widget_get_root (widget);
++  GtkWidget *focus = root ? gtk_root_get_focus (root) : NULL;
+   gboolean had_focus_child;
+ 
+-  had_focus_child = gtk_widget_get_focus_child (widget) != NULL;
++  /* Popovers unset the focus child to wrap around, and keep the focus */
++  had_focus_child = gtk_widget_get_focus_child (widget) != NULL ||
++                    (focus && gtk_widget_is_ancestor (focus, widget));
+ 
+   if (priv->focus_out)
+     {
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index bdee39df65cb23a8fbcb16007662982ab0d1c99f..a39aeb673ef31903340cfd95a12bcef9e96f5380 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -1215,6 +1215,62 @@ test_selected_after_close (void)
+   g_object_unref (model);
+ }
+ 
++static void
++test_only_item (gconstpointer data)
++{
++  GtkDirectionType direction = GPOINTER_TO_INT (data);
++  GMenu *model;
++  GtkWidget *window, *button, *popover, *entry;
++
++  button = gtk_button_new ();
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), button);
++  gtk_window_present (GTK_WINDOW (window));
++
++  model = g_menu_new ();
++  g_menu_append (model, "Only", NULL);
++  popover = gtk_popover_menu_new_from_model (G_MENU_MODEL (model));
++  gtk_widget_set_parent (popover, button);
++  gtk_popover_popup (GTK_POPOVER (popover));
++
++  entry = find_button (popover, "Only");
++  g_assert_true (gtk_widget_grab_focus (entry));
++  for (int i = 0; i < 2; i++)
++    {
++      g_assert_true (gtk_widget_child_focus (popover, direction));
++      g_assert_true (gtk_root_get_focus (GTK_ROOT (window)) == entry);
++    }
++
++  close_menu (popover);
++  g_object_unref (model);
++}
++
++static void
++test_only_child (void)
++{
++  GtkWidget *window, *button, *child, *sw, *popover;
++
++  button = gtk_button_new ();
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), button);
++  gtk_window_present (GTK_WINDOW (window));
++
++  child = gtk_button_new ();
++  sw = gtk_scrolled_window_new ();
++  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (sw), child);
++  popover = gtk_popover_new ();
++  gtk_popover_set_child (GTK_POPOVER (popover), sw);
++  gtk_widget_set_parent (popover, button);
++  gtk_popover_popup (GTK_POPOVER (popover));
++
++  g_assert_true (gtk_widget_grab_focus (child));
++  g_assert_true (gtk_widget_child_focus (popover, GTK_DIR_TAB_FORWARD));
++  g_assert_true (gtk_root_get_focus (GTK_ROOT (window)) == child);
++
++  gtk_widget_unparent (popover);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1258,6 +1314,9 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/popover/menu/leave-nested-submenu/left", GINT_TO_POINTER (TRUE), test_leave_nested_submenu);
+   g_test_add_func ("/popover/menu/leave-submenu-under-pointer", test_leave_submenu_under_pointer);
+   g_test_add_func ("/popover/menu/selected-after-close", test_selected_after_close);
++  g_test_add_data_func ("/popover/menu/only-item/down", GINT_TO_POINTER (GTK_DIR_DOWN), test_only_item);
++  g_test_add_data_func ("/popover/menu/only-item/tab", GINT_TO_POINTER (GTK_DIR_TAB_FORWARD), test_only_item);
++  g_test_add_func ("/popover/only-child", test_only_child);
+ 
+   return g_test_run ();
+ }

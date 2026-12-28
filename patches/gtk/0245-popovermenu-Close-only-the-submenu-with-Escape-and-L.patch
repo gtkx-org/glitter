@@ -1,0 +1,289 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 29 Dec 2026 00:30:06 +0100
+Subject: [PATCH] popovermenu: Close only the submenu with Escape and Left
+
+Escape and Left in a nested submenu closed the whole menu, because a
+menu pops down after its submenus. That is right for an item that was
+activated, but not for a key that leaves the submenu.
+
+Hide the submenu without popping it down, and give the focus back to
+its item. The pointer may rest on that item, and enters it again when
+the submenu closes. Don't open the submenu again before it moves.
+
+Packet: gtk-menu-leave-submenu
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmodelbutton.c b/gtk/gtkmodelbutton.c
+index 1680f79d942ea93bd25e3a3066b3800b6f43338a..f208202b557a4fbc1f8a3eb6c6a9a11972455f99 100644
+--- a/gtk/gtkmodelbutton.c
++++ b/gtk/gtkmodelbutton.c
+@@ -1493,17 +1493,7 @@ pointer_cb (GObject    *object,
+ 
+   popover = gtk_widget_get_ancestor (target, GTK_TYPE_POPOVER_MENU);
+ 
+-  if (contains)
+-    {
+-      if (popover)
+-        {
+-          if (gtk_popover_menu_get_open_submenu (GTK_POPOVER_MENU (popover)) != NULL)
+-            start_open (GTK_MODEL_BUTTON (target));
+-          else
+-            open_submenu (target);
+-        }
+-    }
+-  else
++  if (!contains)
+     {
+       GtkModelButton *button = data;
+ 
+@@ -1520,10 +1510,25 @@ enter_cb (GtkEventController *controller,
+           gpointer            data)
+ {
+   GtkModelButton *button = data;
++  GtkWidget *popover;
++
++  /* The pointer enters the item again without moving when a key closes a submenu */
++  if (x == button->last_x && y == button->last_y &&
++      get_key_moves (button) > button->last_key_moves)
++    return;
+ 
+   button->last_x = x;
+   button->last_y = y;
+   button->last_key_moves = get_key_moves (button);
++
++  popover = gtk_widget_get_ancestor (GTK_WIDGET (button), GTK_TYPE_POPOVER_MENU);
++  if (popover)
++    {
++      if (gtk_popover_menu_get_open_submenu (GTK_POPOVER_MENU (popover)) != NULL)
++        start_open (button);
++      else
++        open_submenu (button);
++    }
+ }
+ 
+ static void
+diff --git a/gtk/gtkpopover.c b/gtk/gtkpopover.c
+index b6fc99612ea12e7f8dc7feafb3b1143c28f14e1c..c26ae0c9de21baa4a1845f8adca3d3c93408a7a4 100644
+--- a/gtk/gtkpopover.c
++++ b/gtk/gtkpopover.c
+@@ -902,7 +902,9 @@ gtk_popover_key_pressed (GtkWidget       *widget,
+ 
+   if (keyval == GDK_KEY_Escape)
+     {
+-      gtk_popover_popdown (popover);
++      if (!GTK_IS_POPOVER_MENU (popover) ||
++          !gtk_popover_menu_back_to_parent_menu (GTK_POPOVER_MENU (popover)))
++        gtk_popover_popdown (popover);
+       return TRUE;
+     }
+ 
+diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
+index cbc33c4d4e25d87bcdb7ef7cbe6340da0b7711f8..371baafa513beb63e2f7c1bd362e372e1a24a073 100644
+--- a/gtk/gtkpopovermenu.c
++++ b/gtk/gtkpopovermenu.c
+@@ -233,7 +233,36 @@ gtk_popover_menu_close_submenus (GtkPopoverMenu *menu)
+     }
+ }
+ 
+-/* How often a key was there to move the focus in the menu or its submenus */
++/* Close the open submenu, and go on in the menu. Popping the submenu
++ * down would close the menu too.
++ */
++static void
++gtk_popover_menu_close_submenu (GtkPopoverMenu *menu)
++{
++  gtk_popover_menu_close_submenus (menu);
++
++  if (menu->active_item)
++    gtk_widget_grab_focus (menu->active_item);
++}
++
++/* Returns FALSE if the menu is not an open submenu */
++gboolean
++gtk_popover_menu_back_to_parent_menu (GtkPopoverMenu *menu)
++{
++  GtkPopoverMenu *parent_menu = (GtkPopoverMenu *) menu->parent_menu;
++
++  if (!parent_menu || parent_menu->open_submenu != GTK_WIDGET (menu))
++    return FALSE;
++
++  for (GtkWidget *outer = menu->parent_menu; outer; outer = GTK_POPOVER_MENU (outer)->parent_menu)
++    GTK_POPOVER_MENU (outer)->n_key_moves++;
++
++  gtk_popover_menu_close_submenu (parent_menu);
++
++  return TRUE;
++}
++
++/* How often a key moved the focus in the menu or its submenus since the menu opened */
+ guint
+ gtk_popover_menu_get_n_key_moves (GtkPopoverMenu *menu)
+ {
+@@ -503,14 +532,7 @@ gtk_popover_menu_focus (GtkWidget        *widget,
+             return TRUE;
+           if (direction == GTK_DIR_LEFT)
+             {
+-              if (menu->open_submenu)
+-                {
+-                  gtk_popover_popdown (GTK_POPOVER (menu->open_submenu));
+-                  menu->open_submenu = NULL;
+-                }
+-
+-              gtk_widget_grab_focus (menu->active_item);
+-
++              gtk_popover_menu_close_submenu (menu);
+               return TRUE;
+             }
+           return FALSE;
+@@ -598,6 +620,7 @@ static void
+ gtk_popover_menu_show (GtkWidget *widget)
+ {
+   gtk_popover_menu_set_open_submenu (GTK_POPOVER_MENU (widget), NULL);
++  GTK_POPOVER_MENU (widget)->n_key_moves = 0;
+ 
+   GTK_WIDGET_CLASS (gtk_popover_menu_parent_class)->show (widget);
+ }
+diff --git a/gtk/gtkpopovermenuprivate.h b/gtk/gtkpopovermenuprivate.h
+index dc2b0a11c7a6ed5b2f321a1d247b4cb78ca06c8b..5109cf6e5de954b8460c3cfe0ae283378351d637 100644
+--- a/gtk/gtkpopovermenuprivate.h
++++ b/gtk/gtkpopovermenuprivate.h
+@@ -26,6 +26,7 @@ void       gtk_popover_menu_set_active_item  (GtkPopoverMenu *menu,
+                                               GtkWidget      *item);
+ void       gtk_popover_menu_leave_active_item (GtkPopoverMenu *menu);
+ guint      gtk_popover_menu_get_n_key_moves  (GtkPopoverMenu *menu);
++gboolean   gtk_popover_menu_back_to_parent_menu (GtkPopoverMenu *menu);
+ GtkWidget *gtk_popover_menu_get_open_submenu (GtkPopoverMenu *menu);
+ void       gtk_popover_menu_set_open_submenu (GtkPopoverMenu *menu,
+                                               GtkWidget      *submenu);
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 9137108a8b3452aa530173eab15276394da64fdc..ebc6c77e935abff444c5f96b9a16f7c54662e082 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -1083,6 +1083,115 @@ test_key_after_motion (void)
+   g_object_unref (model);
+ }
+ 
++static gboolean
++press_key (GtkWidget *widget,
++           guint      keyval)
++{
++  GListModel *controllers = gtk_widget_observe_controllers (widget);
++  gboolean handled = FALSE;
++
++  for (guint i = 0; i < g_list_model_get_n_items (controllers) && !handled; i++)
++    {
++      GtkEventController *controller = g_list_model_get_item (controllers, i);
++
++      if (GTK_IS_EVENT_CONTROLLER_KEY (controller))
++        g_signal_emit_by_name (controller, "key-pressed", keyval, 0, 0, &handled);
++      g_object_unref (controller);
++    }
++
++  g_object_unref (controllers);
++
++  return handled;
++}
++
++static void
++leave_submenu (GtkWidget *bar,
++               GtkWidget *submenu,
++               gboolean   left)
++{
++  if (left)
++    g_assert_true (gtk_widget_child_focus (bar, GTK_DIR_LEFT));
++  else
++    g_assert_true (press_key (submenu, GDK_KEY_Escape));
++}
++
++static void
++test_leave_nested_submenu (gconstpointer data)
++{
++  gboolean left = GPOINTER_TO_INT (data);
++  GtkWidget *window, *bar, *menu, *entry, *submenu, *nested_entry, *nested;
++  GMenu *model, *menu_model;
++  GtkRoot *root;
++
++  menu_model = create_model ();
++  model = g_menu_new ();
++  g_menu_append_submenu (model, "Menu", G_MENU_MODEL (menu_model));
++  g_menu_append_submenu (model, "Other", G_MENU_MODEL (menu_model));
++  bar = gtk_popover_menu_bar_new_from_model (G_MENU_MODEL (model));
++  window = gtk_window_new ();
++  root = GTK_ROOT (window);
++  gtk_window_set_child (GTK_WINDOW (window), bar);
++  gtk_window_present (GTK_WINDOW (window));
++
++  g_assert_true (gtk_widget_activate (gtk_widget_get_first_child (bar)));
++  menu = gtk_widget_get_last_child (gtk_widget_get_first_child (bar));
++  entry = find_button (menu, "Open");
++  g_object_get (entry, "popover", &submenu, NULL);
++  click_button (menu, "Open");
++  nested_entry = find_button (submenu, "Nested");
++  g_object_get (nested_entry, "popover", &nested, NULL);
++  click_button (submenu, "Nested");
++  assert_focus_inside (nested);
++
++  leave_submenu (bar, nested, left);
++  g_assert_false (gtk_widget_get_visible (nested));
++  g_assert_true (gtk_widget_get_visible (submenu));
++  g_assert_true (gtk_widget_get_visible (menu));
++  g_assert_true (gtk_root_get_focus (root) == nested_entry);
++
++  leave_submenu (bar, submenu, left);
++  g_assert_false (gtk_widget_get_visible (submenu));
++  g_assert_true (gtk_widget_get_visible (menu));
++  g_assert_true (gtk_root_get_focus (root) == entry);
++
++  g_object_unref (nested);
++  g_object_unref (submenu);
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (model);
++  g_object_unref (menu_model);
++}
++
++/* The pointer enters the entry again when the submenu closes */
++static void
++test_leave_submenu_under_pointer (void)
++{
++  GMenu *model;
++  GtkWidget *popover, *entry, *submenu;
++
++  model = create_model ();
++  popover = open_menu (model, GTK_POPOVER_MENU_NESTED);
++  entry = find_button (popover, "Open");
++  g_object_get (entry, "popover", &submenu, NULL);
++
++  set_contains_pointer (entry, TRUE);
++  g_assert_true (gtk_widget_get_visible (submenu));
++
++  set_contains_pointer (entry, FALSE);
++  g_assert_true (press_key (submenu, GDK_KEY_Escape));
++  set_contains_pointer (entry, TRUE);
++  emit_pointer (entry, "motion", 0, 0);
++  wait_for_timeouts ();
++  g_assert_false (gtk_widget_get_visible (submenu));
++
++  emit_pointer (entry, "motion", 1, 0);
++  wait_for_timeouts ();
++  g_assert_true (gtk_widget_get_visible (submenu));
++
++  g_object_unref (submenu);
++  close_menu (popover);
++  g_object_unref (model);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1122,6 +1231,9 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/popover/grow/label", GSIZE_TO_POINTER (GTK_TYPE_LABEL), test_grow);
+   g_test_add_data_func ("/popover/grow/list-view", GSIZE_TO_POINTER (GTK_TYPE_LIST_VIEW), test_grow);
+   g_test_add_func ("/popover/menu/key-after-motion", test_key_after_motion);
++  g_test_add_data_func ("/popover/menu/leave-nested-submenu/escape", GINT_TO_POINTER (FALSE), test_leave_nested_submenu);
++  g_test_add_data_func ("/popover/menu/leave-nested-submenu/left", GINT_TO_POINTER (TRUE), test_leave_nested_submenu);
++  g_test_add_func ("/popover/menu/leave-submenu-under-pointer", test_leave_submenu_under_pointer);
+ 
+   return g_test_run ();
+ }
