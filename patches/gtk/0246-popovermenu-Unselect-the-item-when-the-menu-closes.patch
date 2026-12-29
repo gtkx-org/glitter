@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Tue, 29 Dec 2026 00:30:06 +0100
+Subject: [PATCH] popovermenu: Unselect the item when the menu closes
+
+A menu kept its selected item when it closed, and showed it the next
+time that it opened. When nothing else in the window had the focus, it
+stayed on the item, which was selected again with the window.
+
+Packet: gtk-menu-selected-after-close
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmodelbutton.c b/gtk/gtkmodelbutton.c
+index f208202b557a4fbc1f8a3eb6c6a9a11972455f99..e7a7237b2e47f6405c0424dac383c2bc1a0371b5 100644
+--- a/gtk/gtkmodelbutton.c
++++ b/gtk/gtkmodelbutton.c
+@@ -1560,7 +1560,8 @@ focus_in_cb (GtkEventController   *controller,
+   target = gtk_event_controller_get_widget (controller);
+   popover = gtk_widget_get_ancestor (target, GTK_TYPE_POPOVER_MENU);
+ 
+-  if (popover)
++  /* The focus can stay in a menu that has closed */
++  if (popover && gtk_widget_get_mapped (popover))
+     gtk_popover_menu_set_active_item (GTK_POPOVER_MENU (popover), target);
+ }
+ 
+diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
+index 371baafa513beb63e2f7c1bd362e372e1a24a073..92bcf3e4fb0f05c13d6dd37967b819cae467d0dd 100644
+--- a/gtk/gtkpopovermenu.c
++++ b/gtk/gtkpopovermenu.c
+@@ -454,6 +454,7 @@ gtk_popover_menu_unmap (GtkWidget *widget)
+ {
+   GTK_WIDGET_CLASS (gtk_popover_menu_parent_class)->unmap (widget);
+   gtk_popover_menu_open_submenu (GTK_POPOVER_MENU (widget), "main");
++  gtk_popover_menu_set_active_item (GTK_POPOVER_MENU (widget), NULL);
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index ebc6c77e935abff444c5f96b9a16f7c54662e082..bdee39df65cb23a8fbcb16007662982ab0d1c99f 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -1192,6 +1192,29 @@ test_leave_submenu_under_pointer (void)
+   g_object_unref (model);
+ }
+ 
++static void
++test_selected_after_close (void)
++{
++  GMenu *model;
++  GtkWidget *popover, *entry;
++
++  model = create_model ();
++  popover = open_menu (model, GTK_POPOVER_MENU_NESTED);
++  entry = find_button (popover, "Open");
++  g_assert_true (gtk_widget_grab_focus (entry));
++  g_assert_true (is_selected (entry));
++
++  gtk_popover_popdown (GTK_POPOVER (popover));
++  g_assert_false (is_selected (entry));
++
++  gtk_root_set_focus (gtk_widget_get_root (popover), NULL);
++  gtk_root_set_focus (gtk_widget_get_root (popover), entry);
++  g_assert_false (is_selected (entry));
++
++  close_menu (popover);
++  g_object_unref (model);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1234,6 +1257,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/popover/menu/leave-nested-submenu/escape", GINT_TO_POINTER (FALSE), test_leave_nested_submenu);
+   g_test_add_data_func ("/popover/menu/leave-nested-submenu/left", GINT_TO_POINTER (TRUE), test_leave_nested_submenu);
+   g_test_add_func ("/popover/menu/leave-submenu-under-pointer", test_leave_submenu_under_pointer);
++  g_test_add_func ("/popover/menu/selected-after-close", test_selected_after_close);
+ 
+   return g_test_run ();
+ }
