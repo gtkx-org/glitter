@@ -77,7 +77,7 @@ index ec0ff5b23301027e4251ff3fed7f50ccaefd121d..40f33b4aa3bdd2323d410eba0224dcf0
    else
      {
 diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
-index a4b2d49188dbc441f9357fa782a4965b21614982..04cb6da90e1b26efff48736cf219164db9f2c3ea 100644
+index ec74e41e4cd401f915af2f5d50e9f98497228330..a67669610a5892ab528ed7194438aff0f971a104 100644
 --- a/testsuite/gtk/listview.c
 +++ b/testsuite/gtk/listview.c
 @@ -491,6 +491,56 @@ test_header (gconstpointer tab_behavior)
@@ -137,7 +137,7 @@ index a4b2d49188dbc441f9357fa782a4965b21614982..04cb6da90e1b26efff48736cf219164d
  static void
  test_empty_cell_fixed_width (void)
  {
-@@ -654,6 +704,9 @@ main (int argc, char *argv[])
+@@ -688,6 +738,9 @@ main (int argc, char *argv[])
    g_test_add_data_func ("/listview/focus/header/tab-all", GINT_TO_POINTER (GTK_LIST_TAB_ALL), test_header);
    g_test_add_data_func ("/listview/focus/header/tab-item", GINT_TO_POINTER (GTK_LIST_TAB_ITEM), test_header);
  
@@ -146,4 +146,4 @@ index a4b2d49188dbc441f9357fa782a4965b21614982..04cb6da90e1b26efff48736cf219164d
 +
    g_test_add_func ("/columnview/empty-cell/fixed-width", test_empty_cell_fixed_width);
    g_test_add_func ("/columnview/column-order", test_column_order);
- 
+   g_test_add_func ("/columnview/column-order/removed-row", test_column_order_removed_row);
