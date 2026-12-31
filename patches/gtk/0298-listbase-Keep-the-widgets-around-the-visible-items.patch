@@ -1,0 +1,319 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:42:44 +0100
+Subject: [PATCH] listbase: Keep the widgets around the visible items
+
+A list splits the widgets that it keeps before and after the anchor by
+the alignment of the anchor. That alignment changes by the size of an
+item for every item that is scrolled, so with tall items the list bound
+dozens of others each time.
+
+Spread the widgets evenly around the visible items, so that they change
+by one item at a time. The alignment still decides after a jump to items
+that have no widgets, because they can be smaller than estimated and
+more of them can be visible.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3746
+Packet: gtk-list-widgets-around-visible-items
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 60e83c5f00e716cc156264513d2b1decbd5827f7..2a47bb3837c07c2a970192e55eb2ac6c36df932b 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -184,6 +184,81 @@ gtk_list_base_clear_pending_scroll (GtkListBase *self)
+   g_clear_pointer (&priv->pending_scroll_info, gtk_scroll_info_unref);
+ }
+ 
++static void
++gtk_list_base_set_anchor_full (GtkListBase *self,
++                               guint        anchor_pos,
++                               guint        items_before,
++                               double       anchor_align_across,
++                               GtkPackType  anchor_side_across,
++                               double       anchor_align_along,
++                               GtkPackType  anchor_side_along)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++
++  gtk_list_item_tracker_set_position (priv->item_manager,
++                                      priv->anchor,
++                                      anchor_pos,
++                                      items_before + priv->above_below_widgets,
++                                      priv->center_widgets - items_before + priv->above_below_widgets);
++
++  priv->anchor_align_across = anchor_align_across;
++  priv->anchor_side_across = anchor_side_across;
++  priv->anchor_align_along = anchor_align_along;
++  priv->anchor_side_along = anchor_side_along;
++  priv->anchor_at_start = FALSE;
++
++  gtk_widget_queue_allocate (GTK_WIDGET (self));
++}
++
++/*
++ * gtk_list_base_get_items_before_anchor:
++ * @self: a `GtkListBase`
++ * @anchor_pos: position of the anchor
++ * @anchor_align_along: how far in the along direction the anchor is
++ * @across: position in pixels in the direction cross to the list
++ * @start: where the visible area starts in the direction of the list
++ * @size: size of the visible area in the direction of the list
++ *
++ * Computes how many of the center widgets go before the anchor.
++ *
++ * The alignment of the anchor changes by the size of an item for every item
++ * that is scrolled, so the widgets are spread evenly around the visible items
++ * instead. Without widgets, the size of those items is an estimate and any
++ * number of them can turn out to be visible, so this uses the alignment then.
++ *
++ * Returns: the number of widgets before the anchor
++ **/
++static guint
++gtk_list_base_get_items_before_anchor (GtkListBase *self,
++                                       guint        anchor_pos,
++                                       double       anchor_align_along,
++                                       int          across,
++                                       int          start,
++                                       int          size)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  GtkListTile *first_tile = NULL, *last_tile = NULL;
++  guint first, last, n_items;
++
++  if (gtk_list_base_get_position_from_allocation (self, across, start, &first, NULL))
++    first_tile = gtk_list_item_manager_get_nth (priv->item_manager, first, NULL);
++  if (gtk_list_base_get_position_from_allocation (self, across, start + size - 1, &last, NULL))
++    last_tile = gtk_list_item_manager_get_nth (priv->item_manager, last, NULL);
++
++  if (first_tile == NULL || first_tile->widget == NULL ||
++      last_tile == NULL || last_tile->widget == NULL)
++    return round (priv->center_widgets * CLAMP (anchor_align_along, 0, 1));
++
++  first = MIN (first, anchor_pos);
++  last = MAX (last, anchor_pos);
++  first -= MIN (first, (priv->center_widgets - MIN (priv->center_widgets, last - first + 1)) / 2);
++
++  n_items = gtk_list_base_get_n_items (self);
++  first = MIN (first, n_items - MIN (n_items, priv->center_widgets));
++
++  return MIN (anchor_pos - first, priv->center_widgets);
++}
++
+ static void
+ gtk_list_base_adjustment_value_changed_cb (GtkAdjustment *adjustment,
+                                            GtkListBase   *self)
+@@ -265,12 +340,12 @@ gtk_list_base_adjustment_value_changed_cb (GtkAdjustment *adjustment,
+   else
+     align_along = (double) (cell_area.y + cell_area.height - area.y) / area.height;
+ 
+-  gtk_list_base_set_anchor (self,
+-                            pos,
+-                            align_across, side_across,
+-                            align_along, side_along);
+-
+-  gtk_widget_queue_allocate (GTK_WIDGET (self));
++  gtk_list_base_set_anchor_full (self,
++                                 pos,
++                                 gtk_list_base_get_items_before_anchor (self, pos, align_along,
++                                                                        across, area.y, area.height),
++                                 align_across, side_across,
++                                 align_along, side_along);
+ }
+ 
+ static void
+@@ -978,10 +1053,12 @@ gtk_list_base_scroll_to_item (GtkListBase   *self,
+                                       priv->anchor_align_across, priv->anchor_side_across,
+                                       &align_across, &side_across);
+ 
+-  gtk_list_base_set_anchor (self,
+-                            pos,
+-                            align_across, side_across,
+-                            align_along, side_along);
++  gtk_list_base_set_anchor_full (self,
++                                 pos,
++                                 gtk_list_base_get_items_before_anchor (self, pos, align_along,
++                                                                        area.x, y, viewport.height),
++                                 align_across, side_across,
++                                 align_along, side_along);
+ 
+   g_clear_pointer (&scroll, gtk_scroll_info_unref);
+ }
+@@ -2413,22 +2490,12 @@ gtk_list_base_set_anchor (GtkListBase *self,
+                           GtkPackType  anchor_side_along)
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+-  guint items_before;
+ 
+-  items_before = round (priv->center_widgets * CLAMP (anchor_align_along, 0, 1));
+-  gtk_list_item_tracker_set_position (priv->item_manager,
+-                                      priv->anchor,
+-                                      anchor_pos,
+-                                      items_before + priv->above_below_widgets,
+-                                      priv->center_widgets - items_before + priv->above_below_widgets);
+-
+-  priv->anchor_align_across = anchor_align_across;
+-  priv->anchor_side_across = anchor_side_across;
+-  priv->anchor_align_along = anchor_align_along;
+-  priv->anchor_side_along = anchor_side_along;
+-  priv->anchor_at_start = FALSE;
+-
+-  gtk_widget_queue_allocate (GTK_WIDGET (self));
++  gtk_list_base_set_anchor_full (self,
++                                 anchor_pos,
++                                 round (priv->center_widgets * CLAMP (anchor_align_along, 0, 1)),
++                                 anchor_align_across, anchor_side_across,
++                                 anchor_align_along, anchor_side_along);
+ }
+ 
+ /**
+@@ -2443,11 +2510,8 @@ gtk_list_base_set_anchor (GtkListBase *self,
+  * allocation but should be kept as small as possible for
+  * performance reasons.
+  *
+- * There will be @center widgets allocated around the anchor
+- * evenly distributed according to the anchor's alignment - if
+- * the anchor is at the start, all these widgets will be allocated
+- * behind it, if it's at the end, all the widgets will be allocated
+- * in front of it.
++ * There will be @center widgets allocated around the anchor,
++ * see gtk_list_base_get_items_before_anchor().
+  *
+  * Additionally, there will be @above_below widgets allocated both
+  * before and after the center widgets, so the total number of
+diff --git a/testsuite/gtk/listitemmanager.c b/testsuite/gtk/listitemmanager.c
+index 478048c5bd584c1bb2f7c254ec7bfea7a2fc7797..03d87baaf722d0f5a0aa11d8a37ce6a3afca51a4 100644
+--- a/testsuite/gtk/listitemmanager.c
++++ b/testsuite/gtk/listitemmanager.c
+@@ -639,7 +639,8 @@ create_list_view (GtkStringList  *model,
+ }
+ 
+ static void
+-allocate_list_view (GtkWidget *view)
++allocate_list_view_height (GtkWidget *view,
++                           int        height)
+ {
+   GtkWidget *scroller = gtk_widget_get_parent (view);
+   int min;
+@@ -649,10 +650,16 @@ allocate_list_view (GtkWidget *view)
+       gtk_widget_measure (scroller, GTK_ORIENTATION_HORIZONTAL, -1, &min, NULL, NULL, NULL);
+       gtk_widget_measure (scroller, GTK_ORIENTATION_VERTICAL, 300, &min, NULL, NULL, NULL);
+       gtk_widget_queue_allocate (view);
+-      gtk_widget_allocate (scroller, 300, 300, -1, NULL);
++      gtk_widget_allocate (scroller, 300, height, -1, NULL);
+     }
+ }
+ 
++static void
++allocate_list_view (GtkWidget *view)
++{
++  allocate_list_view_height (view, 300);
++}
++
+ static GtkStringList *
+ create_heights (guint       n_items,
+                 const char *height)
+@@ -782,6 +789,91 @@ test_grid_view_new_item_size (void)
+   g_object_unref (model);
+ }
+ 
++static void
++count_bind (GtkSignalListItemFactory *factory,
++            GtkListItem              *item,
++            guint                    *n_binds)
++{
++  (*n_binds)++;
++}
++
++static void
++test_scroll_binds (void)
++{
++  GtkStringList *model = create_heights (1000, "200");
++  GtkAdjustment *adjustment;
++  GtkWidget *view;
++  guint n_binds;
++  double start;
++
++  view = create_list_view (model, &adjustment);
++  g_signal_connect (gtk_list_view_get_factory (GTK_LIST_VIEW (view)), "bind", G_CALLBACK (count_bind), &n_binds);
++  allocate_list_view (view);
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (view), 500, GTK_LIST_SCROLL_NONE, NULL);
++  allocate_list_view (view);
++
++  /* The first step spreads the widgets around the visible items */
++  start = gtk_adjustment_get_value (adjustment) + 20;
++  gtk_adjustment_set_value (adjustment, start);
++  allocate_list_view (view);
++
++  n_binds = 0;
++  for (guint i = 1; i <= 100; i++)
++    {
++      gtk_adjustment_set_value (adjustment, start + i * 20);
++      allocate_list_view (view);
++    }
++  g_assert_cmpuint (n_binds, >=, 9);
++  g_assert_cmpuint (n_binds, <=, 12);
++
++  n_binds = 0;
++  for (guint i = 505; i < 515; i++)
++    {
++      gtk_list_view_scroll_to (GTK_LIST_VIEW (view), i, GTK_LIST_SCROLL_NONE, NULL);
++      allocate_list_view (view);
++    }
++  g_assert_cmpuint (n_binds, <=, 12);
++
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (view)));
++  g_object_unref (model);
++}
++
++/* Items without a widget can be a lot smaller than their estimated size */
++static void
++test_scroll_to_smaller_items (void)
++{
++  GtkStringList *model = create_heights (300, "2000");
++  GtkAdjustment *adjustment;
++  GtkWidget *view;
++  float start = G_MAXFLOAT, end = 0;
++
++  for (guint i = 0; i < 1000; i++)
++    gtk_string_list_append (model, "16");
++  view = create_list_view (model, &adjustment);
++  allocate_list_view_height (view, 3000);
++
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (view), 800, GTK_LIST_SCROLL_NONE, NULL);
++  allocate_list_view_height (view, 3000);
++
++  for (GtkWidget *row = gtk_widget_get_first_child (view); row; row = gtk_widget_get_next_sibling (row))
++    {
++      graphene_rect_t bounds;
++
++      if (!gtk_widget_get_child_visible (row))
++        continue;
++
++      g_assert_true (gtk_widget_compute_bounds (row, view, &bounds));
++      start = MIN (start, bounds.origin.y);
++      end = MAX (end, bounds.origin.y + bounds.size.height);
++    }
++
++  g_assert_cmpfloat (start, <=, 0);
++  g_assert_cmpfloat (end, >=, 3000);
++
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (view)));
++  g_object_unref (model);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -795,6 +887,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listitemmanager/scroll-to-higher-item", test_scroll_to_higher_item);
+   g_test_add_func ("/listitemmanager/grid-view-new-item-size", test_grid_view_new_item_size);
+   g_test_add_func ("/listitemmanager/replace-focused-item", test_replace_focused_item);
++  g_test_add_func ("/listitemmanager/scroll-binds", test_scroll_binds);
++  g_test_add_func ("/listitemmanager/scroll-to-smaller-items", test_scroll_to_smaller_items);
+ 
+   return g_test_run ();
+ }

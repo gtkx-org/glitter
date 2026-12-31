@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:05:57 +0100
+Subject: [PATCH] listitembase: Don't say that rows without a selection are not
+ selected
+
+The rows of a list with a GtkNoSelection had the accessible state
+"selected" with the value false. Screen readers took them for rows that
+can be selected, and said "not selected" before each one. Leave the state
+out, as GtkListBox does for its rows without a selection.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3684
+Packet: gtk-list-no-selection-state
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnviewcolumn.c b/gtk/gtkcolumnviewcolumn.c
+index dc3cfa573c9435609e1e92600cb5dd70c3444912..22384fdb3f72e5c40e63817960e1e2ec53b715b8 100644
+--- a/gtk/gtkcolumnviewcolumn.c
++++ b/gtk/gtkcolumnviewcolumn.c
+@@ -543,6 +543,7 @@ gtk_column_view_column_create_cells (GtkColumnViewColumn *self)
+       base = GTK_LIST_ITEM_BASE (row);
+       cell = gtk_column_view_cell_widget_new (self, gtk_column_view_is_inert (self->view));
+       gtk_column_view_row_widget_add_child (list_item, cell);
++      gtk_list_item_base_set_can_select (GTK_LIST_ITEM_BASE (cell), gtk_list_item_base_get_can_select (base));
+       gtk_list_item_base_update (GTK_LIST_ITEM_BASE (cell),
+                                  gtk_list_item_base_get_position (base),
+                                  gtk_list_item_base_get_item (base),
+diff --git a/gtk/gtkcolumnviewrowwidget.c b/gtk/gtkcolumnviewrowwidget.c
+index 421b0df689c1e2dec1d2185fcfed4f9de1e83add..66790bbe86a8dd710a7e297ff0408590846256a3 100644
+--- a/gtk/gtkcolumnviewrowwidget.c
++++ b/gtk/gtkcolumnviewrowwidget.c
+@@ -100,6 +100,7 @@ gtk_column_view_row_widget_update (GtkListItemBase *base,
+        child;
+        child = gtk_widget_get_next_sibling (child))
+     {
++      gtk_list_item_base_set_can_select (GTK_LIST_ITEM_BASE (child), gtk_list_item_base_get_can_select (base));
+       gtk_list_item_base_update (GTK_LIST_ITEM_BASE (child), position, item, selected);
+     }
+ }
+diff --git a/gtk/gtklistitembase.c b/gtk/gtklistitembase.c
+index b33ccdffc5a3f1ad8b9e8b9a0c1228fa9278b242..242086609a5a6b5f99be384b4c27549f9e70efe2 100644
+--- a/gtk/gtklistitembase.c
++++ b/gtk/gtklistitembase.c
+@@ -29,6 +29,7 @@ struct _GtkListItemBasePrivate
+   GObject *item;
+   guint position;
+   gboolean selected;
++  gboolean can_select;
+ };
+ 
+ G_DEFINE_TYPE_WITH_PRIVATE (GtkListItemBase, gtk_list_item_base, GTK_TYPE_WIDGET)
+@@ -70,6 +71,9 @@ gtk_list_item_base_class_init (GtkListItemBaseClass *klass)
+ static void
+ gtk_list_item_base_init (GtkListItemBase *self)
+ {
++  GtkListItemBasePrivate *priv = gtk_list_item_base_get_instance_private (self);
++
++  priv->can_select = TRUE;
+ }
+ 
+ void
+@@ -100,9 +104,36 @@ gtk_list_item_base_update (GtkListItemBase *self,
+     }
+ 
+   /* We're updating the a11y state at least once because of the side-effects, subsequent same state filtering is done on the a11y layer. */
+-  gtk_accessible_update_state (GTK_ACCESSIBLE (self),
+-                               GTK_ACCESSIBLE_STATE_SELECTED, priv->selected,
+-                               -1);
++  if (priv->can_select)
++    gtk_accessible_update_state (GTK_ACCESSIBLE (self),
++                                 GTK_ACCESSIBLE_STATE_SELECTED, priv->selected,
++                                 -1);
++}
++
++/*<private>
++ * gtk_list_item_base_set_can_select:
++ * @self: a `GtkListItemBase`
++ * @can_select: whether the list has a selection
++ *
++ * Sets whether the item can be selected. If not, it doesn't have
++ * %GTK_ACCESSIBLE_STATE_SELECTED. This has to be set before the first
++ * gtk_list_item_base_update().
++ */
++void
++gtk_list_item_base_set_can_select (GtkListItemBase *self,
++                                   gboolean         can_select)
++{
++  GtkListItemBasePrivate *priv = gtk_list_item_base_get_instance_private (self);
++
++  priv->can_select = can_select;
++}
++
++gboolean
++gtk_list_item_base_get_can_select (GtkListItemBase *self)
++{
++  GtkListItemBasePrivate *priv = gtk_list_item_base_get_instance_private (self);
++
++  return priv->can_select;
+ }
+ 
+ guint
+diff --git a/gtk/gtklistitembaseprivate.h b/gtk/gtklistitembaseprivate.h
+index b5260d1e2e1001482131b8ba5850a9934a50b96e..330776758fbac183979ba69eb9263111536db213 100644
+--- a/gtk/gtklistitembaseprivate.h
++++ b/gtk/gtklistitembaseprivate.h
+@@ -59,5 +59,9 @@ guint                   gtk_list_item_base_get_position         (GtkListItemBase
+ gpointer                gtk_list_item_base_get_item             (GtkListItemBase        *self);
+ gboolean                gtk_list_item_base_get_selected         (GtkListItemBase        *self);
+ 
++void                    gtk_list_item_base_set_can_select       (GtkListItemBase        *self,
++                                                                 gboolean                can_select);
++gboolean                gtk_list_item_base_get_can_select       (GtkListItemBase        *self);
++
+ G_END_DECLS
+ 
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index 3919f215e2af279425563e8f7e8aa8eb67f55189..95c03ddd0ad27151425bdfbee17c37331e0ea101 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -23,6 +23,7 @@
+ 
+ #include "gtklistitembaseprivate.h"
+ #include "gtklistitemwidgetprivate.h"
++#include "gtknoselection.h"
+ #include "gtksectionmodel.h"
+ #include "gtkwidgetprivate.h"
+ 
+@@ -1423,7 +1424,11 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+                   gpointer item = g_list_model_get_item (G_LIST_MODEL (self->model), position + i);
+                   tile->widget = GTK_WIDGET (gtk_list_item_change_get (change, item));
+                   if (tile->widget == NULL)
+-                    tile->widget = GTK_WIDGET (self->create_widget (self->widget));
++                    {
++                      tile->widget = GTK_WIDGET (self->create_widget (self->widget));
++                      gtk_list_item_base_set_can_select (GTK_LIST_ITEM_BASE (tile->widget),
++                                                         !GTK_IS_NO_SELECTION (self->model));
++                    }
+                   gtk_list_item_base_update (GTK_LIST_ITEM_BASE (tile->widget),
+                                              position + i,
+                                              item,
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index 9143d92131ab695435b482cd85781413e8a5a9a7..1ce5ac6391f714714e2f3430631e024f1a5ab7fe 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -1031,6 +1031,49 @@ test_accessible_positions (gconstpointer type)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++static void
++check_accessible_selected (gconstpointer      type,
++                           GtkSelectionModel *model,
++                           gboolean           can_select)
++{
++  Fixture fixture;
++  GtkListItemFactory *factory = create_factory ();
++  GtkColumnViewColumn *column;
++  GtkWidget *list, *row;
++
++  open_view (&fixture, type, model, GTK_LIST_TAB_ALL);
++  list = fixture.view;
++  if (GTK_IS_COLUMN_VIEW (list))
++    {
++      column = gtk_column_view_column_new (NULL, g_object_ref (factory));
++      gtk_column_view_append_column (GTK_COLUMN_VIEW (list), column);
++      g_object_unref (column);
++      list = gtk_widget_get_last_child (list);
++    }
++  g_object_unref (factory);
++
++  row = gtk_widget_get_first_child (list);
++  g_assert_cmpint (gtk_test_accessible_has_state (GTK_ACCESSIBLE (row), GTK_ACCESSIBLE_STATE_SELECTED), ==, can_select);
++  if (GTK_IS_COLUMN_VIEW (fixture.view))
++    {
++      GtkWidget *cell = gtk_widget_get_last_child (row);
++
++      g_assert_cmpint (gtk_test_accessible_has_state (GTK_ACCESSIBLE (cell), GTK_ACCESSIBLE_STATE_SELECTED), ==, can_select);
++    }
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_accessible_selected (gconstpointer type)
++{
++  GtkStringList *list = gtk_string_list_new (NULL);
++
++  fill_list (list, 5);
++  check_accessible_selected (type, GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (list))), FALSE);
++  check_accessible_selected (type, create_multi_selection (5), TRUE);
++}
++
+ static void
+ bind_button (GtkSignalListItemFactory *factory,
+              GtkColumnViewCell        *cell,
+@@ -1521,6 +1564,7 @@ add_tests (const char *name,
+     { "use-in-items-changed", test_use_in_items_changed },
+     { "select-range", test_select_range },
+     { "accessible-positions", test_accessible_positions },
++    { "accessible-selected", test_accessible_selected },
+     { "before-size/grab", test_grab_before_size },
+     { "before-size/scroll-to", test_scroll_to_before_size },
+     { "multi-selection", test_multi_selection },

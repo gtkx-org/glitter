@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:36:52 +0100
+Subject: [PATCH] listbase: Report arrow keys that cannot move the focus
+
+A list handled an arrow key that did not change the focused item without
+emitting keynav-failed, so an application could not move the focus out
+of the list. Up and Down did nothing in a horizontal list, and Down did
+nothing on the last item.
+
+Emit the signal, as GtkListBox and GtkFlowBox do, also when the item
+does not take the focus. GtkColumnView passes on the signal of its list,
+which GtkFileChooserWidget already connects to.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3745
+Packet: gtk-list-keynav-failed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnview.c b/gtk/gtkcolumnview.c
+index 53bed4d9f845fb311a50f49de1fc764afcdb957c..602ee203a3c1e3d6988498b0793d8b5c7f3640f2 100644
+--- a/gtk/gtkcolumnview.c
++++ b/gtk/gtkcolumnview.c
+@@ -201,6 +201,13 @@ gtk_column_list_view_create_list_widget (GtkListBase *base)
+   return GTK_LIST_ITEM_BASE (result);
+ }
+ 
++static gboolean
++gtk_column_list_view_keynav_failed (GtkWidget        *widget,
++                                    GtkDirectionType  direction)
++{
++  return gtk_widget_keynav_failed (gtk_widget_get_parent (widget), direction);
++}
++
+ static void
+ gtk_column_list_view_class_init (GtkColumnListViewClass *klass)
+ {
+@@ -209,6 +216,8 @@ gtk_column_list_view_class_init (GtkColumnListViewClass *klass)
+ 
+   list_base_class->create_list_widget = gtk_column_list_view_create_list_widget;
+ 
++  widget_class->keynav_failed = gtk_column_list_view_keynav_failed;
++
+   gtk_widget_class_set_css_name (widget_class, I_("listview"));
+   gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_LIST);
+ }
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 40f33b4aa3bdd2323d410eba0224dcf0391fe7f0..60e83c5f00e716cc156264513d2b1decbd5827f7 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -673,7 +673,7 @@ gtk_list_base_focus (GtkWidget        *widget,
+     }
+ 
+   if (old == pos)
+-    return TRUE;
++    return gtk_widget_keynav_failed (widget, direction);
+ 
+   tile = gtk_list_item_manager_get_nth (priv->item_manager, pos, NULL);
+   if (tile == NULL)
+@@ -1239,6 +1239,7 @@ gtk_list_base_move_cursor (GtkWidget *widget,
+   guint orientation;
+   guint old_pos, new_pos;
+   gboolean select, modify, extend;
++  GtkDirectionType direction;
+ 
+   g_variant_get (args, "(ubbbi)", &orientation, &select, &modify, &extend, &amount);
+ 
+@@ -1252,10 +1253,16 @@ gtk_list_base_move_cursor (GtkWidget *widget,
+ 
+   new_pos = gtk_list_base_move_focus (self, old_pos, orientation, amount);
+ 
+-  if (old_pos != new_pos)
+-    gtk_list_base_grab_focus_on_item (GTK_LIST_BASE (self), new_pos, select, modify, extend);
++  if (old_pos != new_pos &&
++      gtk_list_base_grab_focus_on_item (GTK_LIST_BASE (self), new_pos, select, modify, extend))
++    return TRUE;
+ 
+-  return TRUE;
++  if (orientation == GTK_ORIENTATION_HORIZONTAL)
++    direction = amount < 0 ? GTK_DIR_LEFT : GTK_DIR_RIGHT;
++  else
++    direction = amount < 0 ? GTK_DIR_UP : GTK_DIR_DOWN;
++
++  return gtk_widget_keynav_failed (widget, direction);
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index a67669610a5892ab528ed7194438aff0f971a104..3daa1f85289e722f529190f20abbe2b24170efec 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -165,6 +165,45 @@ move_focus (Fixture          *fixture,
+   g_assert_true (gtk_widget_child_focus (fixture->window, direction));
+ }
+ 
++/* Runs a shortcut of the list, as a key press with the focus in the list does */
++static void
++press_key (Fixture    *fixture,
++           const char *key)
++{
++  GtkWidget *list = gtk_root_get_focus (GTK_ROOT (fixture->window));
++  GListModel *controllers;
++  gboolean found = FALSE;
++
++  while (!GTK_IS_LIST_VIEW (list) && !GTK_IS_GRID_VIEW (list))
++    list = gtk_widget_get_parent (list);
++
++  controllers = gtk_widget_observe_controllers (list);
++
++  for (guint i = 0; i < g_list_model_get_n_items (controllers) && !found; i++)
++    {
++      GtkEventController *controller = g_list_model_get_item (controllers, i);
++
++      for (guint j = 0; GTK_IS_SHORTCUT_CONTROLLER (controller) && !found &&
++                        j < g_list_model_get_n_items (G_LIST_MODEL (controller)); j++)
++        {
++          GtkShortcut *shortcut = g_list_model_get_item (G_LIST_MODEL (controller), j);
++          char *trigger = gtk_shortcut_trigger_to_string (gtk_shortcut_get_trigger (shortcut));
++
++          if (g_str_equal (trigger, key))
++            found = gtk_shortcut_action_activate (gtk_shortcut_get_action (shortcut), 0, list,
++                                                  gtk_shortcut_get_arguments (shortcut));
++
++          g_free (trigger);
++          g_object_unref (shortcut);
++        }
++
++      g_object_unref (controller);
++    }
++
++  g_assert_true (found);
++  g_object_unref (controllers);
++}
++
+ static gboolean
+ is_focus_visible (Fixture *fixture)
+ {
+@@ -455,6 +494,63 @@ test_multi_selection (gconstpointer type)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++static gboolean
++note_direction (GtkWidget        *widget,
++                GtkDirectionType  direction,
++                int              *failed)
++{
++  *failed = direction;
++
++  return TRUE;
++}
++
++static void
++test_keynav_failed (gconstpointer type)
++{
++  const struct {
++    const char *key;
++    GtkDirectionType direction;
++  } tests[] = {
++    { "Up", GTK_DIR_UP },
++    { "Down", GTK_DIR_DOWN },
++    { "Left", GTK_DIR_LEFT },
++    { "Right", GTK_DIR_RIGHT },
++  };
++  GtkStringList *list = gtk_string_list_new (NULL);
++  Fixture fixture;
++  int failed;
++
++  fill_list (list, 1);
++  open_view (&fixture, type, GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (list))), GTK_LIST_TAB_ALL);
++  g_signal_connect (fixture.view, "keynav-failed", G_CALLBACK (note_direction), &failed);
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++
++  for (guint i = 0; i < G_N_ELEMENTS (tests); i++)
++    {
++      /* From a row, the focus goes on to its first cell */
++      if (GTK_IS_COLUMN_VIEW (fixture.view) && tests[i].direction == GTK_DIR_RIGHT)
++        continue;
++
++      failed = -1;
++      press_key (&fixture, tests[i].key);
++      g_assert_cmpint (failed, ==, tests[i].direction);
++      assert_focus_item (&fixture, "0");
++
++      failed = -1;
++      g_assert_true (gtk_widget_child_focus (fixture.view, tests[i].direction));
++      g_assert_cmpint (failed, ==, tests[i].direction);
++      assert_focus_item (&fixture, "0");
++    }
++
++  gtk_string_list_append (list, "1");
++  failed = -1;
++  press_key (&fixture, "Down");
++  assert_focus_item (&fixture, "1");
++  g_assert_cmpint (failed, ==, -1);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
+ static void
+ setup_header (GtkSignalListItemFactory *factory,
+               GtkListHeader            *header)
+@@ -711,6 +807,7 @@ add_tests (const char *name,
+     { "before-size/grab", test_grab_before_size },
+     { "before-size/scroll-to", test_scroll_to_before_size },
+     { "multi-selection", test_multi_selection },
++    { "keynav-failed", test_keynav_failed },
+   };
+ 
+   for (guint i = 0; i < G_N_ELEMENTS (tests); i++)
