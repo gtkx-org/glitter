@@ -5,7 +5,9 @@ Subject: [PATCH] wayland: Take the focus from popups that close
 
 The focus-out event of a popup was dropped, because its surface is hidden
 by the time it is handled. A window without the keyboard focus became
-active when its popover opened, and stayed active after it closed.
+active when its popover opened, and stayed active after it closed. Drop the
+event only when another surface of the window gets the focus next, or the
+window would be inactive for a moment.
 
 When a popup opens, the focus-out event went to the popup too. Send it to
 the surface that has the focus.
@@ -16,17 +18,58 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gdk/gdksurface.c b/gdk/gdksurface.c
-index 27c0d37866f5ce38f4bc95f944725fb98139791b..ec6534dd9c76af8425a8799c60aaabc197b61c90 100644
+index 27c0d37866f5ce38f4bc95f944725fb98139791b..3104cf53eba94af2c1d133d47348c9993cb7e94b 100644
 --- a/gdk/gdksurface.c
 +++ b/gdk/gdksurface.c
-@@ -2990,7 +2990,9 @@ gdk_surface_handle_event (GdkEvent *event)
+@@ -2983,6 +2983,42 @@ add_event_mark (GdkEvent *event,
+ #endif
+ }
+ 
++static GdkSurface *
++get_toplevel (GdkSurface *surface)
++{
++  while (surface->parent)
++    surface = surface->parent;
++
++  return surface;
++}
++
++/* A popup that closes is already hidden when its focus-out event is handled.
++ * The toplevel only loses the focus if none of its surfaces gets it next.
++ */
++static gboolean
++focus_leaves_toplevel (GdkEvent *event)
++{
++  GdkSurface *toplevel;
++
++  if (gdk_event_get_event_type (event) != GDK_FOCUS_CHANGE ||
++      gdk_focus_event_get_in (event))
++    return FALSE;
++
++  toplevel = get_toplevel (gdk_event_get_surface (event));
++
++  for (GList *l = gdk_event_get_display (event)->queued_events.head; l; l = l->next)
++    {
++      GdkEvent *next = l->data;
++
++      if (gdk_event_get_event_type (next) == GDK_FOCUS_CHANGE &&
++          gdk_focus_event_get_in (next) &&
++          get_toplevel (gdk_event_get_surface (next)) == toplevel)
++        return FALSE;
++    }
++
++  return TRUE;
++}
++
+ gboolean
+ gdk_surface_handle_event (GdkEvent *event)
+ {
+@@ -2990,7 +3026,7 @@ gdk_surface_handle_event (GdkEvent *event)
    gint64 begin_time = GDK_PROFILER_CURRENT_TIME;
    gboolean handled = FALSE;
  
 -  if (!GDK_SURFACE_IS_MAPPED (surface))
-+  if (!GDK_SURFACE_IS_MAPPED (surface) &&
-+      !(gdk_event_get_event_type (event) == GDK_FOCUS_CHANGE &&
-+        !gdk_focus_event_get_in (event)))
++  if (!GDK_SURFACE_IS_MAPPED (surface) && !focus_leaves_toplevel (event))
      return FALSE;
  
    if (check_autohide (event))

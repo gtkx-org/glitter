@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:29:28 +0100
+Subject: [PATCH] png: Read the color state with a libpng newer than its
+ headers
+
+A libpng before 1.6.45 doesn't know the cICP chunk, so GTK reads it in a
+callback for unknown chunks. When GTK was built with the headers of such a
+version and runs with a newer one, the library knows the chunk and doesn't
+call back, so the color state was lost.
+
+Ask for the chunk explicitly. Test included, which only fails in such a
+build.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3487
+Packet: gdk-png-color-state-newer-libpng
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/loaders/gdkpng.c b/gdk/loaders/gdkpng.c
+index d5922f25d2f10d1ef187fbbf7948c005bc330fe9..8804db0961560d8b27249d191a5481c70d1fb4a5 100644
+--- a/gdk/loaders/gdkpng.c
++++ b/gdk/loaders/gdkpng.c
+@@ -343,6 +343,8 @@ gdk_load_png (GBytes      *bytes,
+   png_set_read_fn (png, &io, png_read_func);
+ #if PNG_LIBPNG_VER < 10645
+   png_set_read_user_chunk_fn (png, &cicp, png_read_chunk_func);
++  /* The library may be newer than the headers, and then knows the chunk */
++  png_set_keep_unknown_chunks (png, PNG_HANDLE_CHUNK_ALWAYS, (png_const_bytep) "cICP", 1);
+ #endif
+ 
+   if (sigsetjmp (png_jmpbuf (png), 1))
+diff --git a/testsuite/gdk/texture.c b/testsuite/gdk/texture.c
+index ac7a07ce4f15cd996355aedc3d8770d5452d54ae..f8b3ca1da55e90bda9ae7e39209e2d10a0f1f11c 100644
+--- a/testsuite/gdk/texture.c
++++ b/testsuite/gdk/texture.c
+@@ -194,6 +194,36 @@ test_texture_save_to_png (void)
+   g_assert_true (gdk_texture_save_to_png (texture, "test.png"));
+ }
+ 
++static void
++test_texture_png_color_state (void)
++{
++  GdkMemoryTextureBuilder *builder = gdk_memory_texture_builder_new ();
++  GBytes *pixel = g_bytes_new_static ((guint16[]) { 1000, 2000, 3000 }, 6);
++  GdkTexture *texture, *loaded;
++  GBytes *png;
++  GError *error = NULL;
++
++  gdk_memory_texture_builder_set_width (builder, 1);
++  gdk_memory_texture_builder_set_height (builder, 1);
++  gdk_memory_texture_builder_set_stride (builder, 6);
++  gdk_memory_texture_builder_set_format (builder, GDK_MEMORY_R16G16B16);
++  gdk_memory_texture_builder_set_color_state (builder, gdk_color_state_get_rec2100_pq ());
++  gdk_memory_texture_builder_set_bytes (builder, pixel);
++  texture = gdk_memory_texture_builder_build (builder);
++
++  png = gdk_texture_save_to_png_bytes (texture);
++  loaded = gdk_texture_new_from_bytes (png, &error);
++  g_assert_no_error (error);
++  g_assert_true (gdk_color_state_equal (gdk_texture_get_color_state (loaded),
++                                        gdk_color_state_get_rec2100_pq ()));
++
++  g_object_unref (loaded);
++  g_bytes_unref (png);
++  g_object_unref (texture);
++  g_bytes_unref (pixel);
++  g_object_unref (builder);
++}
++
+ static void
+ test_texture_save_to_tiff (void)
+ {
+@@ -468,6 +498,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/texture/from-pixbuf", test_texture_from_pixbuf);
+   g_test_add_func ("/texture/from-resource", test_texture_from_resource);
+   g_test_add_func ("/texture/save-to-png", test_texture_save_to_png);
++  g_test_add_func ("/texture/png-color-state", test_texture_png_color_state);
+   g_test_add_func ("/texture/save-to-tiff", test_texture_save_to_tiff);
+   g_test_add_func ("/texture/subtexture", test_texture_subtexture);
+   g_test_add_func ("/texture/icon/load", test_texture_icon);

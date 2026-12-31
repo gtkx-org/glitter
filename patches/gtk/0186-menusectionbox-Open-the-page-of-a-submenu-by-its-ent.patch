@@ -16,7 +16,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtkmenusectionbox.c b/gtk/gtkmenusectionbox.c
-index 6a0789afd5e1a1917e848ca24ef6d20ee902acf6..47c80da9b91cadad234d6dddc7ec0ead489024a4 100644
+index 23f78831f89375fae7276e4207d788edb8d3b5e8..a35e13cfabf1de4b7730132efd6eaa6fd1be2575 100644
 --- a/gtk/gtkmenusectionbox.c
 +++ b/gtk/gtkmenusectionbox.c
 @@ -68,8 +68,7 @@ static void        gtk_menu_section_box_sync_separators (GtkMenuSectionBox  *box
@@ -245,10 +245,10 @@ index 0e0b859d156cf4a12c4903549a02c5e98178df59..18b90d3f6dcea910c93493a848404ef5
  G_END_DECLS
  
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index 4246cf8c8ecbbb7255faebb7494dce1bf2edc72b..5cc54e72c2e222d2030baa5531eeca865212367d 100644
+index be02b5f7803a510934de1927a29b415a9bd996c1..8e215694441b92adddc49d6a54dcdf14d2df0cc5 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
-@@ -620,6 +620,139 @@ stop (gpointer data)
+@@ -700,6 +700,139 @@ stop (gpointer data)
    *done = TRUE;
  }
  
@@ -388,7 +388,7 @@ index 4246cf8c8ecbbb7255faebb7494dce1bf2edc72b..5cc54e72c2e222d2030baa5531eeca86
  static void
  wait_for_natural_height (GtkWidget *popover)
  {
-@@ -697,6 +830,10 @@ main (int argc, char *argv[])
+@@ -785,6 +918,10 @@ main (int argc, char *argv[])
    g_test_add_data_func ("/popover/menu/nested-open-submenu/new-model", GINT_TO_POINTER (TRUE), test_nested_open_submenu);
    g_test_add_data_func ("/popover/menu/remove-custom-item/entry", GINT_TO_POINTER (FALSE), test_remove_custom_item);
    g_test_add_data_func ("/popover/menu/remove-custom-item/section", GINT_TO_POINTER (TRUE), test_remove_custom_item);

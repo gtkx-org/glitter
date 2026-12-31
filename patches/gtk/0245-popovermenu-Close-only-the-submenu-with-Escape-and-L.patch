@@ -80,7 +80,7 @@ index b6fc99612ea12e7f8dc7feafb3b1143c28f14e1c..c26ae0c9de21baa4a1845f8adca3d3c9
      }
  
 diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
-index cbc33c4d4e25d87bcdb7ef7cbe6340da0b7711f8..371baafa513beb63e2f7c1bd362e372e1a24a073 100644
+index 7f8548850eb67ccc2a477c43dad70ac001253ea8..7c846bae0675be13d5363ef5d75b4fb47c849570 100644
 --- a/gtk/gtkpopovermenu.c
 +++ b/gtk/gtkpopovermenu.c
 @@ -233,7 +233,36 @@ gtk_popover_menu_close_submenus (GtkPopoverMenu *menu)
@@ -121,7 +121,7 @@ index cbc33c4d4e25d87bcdb7ef7cbe6340da0b7711f8..371baafa513beb63e2f7c1bd362e372e
  guint
  gtk_popover_menu_get_n_key_moves (GtkPopoverMenu *menu)
  {
-@@ -503,14 +532,7 @@ gtk_popover_menu_focus (GtkWidget        *widget,
+@@ -523,14 +552,7 @@ gtk_popover_menu_focus (GtkWidget        *widget,
              return TRUE;
            if (direction == GTK_DIR_LEFT)
              {
@@ -137,7 +137,7 @@ index cbc33c4d4e25d87bcdb7ef7cbe6340da0b7711f8..371baafa513beb63e2f7c1bd362e372e
                return TRUE;
              }
            return FALSE;
-@@ -598,6 +620,7 @@ static void
+@@ -618,6 +640,7 @@ static void
  gtk_popover_menu_show (GtkWidget *widget)
  {
    gtk_popover_menu_set_open_submenu (GTK_POPOVER_MENU (widget), NULL);
@@ -158,10 +158,10 @@ index dc2b0a11c7a6ed5b2f321a1d247b4cb78ca06c8b..5109cf6e5de954b8460c3cfe0ae28337
  void       gtk_popover_menu_set_open_submenu (GtkPopoverMenu *menu,
                                                GtkWidget      *submenu);
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index 9137108a8b3452aa530173eab15276394da64fdc..ebc6c77e935abff444c5f96b9a16f7c54662e082 100644
+index 663833a5f1b79324dfaf16a094c6b0078528645e..19857cd86af709688a735d46748265e27ca21f81 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
-@@ -1083,6 +1083,115 @@ test_key_after_motion (void)
+@@ -1163,6 +1163,115 @@ test_key_after_motion (void)
    g_object_unref (model);
  }
  
@@ -277,7 +277,7 @@ index 9137108a8b3452aa530173eab15276394da64fdc..ebc6c77e935abff444c5f96b9a16f7c5
  int
  main (int argc, char *argv[])
  {
-@@ -1122,6 +1231,9 @@ main (int argc, char *argv[])
+@@ -1210,6 +1319,9 @@ main (int argc, char *argv[])
    g_test_add_data_func ("/popover/grow/label", GSIZE_TO_POINTER (GTK_TYPE_LABEL), test_grow);
    g_test_add_data_func ("/popover/grow/list-view", GSIZE_TO_POINTER (GTK_TYPE_LIST_VIEW), test_grow);
    g_test_add_func ("/popover/menu/key-after-motion", test_key_after_motion);

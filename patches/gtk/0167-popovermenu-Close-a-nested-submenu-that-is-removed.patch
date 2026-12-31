@@ -7,12 +7,16 @@ Close the open submenu of a nested menu before its entry is removed
 or the menu gets another model, so that the menu does not go on
 treating it as open and the focus stays in the menu.
 
+An item can go away while the contents leave the menu, when it is hidden
+without its action. The menu can't be found then, so stop following the
+model before the contents leave.
+
 Packet: gtk-menu-submenu-handlers
 Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtkmenusectionbox.c b/gtk/gtkmenusectionbox.c
-index f66541cdbcfeee60727f867a0cca7c3432f12825..9cfd976fef6d08751d4a0461525cebff8cd90218 100644
+index f66541cdbcfeee60727f867a0cca7c3432f12825..f239255870c3340272acb739aff712b1d268ed7d 100644
 --- a/gtk/gtkmenusectionbox.c
 +++ b/gtk/gtkmenusectionbox.c
 @@ -242,6 +242,8 @@ gtk_menu_section_box_remove_func (int      position,
@@ -36,27 +40,164 @@ index f66541cdbcfeee60727f867a0cca7c3432f12825..9cfd976fef6d08751d4a0461525cebff
    gtk_box_remove (GTK_BOX (box->item_box), widget);
  
    gtk_menu_section_box_schedule_separator_sync (box);
+@@ -517,7 +524,7 @@ gtk_menu_section_box_insert_func (GtkMenuTrackerItem *item,
+   gtk_menu_section_box_schedule_separator_sync (box);
+ }
+ 
+-static void
++void
+ gtk_menu_section_box_stop_tracking (GtkMenuSectionBox *box)
+ {
+   GtkWidget *child;
+diff --git a/gtk/gtkmenusectionboxprivate.h b/gtk/gtkmenusectionboxprivate.h
+index f582cb752ba67637d59357f016a567f619d3cff6..312a0f21e7984cd63ffc83cd4c5df2798b067007 100644
+--- a/gtk/gtkmenusectionboxprivate.h
++++ b/gtk/gtkmenusectionboxprivate.h
+@@ -44,6 +44,8 @@ void                    gtk_menu_section_box_new_toplevel               (GtkPopo
+                                                                          GMenuModel          *model,
+                                                                          GtkPopoverMenuFlags  flags);
+ 
++void                    gtk_menu_section_box_stop_tracking              (GtkMenuSectionBox *box);
++
+ gboolean                gtk_menu_section_box_add_custom                 (GtkPopoverMenu *popover,
+                                                                          GtkWidget      *child,
+                                                                          const char     *id);
 diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
-index f135465e8a1ee765a0a473f30113746255acb9f4..053acd301df8aba778b795169c83b087cc7c61a6 100644
+index f135465e8a1ee765a0a473f30113746255acb9f4..ca12d0560b1a26a26a9b33e2397bf976ddc91bb1 100644
 --- a/gtk/gtkpopovermenu.c
 +++ b/gtk/gtkpopovermenu.c
-@@ -705,6 +705,8 @@ gtk_popover_menu_rebuild_contents (GtkPopoverMenu *popover)
+@@ -371,6 +371,23 @@ gtk_popover_menu_get_stack (GtkPopoverMenu *menu)
+   return stack;
+ }
+ 
++/* Items can go away while the contents leave the menu, which then
++ * can't be found anymore
++ */
++static void
++gtk_popover_menu_stop_tracking (GtkPopoverMenu *menu)
++{
++  GtkWidget *child;
++
++  for (child = gtk_widget_get_first_child (gtk_popover_menu_get_stack (menu));
++       child != NULL;
++       child = gtk_widget_get_next_sibling (child))
++    {
++      if (GTK_IS_MENU_SECTION_BOX (child))
++        gtk_menu_section_box_stop_tracking (GTK_MENU_SECTION_BOX (child));
++    }
++}
++
+ static void
+ gtk_popover_menu_dispose (GObject *object)
+ {
+@@ -382,6 +399,9 @@ gtk_popover_menu_dispose (GObject *object)
+       popover->active_item = NULL;
+     }
+ 
++  if (popover->model)
++    gtk_popover_menu_stop_tracking (popover);
++
+   g_clear_object (&popover->model);
+ 
+   G_OBJECT_CLASS (gtk_popover_menu_parent_class)->dispose (object);
+@@ -705,6 +725,9 @@ gtk_popover_menu_rebuild_contents (GtkPopoverMenu *popover)
    GtkWidget *stack;
    GtkWidget *child;
  
 +  gtk_popover_menu_close_submenus (popover);
++  gtk_popover_menu_stop_tracking (popover);
 +
    stack = gtk_popover_menu_get_stack (popover);
    while ((child = gtk_widget_get_first_child (stack)))
      gtk_stack_remove (GTK_STACK (stack), child);
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index b35fb62f82274794edba2d360894f99d29d77887..880e537bf674d7bfad93d20f69a1bc5bc501a09c 100644
+index b35fb62f82274794edba2d360894f99d29d77887..7a54b478d309cdb262579f8dac55ce9fa304aca0 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
-@@ -401,6 +401,40 @@ test_remove_open_submenu (gconstpointer data)
+@@ -401,6 +401,120 @@ test_remove_open_submenu (gconstpointer data)
    g_object_unref (model);
  }
  
++/* An item that is hidden without its action goes away while the contents
++ * leave the menu, because the action is found through the menu
++ */
++static GMenu *
++create_hiding_model (void)
++{
++  GMenu *model, *section, *submenu;
++  GMenuItem *item;
++
++  item = g_menu_item_new ("Hiding", "test.action");
++  g_menu_item_set_attribute (item, "hidden-when", "s", "action-missing");
++
++  submenu = g_menu_new ();
++  g_menu_append_item (submenu, item);
++  g_menu_append (submenu, "Item", NULL);
++  section = g_menu_new ();
++  g_menu_append_item (section, item);
++  g_menu_append_submenu (section, "Open", G_MENU_MODEL (submenu));
++  g_object_unref (submenu);
++  model = g_menu_new ();
++  g_menu_append_item (model, item);
++  g_menu_append_section (model, NULL, G_MENU_MODEL (section));
++  g_object_unref (section);
++  g_object_unref (item);
++
++  return model;
++}
++
++static void
++change_model (GtkWidget *popover)
++{
++  GMenu *model = create_hiding_model ();
++
++  gtk_popover_menu_set_menu_model (GTK_POPOVER_MENU (popover), G_MENU_MODEL (model));
++  g_object_unref (model);
++}
++
++static void
++change_nested_model (GtkWidget *popover)
++{
++  click_button (popover, "Open");
++  change_model (gtk_widget_get_ancestor (find_button (popover, "Item"), GTK_TYPE_POPOVER_MENU));
++}
++
++typedef struct
++{
++  GtkPopoverMenuFlags flags;
++  void (* leave) (GtkWidget *popover);
++} LeaveTest;
++
++static void
++test_contents_leave (gconstpointer data)
++{
++  const LeaveTest *test = data;
++  GSimpleActionGroup *actions = g_simple_action_group_new ();
++  GSimpleAction *action = g_simple_action_new ("action", NULL);
++  GMenu *model = create_hiding_model ();
++  GtkWidget *popover, *box, *window, *contents;
++
++  g_action_map_add_action (G_ACTION_MAP (actions), G_ACTION (action));
++
++  popover = open_menu (model, test->flags);
++  box = gtk_widget_get_parent (popover);
++  window = GTK_WIDGET (gtk_widget_get_root (popover));
++  gtk_widget_insert_action_group (box, "test", G_ACTION_GROUP (actions));
++  g_assert_nonnull (find_button (popover, "Hiding"));
++
++  contents = g_object_ref (gtk_popover_get_child (GTK_POPOVER (popover)));
++  test->leave (popover);
++  g_menu_remove_all (model);
++
++  g_object_unref (contents);
++  if (gtk_widget_get_first_child (box))
++    gtk_widget_unparent (popover);
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (model);
++  g_object_unref (action);
++  g_object_unref (actions);
++}
++
 +static void
 +test_nested_open_submenu (gconstpointer data)
 +{
@@ -94,10 +235,18 @@ index b35fb62f82274794edba2d360894f99d29d77887..880e537bf674d7bfad93d20f69a1bc5b
  static void
  stop (gpointer data)
  {
-@@ -477,6 +511,8 @@ main (int argc, char *argv[])
+@@ -477,6 +591,16 @@ main (int argc, char *argv[])
    g_test_add_data_func ("/popover/menu/remove-open-submenu/nested-entry", &remove_nested_entry, test_remove_open_submenu);
    g_test_add_data_func ("/popover/menu/remove-open-submenu/section", &remove_section, test_remove_open_submenu);
    g_test_add_data_func ("/popover/menu/remove-open-submenu/replaced-section", &replace_section, test_remove_open_submenu);
++  g_test_add_data_func ("/popover/menu/contents-leave/new-model",
++                        &(LeaveTest) { GTK_POPOVER_MENU_SLIDING, change_model }, test_contents_leave);
++  g_test_add_data_func ("/popover/menu/contents-leave/new-model-nested",
++                        &(LeaveTest) { GTK_POPOVER_MENU_NESTED, change_model }, test_contents_leave);
++  g_test_add_data_func ("/popover/menu/contents-leave/new-nested-model",
++                        &(LeaveTest) { GTK_POPOVER_MENU_NESTED, change_nested_model }, test_contents_leave);
++  g_test_add_data_func ("/popover/menu/contents-leave/unparented",
++                        &(LeaveTest) { GTK_POPOVER_MENU_SLIDING, gtk_widget_unparent }, test_contents_leave);
 +  g_test_add_data_func ("/popover/menu/nested-open-submenu/removed", GINT_TO_POINTER (FALSE), test_nested_open_submenu);
 +  g_test_add_data_func ("/popover/menu/nested-open-submenu/new-model", GINT_TO_POINTER (TRUE), test_nested_open_submenu);
    g_test_add_data_func ("/popover/grow/box", GSIZE_TO_POINTER (GTK_TYPE_BOX), test_grow);

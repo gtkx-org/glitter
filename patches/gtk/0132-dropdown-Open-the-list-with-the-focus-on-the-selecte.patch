@@ -7,6 +7,10 @@ The list took the focus on its first row, so the arrow keys started from the
 top instead of from the selected row. Set the list's focus position before
 the popover takes the focus, and let the list keep it when Tab enters it.
 
+The list would also keep that place during a search and show its last
+matches, so select the first match and scroll to it when the search
+changes.
+
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/2875
 Packet: gtk-drop-down-focus-on-first-row
 Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/5911
@@ -14,7 +18,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtkdropdown.c b/gtk/gtkdropdown.c
-index 0a9b2fbfda7622a86445a8c94fba7b2474947364..217efe7198e86fca5efd421580167777a7c93a54 100644
+index 0a9b2fbfda7622a86445a8c94fba7b2474947364..28fbeeb882d7ff3c56e01b2aff1f8e88b6886545 100644
 --- a/gtk/gtkdropdown.c
 +++ b/gtk/gtkdropdown.c
 @@ -175,6 +175,19 @@ G_DEFINE_TYPE (GtkDropDown, gtk_drop_down, GTK_TYPE_WIDGET)
@@ -49,6 +53,23 @@ index 0a9b2fbfda7622a86445a8c94fba7b2474947364..217efe7198e86fca5efd421580167777
    else
      gtk_popover_popdown (GTK_POPOVER (self->popup));
  
+@@ -341,7 +357,15 @@ search_changed (GtkSearchEntry *entry, gpointer data)
+ 
+   filter = gtk_filter_list_model_get_filter (GTK_FILTER_LIST_MODEL (self->filter_model));
+   if (GTK_IS_STRING_FILTER (filter))
+-    gtk_string_filter_set_search (GTK_STRING_FILTER (filter), text);
++    {
++      gtk_string_filter_set_search (GTK_STRING_FILTER (filter), text);
++
++      /* The popup opened at the selected row, but a search starts at its first match. The
++       * entry is also emptied when the popup closes, which must leave the list alone. */
++      if (*text != '\0' && g_list_model_get_n_items (G_LIST_MODEL (self->popup_selection)) > 0)
++        gtk_list_view_scroll_to (GTK_LIST_VIEW (self->popup_list), 0,
++                                 GTK_LIST_SCROLL_FOCUS | GTK_LIST_SCROLL_SELECT, NULL);
++    }
+ }
+ 
+ static void
 diff --git a/gtk/ui/gtkdropdown.ui b/gtk/ui/gtkdropdown.ui
 index 0b37d3d2b6349e82dc151a47459bf8271a50206b..975e9f328d564cfcb48b7aaabe7043d5e91048df 100644
 --- a/gtk/ui/gtkdropdown.ui
@@ -63,10 +84,10 @@ index 0b37d3d2b6349e82dc151a47459bf8271a50206b..975e9f328d564cfcb48b7aaabe7043d5
                </object>
 diff --git a/testsuite/gtk/dropdown.c b/testsuite/gtk/dropdown.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..2779b939f3d926b8637a6523602c71e4320137e2
+index 0000000000000000000000000000000000000000..83f42043eada9175d44db414be59dbcf9e25019c
 --- /dev/null
 +++ b/testsuite/gtk/dropdown.c
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,248 @@
 +/*
 + * This library is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU Lesser General Public
@@ -249,6 +270,57 @@ index 0000000000000000000000000000000000000000..2779b939f3d926b8637a6523602c71e4
 +  gtk_window_destroy (GTK_WINDOW (window));
 +}
 +
++static void
++search (GtkWidget  *drop_down,
++        const char *text)
++{
++  GtkWidget *popover = find_descendant (drop_down, GTK_TYPE_POPOVER);
++  GtkWidget *list = find_descendant (popover, GTK_TYPE_LIST_VIEW);
++  GListModel *rows = G_LIST_MODEL (gtk_list_view_get_model (GTK_LIST_VIEW (list)));
++  guint n_items = g_list_model_get_n_items (rows);
++
++  gtk_editable_set_text (GTK_EDITABLE (find_descendant (popover, GTK_TYPE_SEARCH_ENTRY)), text);
++  while (g_list_model_get_n_items (rows) == n_items)
++    g_main_context_iteration (NULL, TRUE);
++}
++
++static void
++test_search_first_match (void)
++{
++  GtkWidget *drop_down = create_drop_down (200, 190);
++  GtkWidget *scrolled_window = find_descendant (drop_down, GTK_TYPE_SCROLLED_WINDOW);
++  GtkWidget *window;
++
++  gtk_drop_down_set_enable_search (GTK_DROP_DOWN (drop_down), TRUE);
++  window = open_drop_down (drop_down);
++  search (drop_down, "1");
++
++  gtk_widget_child_focus (find_descendant (drop_down, GTK_TYPE_POPOVER), GTK_DIR_TAB_FORWARD);
++  g_assert_cmpstr (get_focus_row (window), ==, "1");
++  while (!is_visible_in (gtk_root_get_focus (GTK_ROOT (window)), scrolled_window))
++    g_main_context_iteration (NULL, TRUE);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_search_activate (void)
++{
++  GtkWidget *drop_down = create_drop_down (200, 190);
++  GtkWidget *popover = find_descendant (drop_down, GTK_TYPE_POPOVER);
++  GtkWidget *window;
++
++  gtk_drop_down_set_enable_search (GTK_DROP_DOWN (drop_down), TRUE);
++  window = open_drop_down (drop_down);
++  search (drop_down, "1");
++
++  gtk_widget_child_focus (popover, GTK_DIR_TAB_FORWARD);
++  g_assert_true (gtk_widget_activate (gtk_root_get_focus (GTK_ROOT (window))));
++  g_assert_cmpuint (gtk_drop_down_get_selected (GTK_DROP_DOWN (drop_down)), ==, 1);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
 +int
 +main (int argc, char *argv[])
 +{
@@ -259,6 +331,8 @@ index 0000000000000000000000000000000000000000..2779b939f3d926b8637a6523602c71e4
 +  g_test_add_func ("/dropdown/focus/selected-scrolls", test_focus_selected_scrolls);
 +  g_test_add_func ("/dropdown/focus/selected-search", test_focus_selected_search);
 +  g_test_add_func ("/dropdown/focus/no-selection", test_focus_without_selection);
++  g_test_add_func ("/dropdown/search/first-match", test_search_first_match);
++  g_test_add_func ("/dropdown/search/activate", test_search_activate);
 +
 +  return g_test_run ();
 +}

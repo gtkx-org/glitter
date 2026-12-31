@@ -26,10 +26,10 @@ index f208202b557a4fbc1f8a3eb6c6a9a11972455f99..e7a7237b2e47f6405c0424dac383c2bc
  }
  
 diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
-index 371baafa513beb63e2f7c1bd362e372e1a24a073..92bcf3e4fb0f05c13d6dd37967b819cae467d0dd 100644
+index 7c846bae0675be13d5363ef5d75b4fb47c849570..824447ec741e72f113d21491046c1e93842eea1f 100644
 --- a/gtk/gtkpopovermenu.c
 +++ b/gtk/gtkpopovermenu.c
-@@ -454,6 +454,7 @@ gtk_popover_menu_unmap (GtkWidget *widget)
+@@ -474,6 +474,7 @@ gtk_popover_menu_unmap (GtkWidget *widget)
  {
    GTK_WIDGET_CLASS (gtk_popover_menu_parent_class)->unmap (widget);
    gtk_popover_menu_open_submenu (GTK_POPOVER_MENU (widget), "main");
@@ -38,10 +38,10 @@ index 371baafa513beb63e2f7c1bd362e372e1a24a073..92bcf3e4fb0f05c13d6dd37967b819ca
  
  static void
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index ebc6c77e935abff444c5f96b9a16f7c54662e082..bdee39df65cb23a8fbcb16007662982ab0d1c99f 100644
+index 19857cd86af709688a735d46748265e27ca21f81..e0257e3649b1141c94b8837ee61ff47cfed727fc 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
-@@ -1192,6 +1192,29 @@ test_leave_submenu_under_pointer (void)
+@@ -1272,6 +1272,29 @@ test_leave_submenu_under_pointer (void)
    g_object_unref (model);
  }
  
@@ -71,7 +71,7 @@ index ebc6c77e935abff444c5f96b9a16f7c54662e082..bdee39df65cb23a8fbcb16007662982a
  int
  main (int argc, char *argv[])
  {
-@@ -1234,6 +1257,7 @@ main (int argc, char *argv[])
+@@ -1322,6 +1345,7 @@ main (int argc, char *argv[])
    g_test_add_data_func ("/popover/menu/leave-nested-submenu/escape", GINT_TO_POINTER (FALSE), test_leave_nested_submenu);
    g_test_add_data_func ("/popover/menu/leave-nested-submenu/left", GINT_TO_POINTER (TRUE), test_leave_nested_submenu);
    g_test_add_func ("/popover/menu/leave-submenu-under-pointer", test_leave_submenu_under_pointer);

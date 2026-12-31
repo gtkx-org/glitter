@@ -17,10 +17,10 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
-index 92bcf3e4fb0f05c13d6dd37967b819cae467d0dd..68304e2748e75b4e737c6a5e9bf57f1127369c00 100644
+index 824447ec741e72f113d21491046c1e93842eea1f..315d7cdb8c8e936da908c7e3461c7de6b486e344 100644
 --- a/gtk/gtkpopovermenu.c
 +++ b/gtk/gtkpopovermenu.c
-@@ -575,8 +575,10 @@ gtk_popover_menu_focus (GtkWidget        *widget,
+@@ -595,8 +595,10 @@ gtk_popover_menu_focus (GtkWidget        *widget,
              {
                gtk_widget_set_focus_child (p, NULL);
              }
@@ -53,10 +53,10 @@ index b7096c4eddf426691e939efc2a7a9584624995e1..0df10737b753f848b13d47b2ebc00909
    if (priv->focus_out)
      {
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index bdee39df65cb23a8fbcb16007662982ab0d1c99f..a39aeb673ef31903340cfd95a12bcef9e96f5380 100644
+index e0257e3649b1141c94b8837ee61ff47cfed727fc..0976ad178a83d9562372a804d0b3bb96e91d0627 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
-@@ -1215,6 +1215,62 @@ test_selected_after_close (void)
+@@ -1295,6 +1295,62 @@ test_selected_after_close (void)
    g_object_unref (model);
  }
  
@@ -119,7 +119,7 @@ index bdee39df65cb23a8fbcb16007662982ab0d1c99f..a39aeb673ef31903340cfd95a12bcef9
  int
  main (int argc, char *argv[])
  {
-@@ -1258,6 +1314,9 @@ main (int argc, char *argv[])
+@@ -1346,6 +1402,9 @@ main (int argc, char *argv[])
    g_test_add_data_func ("/popover/menu/leave-nested-submenu/left", GINT_TO_POINTER (TRUE), test_leave_nested_submenu);
    g_test_add_func ("/popover/menu/leave-submenu-under-pointer", test_leave_submenu_under_pointer);
    g_test_add_func ("/popover/menu/selected-after-close", test_selected_after_close);

@@ -105,7 +105,7 @@ index 36c3737da78a24236663e204fe43637693a8cd47..b6fc99612ea12e7f8dc7feafb3b1143c
  
  GtkWidget *
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index c420599c2881bdf9913504d450fce38a5fbe35db..9137108a8b3452aa530173eab15276394da64fdc 100644
+index c831d93d23e869ad52cfc3e4074b57a03b643b18..663833a5f1b79324dfaf16a094c6b0078528645e 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
 @@ -110,6 +110,33 @@ test_bar_focus (void)
@@ -142,7 +142,7 @@ index c420599c2881bdf9913504d450fce38a5fbe35db..9137108a8b3452aa530173eab1527639
  static void
  test_set_model (void)
  {
-@@ -1063,6 +1090,7 @@ main (int argc, char *argv[])
+@@ -1143,6 +1170,7 @@ main (int argc, char *argv[])
  
    g_test_add_func ("/popover/gives-focus-back", test_gives_focus_back);
    g_test_add_func ("/popover/menu-bar/focus", test_bar_focus);

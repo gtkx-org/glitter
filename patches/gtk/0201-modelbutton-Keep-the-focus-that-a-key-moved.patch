@@ -125,7 +125,7 @@ index 1ea47fdc4dc61c4ea2610705dbcbf1044b107487..1680f79d942ea93bd25e3a3066b3800b
    gtk_widget_add_controller (GTK_WIDGET (self), controller);
  
 diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
-index 12a3559e467434e736cb27d6b9494ca98a83c976..cbc33c4d4e25d87bcdb7ef7cbe6340da0b7711f8 100644
+index 7b9408490f70363f709952bf047e13aa0087c52a..7f8548850eb67ccc2a477c43dad70ac001253ea8 100644
 --- a/gtk/gtkpopovermenu.c
 +++ b/gtk/gtkpopovermenu.c
 @@ -173,6 +173,7 @@ struct _GtkPopoverMenu
@@ -150,7 +150,7 @@ index 12a3559e467434e736cb27d6b9494ca98a83c976..cbc33c4d4e25d87bcdb7ef7cbe6340da
  GtkWidget *
  gtk_popover_menu_get_active_item (GtkPopoverMenu *menu)
  {
-@@ -481,6 +489,8 @@ gtk_popover_menu_focus (GtkWidget        *widget,
+@@ -501,6 +509,8 @@ gtk_popover_menu_focus (GtkWidget        *widget,
  {
    GtkPopoverMenu *menu = GTK_POPOVER_MENU (widget);
  
@@ -172,10 +172,10 @@ index 6be819f70eb3dae77a7eca81e77bc0fcb1b16770..dc2b0a11c7a6ed5b2f321a1d247b4cb7
  void       gtk_popover_menu_set_open_submenu (GtkPopoverMenu *menu,
                                                GtkWidget      *submenu);
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index 20deacc3fe022e6e1c9b465d121ff84b5e96d157..c420599c2881bdf9913504d450fce38a5fbe35db 100644
+index 7a459b4db5c246ad3e7c732da14ff83787604d67..c831d93d23e869ad52cfc3e4074b57a03b643b18 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
-@@ -968,6 +968,94 @@ test_selected_with_open_submenu (void)
+@@ -1048,6 +1048,94 @@ test_selected_with_open_submenu (void)
    g_object_unref (model);
  }
  
@@ -270,7 +270,7 @@ index 20deacc3fe022e6e1c9b465d121ff84b5e96d157..c420599c2881bdf9913504d450fce38a
  int
  main (int argc, char *argv[])
  {
-@@ -1005,6 +1093,7 @@ main (int argc, char *argv[])
+@@ -1093,6 +1181,7 @@ main (int argc, char *argv[])
    g_test_add_data_func ("/popover/grow/entry", GSIZE_TO_POINTER (GTK_TYPE_ENTRY), test_grow);
    g_test_add_data_func ("/popover/grow/label", GSIZE_TO_POINTER (GTK_TYPE_LABEL), test_grow);
    g_test_add_data_func ("/popover/grow/list-view", GSIZE_TO_POINTER (GTK_TYPE_LIST_VIEW), test_grow);

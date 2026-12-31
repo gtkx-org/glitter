@@ -253,7 +253,7 @@ index 1640b6592331608ab25b360411f0fbfe6665c5f1..837d7a5b09587b77fac621a5374e1d5a
    while ((child = gtk_widget_get_first_child (GTK_WIDGET (bar))))
      gtk_widget_unparent (child);
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index 0c1f6d4adaa61c9afde6d460ecdf2ecc7174c951..20deacc3fe022e6e1c9b465d121ff84b5e96d157 100644
+index 8ec620da1085df3aafad93cad2638aeba504ee1c..7a459b4db5c246ad3e7c732da14ff83787604d67 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
 @@ -18,6 +18,98 @@ static const char menu[] =
@@ -355,7 +355,7 @@ index 0c1f6d4adaa61c9afde6d460ecdf2ecc7174c951..20deacc3fe022e6e1c9b465d121ff84b
  static void
  test_set_model (void)
  {
-@@ -881,6 +973,8 @@ main (int argc, char *argv[])
+@@ -961,6 +1053,8 @@ main (int argc, char *argv[])
  {
    gtk_test_init (&argc, &argv);
  

@@ -12,7 +12,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtkmenusectionbox.c b/gtk/gtkmenusectionbox.c
-index 9cfd976fef6d08751d4a0461525cebff8cd90218..270a5e45487f88b060f2cd83d80e1a9d0270104f 100644
+index f239255870c3340272acb739aff712b1d268ed7d..9b397fad5c0455c159608cdc6601c981a83d0d18 100644
 --- a/gtk/gtkmenusectionbox.c
 +++ b/gtk/gtkmenusectionbox.c
 @@ -206,12 +206,14 @@ gtk_popover_item_activate (GtkWidget *button,
@@ -68,10 +68,10 @@ index 9cfd976fef6d08751d4a0461525cebff8cd90218..270a5e45487f88b060f2cd83d80e1a9d
    menu = gtk_widget_get_ancestor (GTK_WIDGET (box), GTK_TYPE_POPOVER_MENU);
    submenu = gtk_popover_menu_get_open_submenu (GTK_POPOVER_MENU (menu));
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index 880e537bf674d7bfad93d20f69a1bc5bc501a09c..2cad4b59f34680de56e4bc7708ff1f03a699493a 100644
+index 7a54b478d309cdb262579f8dac55ce9fa304aca0..55625d710258c5ce826eb8a69ed7958703506036 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
-@@ -435,6 +435,62 @@ test_nested_open_submenu (gconstpointer data)
+@@ -515,6 +515,62 @@ test_nested_open_submenu (gconstpointer data)
    g_object_unref (model);
  }
  
@@ -134,8 +134,8 @@ index 880e537bf674d7bfad93d20f69a1bc5bc501a09c..2cad4b59f34680de56e4bc7708ff1f03
  static void
  stop (gpointer data)
  {
-@@ -513,6 +569,8 @@ main (int argc, char *argv[])
-   g_test_add_data_func ("/popover/menu/remove-open-submenu/replaced-section", &replace_section, test_remove_open_submenu);
+@@ -601,6 +657,8 @@ main (int argc, char *argv[])
+                         &(LeaveTest) { GTK_POPOVER_MENU_SLIDING, gtk_widget_unparent }, test_contents_leave);
    g_test_add_data_func ("/popover/menu/nested-open-submenu/removed", GINT_TO_POINTER (FALSE), test_nested_open_submenu);
    g_test_add_data_func ("/popover/menu/nested-open-submenu/new-model", GINT_TO_POINTER (TRUE), test_nested_open_submenu);
 +  g_test_add_data_func ("/popover/menu/remove-custom-item/entry", GINT_TO_POINTER (FALSE), test_remove_custom_item);
