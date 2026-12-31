@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:57:36 +0100
+Subject: [PATCH] conicgradientnode: Fill the corners with the Cairo renderer
+
+The patches of the mesh end in straight lines between points on a circle
+through the farthest corner, so the lines passed inside the corners of
+most rectangles, and what was behind the gradient showed there.
+
+Make the circle large enough for the middle of the widest patch.
+
+Test included.
+
+Packet: gsk-conic-gradient-corners
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gskconicgradientnode.c b/gsk/gskconicgradientnode.c
+index fa5dd820ad455ad2acbb093861811c668ad6976d..368055499c945b69a1c498b23760257a8f3fe34e 100644
+--- a/gsk/gskconicgradientnode.c
++++ b/gsk/gskconicgradientnode.c
+@@ -170,6 +170,9 @@ gsk_conic_gradient_node_draw (GskRenderNode *node,
+   radius = MAX (radius, graphene_point_distance (&self->center, &corner, NULL, NULL));
+   graphene_rect_get_top_left (&node->bounds, &corner);
+   radius = MAX (radius, graphene_point_distance (&self->center, &corner, NULL, NULL));
++  /* The outer edge of a patch is a straight line. The patches are
++   * up to 45 degrees wide, so its middle is closer to the center. */
++  radius /= cos (G_PI / 8);
+ 
+   gsize n_stops = gsk_gradient_get_n_stops (gradient);
+   const GskGradientStop *orig_stops = gsk_gradient_get_stops (gradient);
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index e5791d93bd95b376cda8b26ec2daa7b26539dd74..c168b07fa66e3bfe7e4ec0a5260d9f56b7fef71f 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -126,6 +126,71 @@ test_conic_gradient_angle (void)
+   gsk_render_node_unref (node);
+ }
+ 
++static cairo_surface_t *
++draw_node (GskRenderNode *node,
++           int            width,
++           int            height)
++{
++  cairo_surface_t *surface;
++  cairo_t *cr;
++
++  surface = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, width, height);
++  cr = cairo_create (surface);
++  gsk_render_node_draw (node, cr);
++  cairo_destroy (cr);
++  cairo_surface_flush (surface);
++
++  return surface;
++}
++
++static guint32
++get_pixel (cairo_surface_t *surface,
++           int              x,
++           int              y)
++{
++  const guchar *data = cairo_image_surface_get_data (surface);
++
++  return ((const guint32 *) (data + y * cairo_image_surface_get_stride (surface)))[x];
++}
++
++static void
++test_conic_gradient_corners (void)
++{
++  const struct {
++    int width, height;
++    float x, y;
++  } tests[] = {
++    { 100, 100, 50, 50 },
++    { 200, 140, 100, 70 },
++    { 200, 20, 100, 10 },
++    { 100, 100, 20, 30 },
++  };
++  const GskColorStop stops[] = {
++    { 0.f, (GdkRGBA) { 1, 0, 0, 1} },
++    { 1.f, (GdkRGBA) { 1, 0, 0, 1} },
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (tests); i++)
++    {
++      GskRenderNode *node;
++      cairo_surface_t *surface;
++
++      node = gsk_conic_gradient_node_new (&GRAPHENE_RECT_INIT (0, 0, tests[i].width, tests[i].height),
++                                          &GRAPHENE_POINT_INIT (tests[i].x, tests[i].y),
++                                          0.f,
++                                          stops,
++                                          G_N_ELEMENTS (stops));
++      surface = draw_node (node, tests[i].width, tests[i].height);
++
++      for (int y = 0; y < tests[i].height; y++)
++        for (int x = 0; x < tests[i].width; x++)
++          g_assert_cmphex (get_pixel (surface, x, y), ==, 0xffff0000);
++
++      cairo_surface_destroy (surface);
++      gsk_render_node_unref (node);
++    }
++}
++
+ static void
+ test_container_disjoint (void)
+ {
+@@ -330,6 +395,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/rendernode/varargs", test_rendernode_varargs);
+   g_test_add_func ("/rendernode/border/uniform", test_bordernode_uniform);
+   g_test_add_func ("/rendernode/conic-gradient/angle", test_conic_gradient_angle);
++  g_test_add_func ("/rendernode/conic-gradient/corners", test_conic_gradient_corners);
+   g_test_add_func ("/rendernode/container/disjoint", test_container_disjoint);
+   g_test_add_func ("/renderer/cairo", test_cairo_renderer);
+   g_test_add_func ("/renderer/gl", test_gl_renderer);

@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 12:04:03 +0100
+Subject: [PATCH] svg: Emit an error for images that a resource doesn't have
+
+An image with a resource: address that can't be loaded is left out, and
+the error signal says why, as for other addresses.
+
+Test included.
+
+Packet: gtk-svg-missing-resource
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index c21201f597dcb58e02b54996cbcbb3af14425b69..2769defe75d749c90270871eb371bf16edc97f74 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -1352,7 +1352,16 @@ load_texture (const char  *string,
+     }
+   else if (g_str_has_prefix (string, "resource:"))
+     {
+-      texture = gdk_texture_new_from_resource (string + strlen ("resource:"));
++      GBytes *bytes;
++
++      bytes = g_resources_lookup_data (string + strlen ("resource:"), 0, error);
++
++      if (bytes == NULL)
++        return NULL;
++
++      texture = gdk_texture_new_from_bytes (bytes, error);
++
++      g_bytes_unref (bytes);
+     }
+   else if (allow_external)
+     {
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index 2254814fda873e6422e9e91bd820186c6184182a..afe24758a5c380b34f3258ad829e50d928ec8d19 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -345,6 +345,41 @@ test_reload_resource_invalidates (void)
+   g_assert_finalize_object (svg);
+ }
+ 
++static void
++test_missing_resource (void)
++{
++  const char *data[] = {
++    "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'>"
++      "<image href='resource:/org/gtk/test/missing.png' width='9' height='9'/>"
++    "</svg>",
++    "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'>"
++      "<image width='9' height='9'>"
++        "<set attributeName='href' to='resource:/org/gtk/test/missing.png' begin='1s'/>"
++      "</image>"
++    "</svg>",
++    "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'>"
++      "<image href='resource:/org/gtk/libgtk/ui/gtkdialog.ui' width='9' height='9'/>"
++    "</svg>",
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (data); i++)
++    {
++      GtkSvg *svg;
++      GBytes *bytes;
++      unsigned int errors = 0;
++
++      svg = gtk_svg_new ();
++      g_signal_connect (svg, "error", G_CALLBACK (count_reference_error), &errors);
++
++      bytes = g_bytes_new_static (data[i], strlen (data[i]));
++      gtk_svg_load_from_bytes (svg, bytes);
++      g_bytes_unref (bytes);
++      g_assert_cmpuint (errors, >, 0);
++
++      g_assert_finalize_object (svg);
++    }
++}
++
+ static GtkWidget *
+ create_window_with_frames (void)
+ {
+@@ -574,6 +609,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/reload/plays", test_reload_plays);
+   g_test_add_func ("/svg/reload/pending-update", test_reload_pending_update);
+   g_test_add_func ("/svg/reload/resource-invalidates", test_reload_resource_invalidates);
++  g_test_add_func ("/svg/missing-resource", test_missing_resource);
+   g_test_add_func ("/svg/state/while-paused", test_state_while_paused);
+   g_test_add_func ("/svg/pause/indefinite", test_pause_indefinite);
+   g_test_add_func ("/svg/state/back-and-forth", test_state_back_and_forth);

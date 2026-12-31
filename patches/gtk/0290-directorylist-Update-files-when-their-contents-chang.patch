@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 14:17:26 +0100
+Subject: [PATCH] directorylist: Update files when their contents change
+
+The list looked up a file again when its attributes changed, but not
+when a program had written to it. The size, the content type and the
+modification time stayed as they were when the file was created.
+
+Look the file up when the changes are done.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3738
+Packet: gtk-directory-list-changes
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdirectorylist.c b/gtk/gtkdirectorylist.c
+index 707cb31ff64ffdfbd2144a35494ec8220f9415ff..1416b4779021acd00ec2a8e55bd83d75fdd36834 100644
+--- a/gtk/gtkdirectorylist.c
++++ b/gtk/gtkdirectorylist.c
+@@ -776,9 +776,10 @@ directory_changed (GFileMonitor       *monitor,
+       break;
+ 
+     case G_FILE_MONITOR_EVENT_ATTRIBUTE_CHANGED:
++    case G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT:
+       ev = g_new0 (QueuedEvent, 1);
+       ev->list = self;
+-      ev->event = event;
++      ev->event = G_FILE_MONITOR_EVENT_ATTRIBUTE_CHANGED;
+       ev->file = g_object_ref (file);
+       g_queue_push_head (&self->events, ev);
+ 
+@@ -814,7 +815,6 @@ directory_changed (GFileMonitor       *monitor,
+       break;
+ 
+     case G_FILE_MONITOR_EVENT_CHANGED:
+-    case G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT:
+     case G_FILE_MONITOR_EVENT_PRE_UNMOUNT:
+     case G_FILE_MONITOR_EVENT_UNMOUNTED:
+     case G_FILE_MONITOR_EVENT_MOVED:
+diff --git a/testsuite/gtk/directorylist.c b/testsuite/gtk/directorylist.c
+index 3f3f39de2a69dfd124ce4815800461dded76eaae..0b81a0526b89b85687fb9345ef3c52f53c2fb7a2 100644
+--- a/testsuite/gtk/directorylist.c
++++ b/testsuite/gtk/directorylist.c
+@@ -344,6 +344,39 @@ test_monitor_loading (void)
+   delete_folder (folder);
+ }
+ 
++static void
++test_monitor_contents (void)
++{
++  GFile *folder = create_folder ();
++  GtkDirectoryList *list;
++  gboolean timed_out = FALSE;
++  guint timeout;
++  goffset size;
++
++  write_file (folder, "file", "");
++  list = create_list (folder);
++  wait_until_loaded (list);
++
++  write_file (folder, "file", "contents");
++  timeout = g_timeout_add (5000, set_done, &timed_out);
++  do
++    {
++      GFileInfo *info;
++
++      g_main_context_iteration (NULL, TRUE);
++      info = g_list_model_get_item (G_LIST_MODEL (list), 0);
++      size = g_file_info_get_size (info);
++      g_object_unref (info);
++    }
++  while (!timed_out && size != strlen ("contents"));
++
++  g_assert_cmpint (size, ==, strlen ("contents"));
++
++  g_source_remove (timeout);
++  g_assert_finalize_object (list);
++  delete_folder (folder);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -357,6 +390,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/directorylist/monitor/set-file", test_monitor_set_file);
+   g_test_add_func ("/directorylist/monitor/set-attributes", test_monitor_set_attributes);
+   g_test_add_func ("/directorylist/monitor/loading", test_monitor_loading);
++  g_test_add_func ("/directorylist/monitor/contents", test_monitor_contents);
+ 
+   return g_test_run ();
+ }

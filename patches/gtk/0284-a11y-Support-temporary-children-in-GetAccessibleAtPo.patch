@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 12:35:51 +0100
+Subject: [PATCH] a11y: Support temporary children in GetAccessibleAtPoint
+
+An application can create the accessible for a child each time GTK asks
+for it. GetAccessibleAtPoint finds such children too, as GetChildren
+does.
+
+Test included.
+
+Packet: gtk-a11y-temporary-child-at-point
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspicomponent.c b/gtk/a11y/gtkatspicomponent.c
+index b3e006fdd0608e0ebf44be37635372b0cfe81f9b..de4685a58654c30b732bb5ee3eb8b1347044c9a4 100644
+--- a/gtk/a11y/gtkatspicomponent.c
++++ b/gtk/a11y/gtkatspicomponent.c
+@@ -48,6 +48,7 @@ find_first_accessible_non_socket (GtkAccessible *accessible)
+   return NULL;
+ }
+ 
++/* Returns a new reference */
+ static GtkAccessible *
+ accessible_at_point (GtkAccessible *parent,
+                      int            x,
+@@ -61,16 +62,22 @@ accessible_at_point (GtkAccessible *parent,
+     return NULL;
+ 
+   if (!children_only && x >= px && x <= px + width && y >= py && y <= py + height)
+-    result = parent;
++    result = g_object_ref (parent);
+ 
+-  for (GtkAccessible *child = gtk_accessible_get_first_accessible_child (parent);
+-       child != NULL;
+-       child = gtk_accessible_get_next_accessible_sibling (child))
++  GtkAccessible *child = gtk_accessible_get_first_accessible_child (parent);
++  while (child != NULL)
+     {
+       GtkAccessible *found = accessible_at_point (child, x - px, y - py, FALSE);
+-      g_object_unref (child);
++      GtkAccessible *next = gtk_accessible_get_next_accessible_sibling (child);
++
+       if (found)
+-        result = found;
++        {
++          g_clear_object (&result);
++          result = found;
++        }
++
++      g_object_unref (child);
++      child = next;
+     }
+ 
+   return result;
+@@ -135,6 +142,7 @@ component_handle_method (GDBusConnection       *connection,
+           g_dbus_method_invocation_return_value (invocation, g_variant_new ("(@(so))", gtk_at_spi_context_to_ref (ctx)));
+ 
+           g_object_unref (context);
++          g_object_unref (child);
+         }
+     }
+   else if (g_strcmp0 (method_name, "GetExtents") == 0)
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 6fef6fb4dd98853296d7526c47b475e06bef9169..1ae0e08573e59932a0f4ffd25d42457eef265a99 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -139,6 +139,7 @@ typedef struct
+   GObject        parent_instance;
+   GtkAccessible *parent;
+   GtkATContext  *context;
++  guint          position;
+   gboolean       dropped;
+ } Part;
+ 
+@@ -184,6 +185,26 @@ part_get_no_accessible (GtkAccessible *accessible)
+   return NULL;
+ }
+ 
++static Part *part_new (GtkAccessible *parent);
++
++static guint n_parts = 1;
++
++/* The caller has the only reference to the part. */
++static GtkAccessible *
++part_get_next_accessible_sibling (GtkAccessible *accessible)
++{
++  Part *self = (Part *) accessible;
++  Part *sibling;
++
++  if (self->position + 1 >= n_parts)
++    return NULL;
++
++  sibling = part_new (self->parent);
++  sibling->position = self->position + 1;
++
++  return GTK_ACCESSIBLE (sibling);
++}
++
+ static gboolean
+ part_get_bounds (GtkAccessible *accessible,
+                  int           *x,
+@@ -191,7 +212,14 @@ part_get_bounds (GtkAccessible *accessible,
+                  int           *width,
+                  int           *height)
+ {
+-  return FALSE;
++  Part *self = (Part *) accessible;
++
++  *x = self->position * 10;
++  *y = 0;
++  *width = 9;
++  *height = 10;
++
++  return TRUE;
+ }
+ 
+ static void
+@@ -201,7 +229,7 @@ part_accessible_init (GtkAccessibleInterface *iface)
+   iface->get_platform_state = part_get_platform_state;
+   iface->get_accessible_parent = part_get_accessible_parent;
+   iface->get_first_accessible_child = part_get_no_accessible;
+-  iface->get_next_accessible_sibling = part_get_no_accessible;
++  iface->get_next_accessible_sibling = part_get_next_accessible_sibling;
+   iface->get_bounds = part_get_bounds;
+ }
+ 
+@@ -595,6 +623,49 @@ test_transient_child_at_index (gconstpointer data)
+   g_object_unref (widget);
+ }
+ 
++static void
++test_transient_child_at_point (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *window, *widget;
++  char *destination, *path;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  window = gtk_window_new ();
++  widget = g_object_new (parts_widget_get_type (), NULL);
++  gtk_window_set_child (GTK_WINDOW (window), widget);
++  gtk_window_present (GTK_WINDOW (window));
++  get_reference (widget, &destination, &path);
++
++  n_parts = 3;
++  for (int i = 0; i <= n_parts; i++)
++    {
++      GVariant *reply;
++      char *child_path;
++
++      reply = call_application (bus, destination, path,
++                                "org.a11y.atspi.Component", "GetAccessibleAtPoint",
++                                g_variant_new ("(iiu)", i * 10 + 5, 5, 2));
++      g_variant_get (reply, "((so))", NULL, &child_path);
++      if (i < n_parts)
++        g_assert_cmpstr (child_path, !=, "/org/a11y/atspi/null");
++      else
++        g_assert_cmpstr (child_path, ==, "/org/a11y/atspi/null");
++      g_free (child_path);
++      g_variant_unref (reply);
++    }
++  n_parts = 1;
++
++  g_free (destination);
++  g_free (path);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_link_object (gconstpointer data)
+ {
+@@ -785,6 +856,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/cache-lifetime", &bus, test_cache_lifetime);
+   g_test_add_data_func ("/a11y/atspi/transient-child", &bus, test_transient_child);
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-index", &bus, test_transient_child_at_index);
++  g_test_add_data_func ("/a11y/atspi/transient-child-at-point", &bus, test_transient_child_at_point);
+   g_test_add_data_func ("/a11y/atspi/link-object", &bus, test_link_object);
+   g_test_add_data_func ("/a11y/atspi/dropped-accessible", &bus, test_dropped_accessible);
+   result = g_test_run ();

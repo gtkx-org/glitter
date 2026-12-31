@@ -1,0 +1,206 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:57:38 +0100
+Subject: [PATCH] dropdown: Allow changing the model when the selection changes
+
+A handler of notify::selected can unset or replace the model of the drop
+down, both after another item was selected and after another model was set.
+The drop down now follows only the selection of its current model.
+
+Test included.
+
+Packet: gtk-drop-down-unset-model-in-handler
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdropdown.c b/gtk/gtkdropdown.c
+index 28fbeeb882d7ff3c56e01b2aff1f8e88b6886545..ce50519b9f42d7916ae3ec5c954b12449bbcdbe9 100644
+--- a/gtk/gtkdropdown.c
++++ b/gtk/gtkdropdown.c
+@@ -997,16 +997,16 @@ gtk_drop_down_set_model (GtkDropDown *self,
+   if (!g_set_object (&self->model, model))
+     return;
+ 
++  if (self->selection)
++    {
++      g_signal_handlers_disconnect_by_func (self->selection, selection_changed, self);
++      g_signal_handlers_disconnect_by_func (self->selection, selection_item_changed, self);
++    }
++
+   if (model == NULL)
+     {
+       gtk_list_view_set_model (GTK_LIST_VIEW (self->popup_list), NULL);
+ 
+-      if (self->selection)
+-        {
+-          g_signal_handlers_disconnect_by_func (self->selection, selection_changed, self);
+-          g_signal_handlers_disconnect_by_func (self->selection, selection_item_changed, self);
+-        }
+-
+       g_clear_object (&self->selection);
+       g_clear_object (&self->filter_model);
+       g_clear_object (&self->popup_selection);
+@@ -1033,7 +1033,9 @@ gtk_drop_down_set_model (GtkDropDown *self,
+       g_signal_connect (self->selection, "notify::selected", G_CALLBACK (selection_changed), self);
+       g_signal_connect (self->selection, "notify::selected-item", G_CALLBACK (selection_item_changed), self);
+       selection_changed (GTK_SINGLE_SELECTION (self->selection), NULL, self);
+-      selection_item_changed (GTK_SINGLE_SELECTION (self->selection), NULL, self);
++      /* A handler can unset the model */
++      if (self->selection)
++        selection_item_changed (GTK_SINGLE_SELECTION (self->selection), NULL, self);
+     }
+ 
+   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_MODEL]);
+diff --git a/gtk/gtksingleselection.c b/gtk/gtksingleselection.c
+index 59a5a51525dfd2ad65a6e23324fa2e90248a5b16..da5418085fbddd07ad5e226bce57b182c0b9ccb7 100644
+--- a/gtk/gtksingleselection.c
++++ b/gtk/gtksingleselection.c
+@@ -679,6 +679,8 @@ gtk_single_selection_set_selected (GtkSingleSelection *self,
+   if (self->selected == position)
+     return;
+ 
++  g_object_ref (self);
++
+   old_position = self->selected;
+   self->selected = position;
+   g_clear_object (&self->selected_item);
+@@ -695,6 +697,8 @@ gtk_single_selection_set_selected (GtkSingleSelection *self,
+ 
+   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SELECTED]);
+   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SELECTED_ITEM]);
++
++  g_object_unref (self);
+ }
+ 
+ /**
+diff --git a/testsuite/gtk/dropdown.c b/testsuite/gtk/dropdown.c
+index 83f42043eada9175d44db414be59dbcf9e25019c..a6bb4f53ebc206ca136e8cb8b844c0e6a0d2d725 100644
+--- a/testsuite/gtk/dropdown.c
++++ b/testsuite/gtk/dropdown.c
+@@ -231,11 +231,126 @@ test_search_activate (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++unset_model (GtkDropDown *drop_down)
++{
++  gtk_drop_down_set_model (drop_down, NULL);
++}
++
++static void
++test_unset_model_selected (void)
++{
++  GtkWidget *drop_down = g_object_ref_sink (create_drop_down (4, 1));
++
++  g_signal_connect (drop_down, "notify::selected", G_CALLBACK (unset_model), NULL);
++  gtk_drop_down_set_selected (GTK_DROP_DOWN (drop_down), 2);
++  g_assert_null (gtk_drop_down_get_model (GTK_DROP_DOWN (drop_down)));
++  g_assert_cmpuint (gtk_drop_down_get_selected (GTK_DROP_DOWN (drop_down)), ==, GTK_INVALID_LIST_POSITION);
++
++  g_assert_finalize_object (drop_down);
++}
++
++static void
++test_unset_model_model (void)
++{
++  GtkWidget *drop_down = g_object_ref_sink (create_drop_down (4, 1));
++  GtkStringList *list = gtk_string_list_new ((const char *[]) { "a", "b", NULL });
++
++  g_signal_connect (drop_down, "notify::selected", G_CALLBACK (unset_model), NULL);
++  gtk_drop_down_set_model (GTK_DROP_DOWN (drop_down), G_LIST_MODEL (list));
++  g_assert_null (gtk_drop_down_get_model (GTK_DROP_DOWN (drop_down)));
++  g_assert_cmpuint (gtk_drop_down_get_selected (GTK_DROP_DOWN (drop_down)), ==, GTK_INVALID_LIST_POSITION);
++
++  g_object_unref (list);
++  g_assert_finalize_object (drop_down);
++}
++
++static void
++replace_model (GtkDropDown *drop_down,
++               GParamSpec  *pspec,
++               GListModel  *model)
++{
++  gtk_drop_down_set_model (drop_down, model);
++}
++
++static void
++replace_model_and_unref (GtkDropDown *drop_down,
++                         GParamSpec  *pspec,
++                         GListModel  *model)
++{
++  g_signal_handlers_disconnect_by_func (drop_down, replace_model_and_unref, model);
++  gtk_drop_down_set_model (drop_down, model);
++  g_object_unref (drop_down);
++}
++
++static void
++count_notify (GObject    *object,
++              GParamSpec *pspec,
++              guint      *count)
++{
++  (*count)++;
++}
++
++static void
++test_replace_model_selected (void)
++{
++  GtkWidget *drop_down = g_object_ref_sink (create_drop_down (4, 1));
++  GListModel *model = G_LIST_MODEL (gtk_string_list_new ((const char *[]) { "a", "b", NULL }));
++  guint n_items_notified = 0;
++
++  g_signal_connect (drop_down, "notify::selected", G_CALLBACK (replace_model), model);
++  g_signal_connect (drop_down, "notify::selected-item", G_CALLBACK (count_notify), &n_items_notified);
++  gtk_drop_down_set_selected (GTK_DROP_DOWN (drop_down), 2);
++  g_assert_true (gtk_drop_down_get_model (GTK_DROP_DOWN (drop_down)) == model);
++  g_assert_cmpuint (gtk_drop_down_get_selected (GTK_DROP_DOWN (drop_down)), ==, 0);
++  g_assert_cmpuint (n_items_notified, ==, 1);
++
++  g_assert_finalize_object (drop_down);
++  g_assert_finalize_object (model);
++}
++
++static void
++test_replace_model_activated (void)
++{
++  GtkWidget *drop_down = create_drop_down (4, 1);
++  GListModel *model = G_LIST_MODEL (gtk_string_list_new ((const char *[]) { "a", "b", NULL }));
++  GtkWidget *window = open_drop_down (drop_down);
++
++  g_signal_connect (drop_down, "notify::selected", G_CALLBACK (replace_model), model);
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (find_descendant (drop_down, GTK_TYPE_LIST_VIEW)), 2,
++                           GTK_LIST_SCROLL_FOCUS | GTK_LIST_SCROLL_SELECT, NULL);
++  g_assert_true (gtk_widget_activate (gtk_root_get_focus (GTK_ROOT (window))));
++  g_assert_true (gtk_drop_down_get_model (GTK_DROP_DOWN (drop_down)) == model);
++  g_assert_cmpuint (gtk_drop_down_get_selected (GTK_DROP_DOWN (drop_down)), ==, 0);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (model);
++}
++
++static void
++test_replace_model_dropped (void)
++{
++  GtkWidget *drop_down = g_object_ref_sink (create_drop_down (4, 1));
++  GListModel *model = G_LIST_MODEL (gtk_string_list_new ((const char *[]) { "a", "b", NULL }));
++
++  g_object_add_weak_pointer (G_OBJECT (drop_down), (gpointer *) &drop_down);
++  g_signal_connect (drop_down, "notify::selected", G_CALLBACK (replace_model_and_unref), model);
++  gtk_drop_down_set_selected (GTK_DROP_DOWN (drop_down), 2);
++  g_assert_null (drop_down);
++
++  g_assert_finalize_object (model);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+   gtk_test_init (&argc, &argv);
+ 
++  g_test_add_func ("/dropdown/unset-model/selected", test_unset_model_selected);
++  g_test_add_func ("/dropdown/unset-model/model", test_unset_model_model);
++  g_test_add_func ("/dropdown/replace-model/selected", test_replace_model_selected);
++  g_test_add_func ("/dropdown/replace-model/activated", test_replace_model_activated);
++  g_test_add_func ("/dropdown/replace-model/dropped", test_replace_model_dropped);
+   g_test_add_func ("/dropdown/focus/selected", test_focus_selected);
+   g_test_add_func ("/dropdown/focus/selected-again", test_focus_selected_again);
+   g_test_add_func ("/dropdown/focus/selected-scrolls", test_focus_selected_scrolls);

@@ -1,0 +1,1330 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 12:20:08 +0100
+Subject: [PATCH] textview: Leave invisible text out of accessible offsets
+
+The accessible text leaves out invisible text and embedded objects, while the
+offsets of the cursor, the selection, the attributes, the extents and the
+changes counted them. A screen reader found the text after such a place at the
+wrong offsets and missed the end of it, and an edit by an assistive tool
+changed the wrong text. Reading by word or line took an offset of the buffer
+for one of the displayed line, which leaves out invisible text too.
+
+Give an object replacement character for each embedded object, and translate
+every offset to one of the visible text. Report an object that is inserted, as
+its removal already is, and don't report changes of invisible text.
+
+Without invisible text, the offsets are those of the buffer. Otherwise, a
+translation walks from the nearest of the positions that are kept along the
+text, so that a long log with a screen reader does not get slower with each
+line. Changes are translated only when an assistive technology listens.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3658
+Packet: gtk-text-view-accessible-text-offsets
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspicontext.c b/gtk/a11y/gtkatspicontext.c
+index 6b8f4555dc0d7f02b70b3c16db7a5fa6af65a1c3..d1517396633686efdee84b0b836d16900a956bbd 100644
+--- a/gtk/a11y/gtkatspicontext.c
++++ b/gtk/a11y/gtkatspicontext.c
+@@ -53,7 +53,7 @@
+ #include "gtkentryprivate.h"
+ #include "gtkroot.h"
+ #include "gtkstack.h"
+-#include "gtktextview.h"
++#include "gtktextviewprivate.h"
+ #include "gtktypebuiltins.h"
+ #include "gtkwindow.h"
+ #include "gtklabel.h"
+@@ -1775,6 +1775,10 @@ gtk_at_spi_context_update_text_contents (GtkATContext *context,
+   if (!GTK_IS_ACCESSIBLE_TEXT (accessible))
+     return;
+ 
++  if (GTK_IS_TEXT_VIEW (accessible) &&
++      !gtk_text_view_get_accessible_range (GTK_TEXT_VIEW (accessible), &start, &end))
++    return;
++
+   const char *kind = "";
+ 
+   switch (change)
+diff --git a/gtk/a11y/gtkatspieditabletext.c b/gtk/a11y/gtkatspieditabletext.c
+index 25baf2012c739a80e28195da285a1cf76e415992..180c9167ef245ff0382bbb71a5431d2c10e0858c 100644
+--- a/gtk/a11y/gtkatspieditabletext.c
++++ b/gtk/a11y/gtkatspieditabletext.c
+@@ -30,6 +30,7 @@
+ #include "gtksearchentry.h"
+ #include "gtkpasswordentry.h"
+ #include "gtkspinbutton.h"
++#include "gtktextbufferprivate.h"
+ #include "gtktextview.h"
+ 
+ #include <gio/gio.h>
+@@ -197,7 +198,7 @@ text_view_received (GObject      *source,
+   text = gdk_clipboard_read_text_finish (clipboard, result, NULL);
+   if (text)
+     {
+-      gtk_text_buffer_get_iter_at_offset (buffer, &iter, pdata->position);
++      gtk_text_buffer_get_iter_at_visible_offset (buffer, &iter, pdata->position);
+       gtk_text_buffer_insert (buffer, &iter, text, -1);
+     }
+ 
+@@ -248,7 +249,7 @@ text_view_handle_method (GDBusConnection       *connection,
+ 
+       if (gtk_text_view_get_editable (GTK_TEXT_VIEW (widget)))
+         {
+-          gtk_text_buffer_get_iter_at_offset (buffer, &iter, position);
++          gtk_text_buffer_get_iter_at_visible_offset (buffer, &iter, position);
+           gtk_text_buffer_insert (buffer, &iter, text, len);
+           ret = TRUE;
+         }
+@@ -264,8 +265,7 @@ text_view_handle_method (GDBusConnection       *connection,
+ 
+       g_variant_get (parameters, "(ii)", &start, &end);
+ 
+-      gtk_text_buffer_get_iter_at_offset (buffer, &start_iter, start);
+-      gtk_text_buffer_get_iter_at_offset (buffer, &end_iter, end);
++      gtk_text_buffer_get_visible_range (buffer, start, end, &start_iter, &end_iter);
+       str = gtk_text_buffer_get_text (buffer, &start_iter, &end_iter, FALSE);
+       gdk_clipboard_set_text (gtk_widget_get_clipboard (widget), str);
+       g_free (str);
+@@ -284,8 +284,7 @@ text_view_handle_method (GDBusConnection       *connection,
+         {
+           char *str;
+ 
+-          gtk_text_buffer_get_iter_at_offset (buffer, &start_iter, start);
+-          gtk_text_buffer_get_iter_at_offset (buffer, &end_iter, end);
++          gtk_text_buffer_get_visible_range (buffer, start, end, &start_iter, &end_iter);
+           str = gtk_text_buffer_get_text (buffer, &start_iter, &end_iter, FALSE);
+           gdk_clipboard_set_text (gtk_widget_get_clipboard (widget), str);
+           g_free (str);
+@@ -306,8 +305,7 @@ text_view_handle_method (GDBusConnection       *connection,
+ 
+       if (gtk_text_view_get_editable (GTK_TEXT_VIEW (widget)))
+         {
+-          gtk_text_buffer_get_iter_at_offset (buffer, &start_iter, start);
+-          gtk_text_buffer_get_iter_at_offset (buffer, &end_iter, end);
++          gtk_text_buffer_get_visible_range (buffer, start, end, &start_iter, &end_iter);
+           gtk_text_buffer_delete (buffer, &start_iter, &end_iter);
+           ret = TRUE;
+         }
+diff --git a/gtk/gtktestatcontext.c b/gtk/gtktestatcontext.c
+index d59e013295258ef81d1540d383470568c938ded6..babef448f04a2e98a6e06e2d01ae84ce80af9baf 100644
+--- a/gtk/gtktestatcontext.c
++++ b/gtk/gtktestatcontext.c
+@@ -28,6 +28,7 @@
+ #include "gtkdebug.h"
+ #include "gtkenums.h"
+ #include "gtkprivate.h"
++#include "gtktextviewprivate.h"
+ #include "gtktypebuiltins.h"
+ 
+ struct _GtkTestATContext
+@@ -139,6 +140,10 @@ gtk_test_at_context_update_text_contents (GtkATContext                   *self,
+   GtkAccessibleText *accessible_text = GTK_ACCESSIBLE_TEXT (accessible);
+   GBytes *contents;
+ 
++  if (GTK_IS_TEXT_VIEW (accessible) &&
++      !gtk_text_view_get_accessible_range (GTK_TEXT_VIEW (accessible), &start, &end))
++    return;
++
+   contents = gtk_accessible_text_get_contents (accessible_text, start, end);
+   g_signal_emit (self, signals[UPDATE_TEXT_CONTENTS], 0, change, start, end, contents);
+   g_bytes_unref (contents);
+diff --git a/gtk/gtktextbtree.c b/gtk/gtktextbtree.c
+index d3d9f0c074a1e9f85b2f3dc60a16c0a20800fc94..c506c32863f9849d1345fe0453bcead677c3bdab 100644
+--- a/gtk/gtktextbtree.c
++++ b/gtk/gtktextbtree.c
+@@ -209,8 +209,23 @@ struct _GtkTextBTree {
+   guint end_iter_segment_stamp;
+ 
+   GHashTable *child_anchor_table;
++
++  /* Positions along the text that were passed while translating offsets, in
++   * order. See _gtk_text_btree_translate_offset().
++   */
++  GArray *visible_positions;
+ };
+ 
++/* The start of a line, in the buffer and in the visible text */
++typedef struct {
++  GtkTextLine *line;
++  int in_buffer;
++  int in_visible;
++  GSList *tags;                         /* Tags on it that set invisible */
++} VisiblePosition;
++
++#define LINES_PER_VISIBLE_POSITION 64
++
+ 
+ /*
+  * Upper and lower bounds on how many children a node may have:
+@@ -252,6 +267,12 @@ static void              post_insert_fixup                       (GtkTextBTree
+                                                                   GtkTextLine      *insert_line,
+                                                                   int               line_count_delta,
+                                                                   int               char_count_delta);
++static void              visible_position_clear                   (gpointer          data);
++static void              forget_visible_positions                 (GtkTextBTree     *tree,
++                                                                   const GtkTextIter *change);
++static void              move_visible_positions                   (GtkTextBTree     *tree,
++                                                                   const GtkTextIter *start,
++                                                                   const GtkTextIter *end);
+ static void              gtk_text_btree_node_adjust_toggle_count (GtkTextBTreeNode *node,
+                                                                   GtkTextTagInfo   *info,
+                                                                   int               adjust);
+@@ -426,6 +447,9 @@ _gtk_text_btree_new (GtkTextTagTable *table,
+   tree->mark_table = g_hash_table_new (g_str_hash, g_str_equal);
+   tree->child_anchor_table = NULL;
+ 
++  tree->visible_positions = g_array_new (FALSE, FALSE, sizeof (VisiblePosition));
++  g_array_set_clear_func (tree->visible_positions, visible_position_clear);
++
+   /* We don't ref the buffer, since the buffer owns us;
+    * we'd have some circularity issues. The buffer always
+    * lasts longer than the BTree
+@@ -496,6 +520,8 @@ _gtk_text_btree_unref (GtkTextBTree *tree)
+       g_object_unref (tree->table);
+       tree->table = NULL;
+ 
++      g_array_unref (tree->visible_positions);
++
+       gtk_text_btree_node_destroy (tree, tree->root_node);
+       tree->root_node = NULL;
+ 
+@@ -744,6 +770,8 @@ _gtk_text_btree_delete (GtkTextIter *start,
+   if (GTK_DEBUG_CHECK (TEXT))
+     _gtk_text_btree_check (tree);
+ 
++  move_visible_positions (tree, start, end);
++
+   /* Broadcast the need for redisplay before we break the iterators */
+   DV (g_print ("invalidating due to deleting some text (%s)\n", G_STRLOC));
+   _gtk_text_btree_invalidate_region (tree, start, end, FALSE);
+@@ -1117,6 +1145,8 @@ _gtk_text_btree_insert (GtkTextIter *iter,
+   start_line = line;
+   start_byte_index = gtk_text_iter_get_line_index (iter);
+ 
++  forget_visible_positions (tree, iter);
++
+   /* Get our insertion segment split. Note this assumes line allows
+    * char insertions, which isn't true of the "last" line. But iter
+    * should not be on that line, as we assert here.
+@@ -1255,6 +1285,8 @@ insert_paintable_or_widget_segment (GtkTextIter        *iter,
+   tree = _gtk_text_iter_get_btree (iter);
+   start_byte_offset = gtk_text_iter_get_line_index (iter);
+ 
++  forget_visible_positions (tree, iter);
++
+   prevPtr = gtk_text_line_segment_split (iter);
+   if (prevPtr == NULL)
+     {
+@@ -1782,6 +1814,9 @@ _gtk_text_btree_tag (const GtkTextIter *start_orig,
+ 
+   tree = _gtk_text_iter_get_btree (&start);
+ 
++  if (tag->priv->invisible_set)
++    forget_visible_positions (tree, &start);
++
+   queue_tag_redisplay (tree, tag, &start, &end);
+ 
+   info = gtk_text_btree_get_tag_info (tree, tag);
+@@ -2595,6 +2630,209 @@ _gtk_text_btree_char_is_invisible (const GtkTextIter *iter)
+   return invisible;
+ }
+ 
++static void
++visible_position_clear (gpointer data)
++{
++  VisiblePosition *position = data;
++
++  g_slist_free (position->tags);
++}
++
++/* Forgets the positions after a change that is about to happen */
++static void
++forget_visible_positions (GtkTextBTree      *tree,
++                          const GtkTextIter *change)
++{
++  GArray *positions = tree->visible_positions;
++  int offset;
++
++  if (positions->len == 0)
++    return;
++
++  offset = gtk_text_iter_get_offset (change);
++  while (positions->len > 0 &&
++         g_array_index (positions, VisiblePosition, positions->len - 1).in_buffer > offset)
++    g_array_set_size (positions, positions->len - 1);
++}
++
++/* Moves the positions after text that is about to be deleted, so that they
++ * are kept while a log drops its oldest lines
++ */
++static void
++move_visible_positions (GtkTextBTree      *tree,
++                        const GtkTextIter *start,
++                        const GtkTextIter *end)
++{
++  GArray *positions = tree->visible_positions;
++  int start_offset, end_offset, n_visible;
++
++  if (positions->len == 0)
++    return;
++
++  start_offset = gtk_text_iter_get_offset (start);
++  end_offset = gtk_text_iter_get_offset (end);
++
++  if (g_array_index (positions, VisiblePosition, positions->len - 1).in_buffer <= start_offset)
++    return;
++
++  n_visible = _gtk_text_btree_translate_offset (tree, end_offset, TRUE) -
++              _gtk_text_btree_translate_offset (tree, start_offset, TRUE);
++
++  for (guint i = positions->len; i > 0; i--)
++    {
++      VisiblePosition *position = &g_array_index (positions, VisiblePosition, i - 1);
++
++      if (position->in_buffer <= start_offset)
++        break;
++
++      /* The line at the end is joined to the one at the start */
++      if (position->in_buffer <= end_offset)
++        {
++          g_array_remove_index (positions, i - 1);
++          continue;
++        }
++
++      position->in_buffer -= end_offset - start_offset;
++      position->in_visible -= n_visible;
++    }
++}
++
++void
++_gtk_text_btree_forget_visible_positions (GtkTextBTree *tree)
++{
++  g_array_set_size (tree->visible_positions, 0);
++}
++
++static gboolean
++has_invisible_text (GtkTextBTree *tree)
++{
++  if (!_gtk_text_tag_table_affects_visibility (tree->table))
++    return FALSE;
++
++  for (GSList *l = tree->tag_infos; l != NULL; l = l->next)
++    {
++      GtkTextTagInfo *info = l->data;
++
++      if (info->tag->priv->invisible_set && info->toggle_count > 0)
++        return TRUE;
++    }
++
++  return FALSE;
++}
++
++static gboolean
++tags_are_invisible (GSList *tags)
++{
++  GtkTextTag *top = NULL;
++
++  for (; tags != NULL; tags = tags->next)
++    {
++      GtkTextTag *tag = tags->data;
++
++      if (top == NULL || tag->priv->priority > top->priv->priority)
++        top = tag;
++    }
++
++  return top != NULL && top->priv->values->invisible;
++}
++
++/*< private >
++ * _gtk_text_btree_translate_offset:
++ * @tree: a `GtkTextBTree`
++ * @offset: a character offset
++ * @to_visible: whether to translate an offset in the buffer to one in its
++ *   visible text, or the other way around
++ *
++ * Translates between the offsets of the buffer and those of its visible text.
++ * The offset of a visible character translates to that of the character
++ * itself, after any invisible text before it.
++ *
++ * This walks from the nearest of the positions it kept on earlier walks, so
++ * that the cost of a translation does not grow with the text before it.
++ *
++ * Returns: the translated offset
++ */
++int
++_gtk_text_btree_translate_offset (GtkTextBTree *tree,
++                                  int           offset,
++                                  gboolean      to_visible)
++{
++  GArray *positions = tree->visible_positions;
++  VisiblePosition pos = { NULL, };
++  gboolean invisible;
++  int n_lines = 0;
++  guint next;
++
++  if (!has_invisible_text (tree))
++    return offset;
++
++  for (next = positions->len; next > 0; next--)
++    {
++      VisiblePosition *kept = &g_array_index (positions, VisiblePosition, next - 1);
++
++      if ((to_visible ? kept->in_buffer : kept->in_visible) <= offset)
++        {
++          pos = *kept;
++          pos.tags = g_slist_copy (kept->tags);
++          break;
++        }
++    }
++
++  if (pos.line == NULL)
++    pos.line = _gtk_text_btree_get_line (tree, 0, NULL);
++
++  invisible = tags_are_invisible (pos.tags);
++
++  for (; pos.line != NULL; pos.line = _gtk_text_line_next_excluding_last (pos.line))
++    {
++      if (n_lines++ == LINES_PER_VISIBLE_POSITION)
++        {
++          VisiblePosition kept = pos;
++
++          kept.tags = g_slist_copy (pos.tags);
++          g_array_insert_val (positions, next++, kept);
++          n_lines = 1;
++        }
++
++      for (GtkTextLineSegment *seg = pos.line->segments; seg != NULL; seg = seg->next)
++        {
++          if (seg->type == &gtk_text_toggle_on_type ||
++              seg->type == &gtk_text_toggle_off_type)
++            {
++              GtkTextTag *tag = seg->body.toggle.info->tag;
++
++              if (!tag->priv->invisible_set)
++                continue;
++
++              if (seg->type == &gtk_text_toggle_on_type)
++                pos.tags = g_slist_prepend (pos.tags, tag);
++              else
++                pos.tags = g_slist_remove (pos.tags, tag);
++
++              invisible = tags_are_invisible (pos.tags);
++              continue;
++            }
++
++          if (to_visible
++              ? pos.in_buffer + seg->char_count > offset
++              : !invisible && pos.in_visible + seg->char_count > offset)
++            goto out;
++
++          pos.in_buffer += seg->char_count;
++          if (!invisible)
++            pos.in_visible += seg->char_count;
++        }
++    }
++
++out:
++  g_slist_free (pos.tags);
++
++  if (!to_visible)
++    return pos.in_buffer + offset - pos.in_visible;
++
++  return invisible ? pos.in_visible : pos.in_visible + offset - pos.in_buffer;
++}
++
+ 
+ /*
+  * Manipulate marks
+@@ -5637,6 +5875,8 @@ tag_changed_cb (GtkTextTagTable *table,
+                 gboolean         size_changed,
+                 GtkTextBTree    *tree)
+ {
++  _gtk_text_btree_forget_visible_positions (tree);
++
+   if (size_changed)
+     {
+       /* We need to queue a relayout on all regions that are tagged with
+diff --git a/gtk/gtktextbtreeprivate.h b/gtk/gtktextbtreeprivate.h
+index 154d7cf4d6b14dbcf5af95a02352d9d2a614c2e1..739aa7b9cfac39c0533d61500439f4bb27e3dffb 100644
+--- a/gtk/gtktextbtreeprivate.h
++++ b/gtk/gtktextbtreeprivate.h
+@@ -135,6 +135,10 @@ char         *_gtk_text_btree_get_text          (const GtkTextIter *start,
+ int           _gtk_text_btree_line_count        (GtkTextBTree      *tree);
+ int           _gtk_text_btree_char_count        (GtkTextBTree      *tree);
+ gboolean      _gtk_text_btree_char_is_invisible (const GtkTextIter *iter);
++int           _gtk_text_btree_translate_offset  (GtkTextBTree      *tree,
++                                                 int                offset,
++                                                 gboolean           to_visible);
++void          _gtk_text_btree_forget_visible_positions (GtkTextBTree *tree);
+ 
+ 
+ 
+diff --git a/gtk/gtktextbuffer.c b/gtk/gtktextbuffer.c
+index 604d0457eb9feb6bb239cc9412e13fb3260808f7..5c90f0f3250ec5f35f8c700a6dd91369a0f15867 100644
+--- a/gtk/gtktextbuffer.c
++++ b/gtk/gtktextbuffer.c
+@@ -5446,6 +5446,71 @@ gtk_wrap_mode_to_string (GtkWrapMode wrap_mode)
+     }
+ }
+ 
++/*< private >
++ * gtk_text_buffer_get_visible_offset:
++ * @iter: a position in a buffer
++ *
++ * Returns: the number of visible characters before @iter. Embedded objects
++ *   count as one character.
++ */
++int
++gtk_text_buffer_get_visible_offset (const GtkTextIter *iter)
++{
++  return _gtk_text_btree_translate_offset (_gtk_text_iter_get_btree (iter),
++                                           gtk_text_iter_get_offset (iter),
++                                           TRUE);
++}
++
++/*< private >
++ * gtk_text_buffer_get_iter_at_visible_offset:
++ * @buffer: a `GtkTextBuffer`
++ * @iter: (out): the position of the visible character
++ * @offset: the index of a visible character, or -1 for the end
++ *
++ * Gets the position of a character of the visible text.
++ */
++void
++gtk_text_buffer_get_iter_at_visible_offset (GtkTextBuffer *buffer,
++                                            GtkTextIter   *iter,
++                                            int            offset)
++{
++  if (offset >= 0)
++    offset = _gtk_text_btree_translate_offset (get_btree (buffer), offset, FALSE);
++
++  gtk_text_buffer_get_iter_at_offset (buffer, iter, offset);
++}
++
++/*< private >
++ * gtk_text_buffer_get_visible_range:
++ * @buffer: a `GtkTextBuffer`
++ * @start_offset: the index of the first visible character
++ * @end_offset: the index after the last visible character, or -1 for the end
++ * @start: (out): the start of the range
++ * @end: (out): the end of the range
++ *
++ * Gets the range of a part of the visible text. Invisible text before and
++ * after the part is not in the range.
++ */
++void
++gtk_text_buffer_get_visible_range (GtkTextBuffer *buffer,
++                                   int            start_offset,
++                                   int            end_offset,
++                                   GtkTextIter   *start,
++                                   GtkTextIter   *end)
++{
++  gtk_text_buffer_get_iter_at_visible_offset (buffer, start, start_offset);
++
++  if (end_offset > start_offset)
++    {
++      gtk_text_buffer_get_iter_at_visible_offset (buffer, end, end_offset - 1);
++      gtk_text_iter_forward_char (end);
++    }
++  else if (end_offset < 0)
++    gtk_text_buffer_get_end_iter (buffer, end);
++  else
++    *end = *start;
++}
++
+ /*< private >
+  * gtk_text_buffer_add_run_attributes:
+  * @buffer: the buffer to serialize
+diff --git a/gtk/gtktextbufferprivate.h b/gtk/gtktextbufferprivate.h
+index ee3ebcdbec189030a39765aef85e20b905961c5d..79a3148710bc95e0ffafa477668dce2f1e29726c 100644
+--- a/gtk/gtktextbufferprivate.h
++++ b/gtk/gtktextbufferprivate.h
+@@ -44,4 +44,14 @@ void gtk_text_buffer_add_run_attributes (GtkTextBuffer   *buffer,
+                                          int             *start_offset,
+                                          int             *end_offset);
+ 
++int  gtk_text_buffer_get_visible_offset         (const GtkTextIter *iter);
++void gtk_text_buffer_get_iter_at_visible_offset (GtkTextBuffer     *buffer,
++                                                 GtkTextIter       *iter,
++                                                 int                offset);
++void gtk_text_buffer_get_visible_range          (GtkTextBuffer     *buffer,
++                                                 int                start_offset,
++                                                 int                end_offset,
++                                                 GtkTextIter       *start,
++                                                 GtkTextIter       *end);
++
+ G_END_DECLS
+diff --git a/gtk/gtktextlayout.c b/gtk/gtktextlayout.c
+index c004b10c8f3002aec86e88e363c5c9aef9d2558f..1b0e77229c0a6b93ba764ed6fc18f6c6f9ba63e1 100644
+--- a/gtk/gtktextlayout.c
++++ b/gtk/gtktextlayout.c
+@@ -92,6 +92,7 @@
+ #include "gtksymbolicpaintable.h"
+ #include "gtkwidgetprivate.h"
+ #include "gtktextviewprivate.h"
++#include "gtkpangoprivate.h"
+ #include "gtkprivate.h"
+ #include "gtkrenderlayoutprivate.h"
+ 
+@@ -2768,6 +2769,42 @@ gtk_text_layout_get_iter_at_position (GtkTextLayout *layout,
+   return inside;
+ }
+ 
++/*< private >
++ * gtk_text_layout_get_range_at:
++ * @layout: a `GtkTextLayout`
++ * @iter: a position in the text
++ * @granularity: the piece of text to find
++ * @start: (out): the start of the piece
++ * @end: (out): the end of the piece
++ *
++ * Finds the piece of text that is displayed around a position, such as a word
++ * or a line. Invisible text before or in the piece is part of the range.
++ */
++void
++gtk_text_layout_get_range_at (GtkTextLayout                *layout,
++                              const GtkTextIter            *iter,
++                              GtkAccessibleTextGranularity  granularity,
++                              GtkTextIter                  *start,
++                              GtkTextIter                  *end)
++{
++  GtkTextLineDisplay *display;
++  const char *text;
++  unsigned int offset, start_offset, end_offset;
++
++  display = gtk_text_layout_get_line_display (layout, _gtk_text_iter_get_text_line (iter), FALSE);
++  text = pango_layout_get_text (display->layout);
++  offset = g_utf8_pointer_to_offset (text, text + line_display_iter_to_index (layout, display, iter));
++
++  g_free (gtk_pango_get_string_at (display->layout, offset, granularity, &start_offset, &end_offset));
++
++  line_display_index_to_iter (layout, display, start,
++                              g_utf8_offset_to_pointer (text, start_offset) - text, 0);
++  line_display_index_to_iter (layout, display, end,
++                              g_utf8_offset_to_pointer (text, end_offset) - text, 0);
++
++  gtk_text_line_display_unref (display);
++}
++
+ 
+ /**
+  * gtk_text_layout_get_cursor_locations:
+diff --git a/gtk/gtktextlayoutprivate.h b/gtk/gtktextlayoutprivate.h
+index f266fb3d9c19129bfb1ef65de38db212614f68b2..8759b0585a7ac4c0255159b5bd2658d423e4b4b7 100644
+--- a/gtk/gtktextlayoutprivate.h
++++ b/gtk/gtktextlayoutprivate.h
+@@ -272,6 +272,11 @@ gboolean gtk_text_layout_get_iter_at_position (GtkTextLayout     *layout,
+                                                int               *trailing,
+                                                int                x,
+                                                int                y);
++void gtk_text_layout_get_range_at      (GtkTextLayout                *layout,
++                                        const GtkTextIter            *iter,
++                                        GtkAccessibleTextGranularity  granularity,
++                                        GtkTextIter                  *start,
++                                        GtkTextIter                  *end);
+ void gtk_text_layout_invalidate        (GtkTextLayout     *layout,
+                                         const GtkTextIter *start,
+                                         const GtkTextIter *end);
+diff --git a/gtk/gtktexttag.c b/gtk/gtktexttag.c
+index 877dae4818ef1fbb3225e4832116cc7e3a3c520e..e197b037cd4e52a5a0127f91181fe515ca9b4f7f 100644
+--- a/gtk/gtktexttag.c
++++ b/gtk/gtktexttag.c
+@@ -2547,6 +2547,8 @@ gtk_text_tag_set_priority (GtkTextTag *tag,
+                               &dd);
+ 
+   priv->priority = priority;
++
++  _gtk_text_tag_table_priority_changed (priv->table, tag);
+ }
+ 
+ /**
+diff --git a/gtk/gtktexttagtable.c b/gtk/gtktexttagtable.c
+index ee62f2ffa2c71cb16bb8aa6e4cea2978e7b7c656..9f6bc64eaf90e1d067d08ada80f0a40153327f8b 100644
+--- a/gtk/gtktexttagtable.c
++++ b/gtk/gtktexttagtable.c
+@@ -30,6 +30,7 @@
+ #include "gtkbuildable.h"
+ #include "gtktexttagprivate.h"
+ #include "gtkmarshalers.h"
++#include "gtktextbtreeprivate.h"
+ #include "gtktextbufferprivate.h" /* just for the lame notify_will_remove_tag hack */
+ #include "gtkprivate.h"
+ 
+@@ -527,6 +528,17 @@ _gtk_text_tag_table_tag_changed (GtkTextTagTable *table,
+   g_signal_emit (table, signals[TAG_CHANGED], 0, tag, size_changed);
+ }
+ 
++void
++_gtk_text_tag_table_priority_changed (GtkTextTagTable *table,
++                                      GtkTextTag      *tag)
++{
++  if (!tag->priv->invisible_set)
++    return;
++
++  for (GSList *l = table->priv->buffers; l != NULL; l = l->next)
++    _gtk_text_btree_forget_visible_positions (_gtk_text_buffer_get_btree (l->data));
++}
++
+ gboolean
+ _gtk_text_tag_table_affects_visibility (GtkTextTagTable *table)
+ {
+diff --git a/gtk/gtktexttagtableprivate.h b/gtk/gtktexttagtableprivate.h
+index fb801d7b1e86100a1ec0fd9877b721575a1643e2..a98ea37cb6756752345c1f2cbdc00b1b2317eec8 100644
+--- a/gtk/gtktexttagtableprivate.h
++++ b/gtk/gtktexttagtableprivate.h
+@@ -35,6 +35,8 @@ void     _gtk_text_tag_table_remove_buffer      (GtkTextTagTable *table,
+ void     _gtk_text_tag_table_tag_changed        (GtkTextTagTable *table,
+                                                  GtkTextTag      *tag,
+                                                  gboolean         size_changed);
++void     _gtk_text_tag_table_priority_changed   (GtkTextTagTable *table,
++                                                 GtkTextTag      *tag);
+ gboolean _gtk_text_tag_table_affects_visibility (GtkTextTagTable *table);
+ 
+ G_END_DECLS
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 2201d14504eccc4971d66d6b122b6b61c090b2da..9442912dda2e7f719f7d297d5e6b96a1000ada56 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -602,6 +602,10 @@ static void gtk_text_view_insert_text_handler    (GtkTextBuffer     *buffer,
+                                                   char              *text,
+                                                   int                len,
+                                                   gpointer           data);
++static void gtk_text_view_insert_object_handler  (GtkTextBuffer     *buffer,
++                                                  GtkTextIter       *iter,
++                                                  GObject           *object,
++                                                  gpointer           data);
+ static void gtk_text_view_delete_range_handler   (GtkTextBuffer     *buffer,
+                                                   GtkTextIter       *start,
+                                                   GtkTextIter       *end,
+@@ -2370,6 +2374,9 @@ gtk_text_view_set_buffer (GtkTextView   *text_view,
+       g_signal_handlers_disconnect_by_func (priv->buffer,
+                                             gtk_text_view_insert_text_handler,
+                                             text_view);
++      g_signal_handlers_disconnect_by_func (priv->buffer,
++                                            gtk_text_view_insert_object_handler,
++                                            text_view);
+       g_signal_handlers_disconnect_by_func (priv->buffer,
+                                             gtk_text_view_delete_range_handler,
+                                             text_view);
+@@ -2430,6 +2437,12 @@ gtk_text_view_set_buffer (GtkTextView   *text_view,
+       g_signal_connect_after (priv->buffer, "insert-text",
+                               G_CALLBACK (gtk_text_view_insert_text_handler),
+                               text_view);
++      g_signal_connect_after (priv->buffer, "insert-child-anchor",
++                              G_CALLBACK (gtk_text_view_insert_object_handler),
++                              text_view);
++      g_signal_connect_after (priv->buffer, "insert-paintable",
++                              G_CALLBACK (gtk_text_view_insert_object_handler),
++                              text_view);
+       g_signal_connect (priv->buffer, "delete-range",
+                         G_CALLBACK (gtk_text_view_delete_range_handler),
+                         text_view);
+@@ -7541,6 +7554,20 @@ gtk_text_view_insert_text_handler (GtkTextBuffer *buffer,
+                                        position);
+ }
+ 
++static void
++gtk_text_view_insert_object_handler (GtkTextBuffer *buffer,
++                                     GtkTextIter   *iter,
++                                     GObject       *object,
++                                     gpointer       data)
++{
++  int position = gtk_text_iter_get_offset (iter);
++
++  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (data),
++                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
++                                       position - 1,
++                                       position);
++}
++
+ static void
+ gtk_text_view_delete_range_handler (GtkTextBuffer *buffer,
+                                     GtkTextIter   *start,
+@@ -10816,6 +10843,30 @@ quantize_value (GtkAdjustment *adjustment,
+ 
+ /* {{{ GtkAccessibleText implementation */
+ 
++/*< private >
++ * gtk_text_view_get_accessible_range:
++ * @text_view: a `GtkTextView`
++ * @start: (inout): the start of the range
++ * @end: (inout): the end of the range
++ *
++ * Translates a range of the buffer, such as that of a change, to one of the
++ * accessible text, which leaves out invisible text.
++ *
++ * Returns: whether any of the range is in the accessible text
++ */
++gboolean
++gtk_text_view_get_accessible_range (GtkTextView  *text_view,
++                                    unsigned int *start,
++                                    unsigned int *end)
++{
++  GtkTextBTree *tree = _gtk_text_buffer_get_btree (get_buffer (text_view));
++
++  *start = _gtk_text_btree_translate_offset (tree, *start, TRUE);
++  *end = _gtk_text_btree_translate_offset (tree, *end, TRUE);
++
++  return *start < *end;
++}
++
+ static GBytes *
+ gtk_text_view_accessible_text_get_contents (GtkAccessibleText *self,
+                                             unsigned int       start,
+@@ -10825,10 +10876,9 @@ gtk_text_view_accessible_text_get_contents (GtkAccessibleText *self,
+   GtkTextIter start_iter, end_iter;
+   char *string;
+ 
+-  gtk_text_buffer_get_iter_at_offset (buffer, &start_iter, start);
+-  gtk_text_buffer_get_iter_at_offset (buffer, &end_iter, end == G_MAXUINT ? -1 : end);
+-
+-  string = gtk_text_buffer_get_text (buffer, &start_iter, &end_iter, FALSE);
++  gtk_text_buffer_get_visible_range (buffer, start, end == G_MAXUINT ? -1 : end,
++                                     &start_iter, &end_iter);
++  string = gtk_text_iter_get_visible_slice (&start_iter, &end_iter);
+ 
+   return g_bytes_new_take (string, strlen (string) + 1);
+ }
+@@ -10841,27 +10891,17 @@ gtk_text_view_accessible_text_get_contents_at (GtkAccessibleText            *sel
+                                                unsigned int                 *end)
+ {
+   GtkTextViewPrivate *priv = GTK_TEXT_VIEW (self)->priv;
+-  GtkTextLayout *text_layout = priv->layout;
+-  GtkTextBuffer *text_buffer;
+-  GtkTextIter iter;
+-  GtkTextLine *line;
+-  PangoLayout *line_layout;
++  GtkTextIter iter, start_iter, end_iter;
+   char *string;
+-  unsigned int line_start, line_end, line_offset;
+-
+-  text_buffer = gtk_text_layout_get_buffer (text_layout);
+ 
+-  gtk_text_buffer_get_iter_at_offset (text_buffer, &iter, offset);
+-  line = _gtk_text_iter_get_text_line (&iter);
+-  line_offset = gtk_text_iter_get_offset (&iter) - gtk_text_iter_get_line_offset (&iter);
+-
+-  line_layout = gtk_text_layout_get_line_display (text_layout, line, FALSE)->layout;
+-  string = gtk_pango_get_string_at (line_layout, offset - line_offset, granularity, &line_start, &line_end);
++  gtk_text_buffer_get_iter_at_visible_offset (gtk_text_layout_get_buffer (priv->layout), &iter, offset);
++  gtk_text_layout_get_range_at (priv->layout, &iter, granularity, &start_iter, &end_iter);
++  string = gtk_text_iter_get_visible_slice (&start_iter, &end_iter);
+ 
+   if (start != NULL)
+-    *start = line_offset + line_start;
++    *start = gtk_text_buffer_get_visible_offset (&start_iter);
+   if (end != NULL)
+-    *end = line_offset + line_end;
++    *end = gtk_text_buffer_get_visible_offset (&end_iter);
+ 
+   return g_bytes_new_take (string, strlen (string));
+ }
+@@ -10876,7 +10916,7 @@ gtk_text_view_accessible_text_get_caret_position (GtkAccessibleText *self)
+   insert = gtk_text_buffer_get_insert (buffer);
+   gtk_text_buffer_get_iter_at_mark (buffer, &iter, insert);
+ 
+-  return gtk_text_iter_get_offset (&iter);
++  return gtk_text_buffer_get_visible_offset (&iter);
+ }
+ 
+ static gboolean
+@@ -10888,14 +10928,15 @@ gtk_text_view_accessible_text_get_selection (GtkAccessibleText       *self,
+   GtkTextIter start_iter, end_iter;
+   int start, end;
+ 
+-   if (!gtk_text_buffer_get_selection_bounds (buffer, &start_iter, &end_iter))
+-     {
+-       *n_ranges = 0;
+-       return FALSE;
+-     }
++  gtk_text_buffer_get_selection_bounds (buffer, &start_iter, &end_iter);
++  start = gtk_text_buffer_get_visible_offset (&start_iter);
++  end = gtk_text_buffer_get_visible_offset (&end_iter);
+ 
+-  start = gtk_text_iter_get_offset (&start_iter);
+-  end = gtk_text_iter_get_offset (&end_iter);
++  if (start == end)
++    {
++      *n_ranges = 0;
++      return FALSE;
++    }
+ 
+   *n_ranges = 1;
+ 
+@@ -10916,12 +10957,19 @@ gtk_text_view_accessible_text_get_attributes (GtkAccessibleText        *self,
+ {
+   GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (self));
+   GHashTable *attrs = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
++  GtkTextIter text_iter;
+   GHashTableIter iter;
+   gpointer key, value;
+   guint n_attrs, i;
+-  int start, end;
++  int start_offset, end_offset;
++  unsigned int start, end;
+ 
+-  gtk_text_buffer_add_run_attributes (buffer, offset, attrs, &start, &end);
++  gtk_text_buffer_get_iter_at_visible_offset (buffer, &text_iter, offset);
++  gtk_text_buffer_add_run_attributes (buffer, gtk_text_iter_get_offset (&text_iter), attrs,
++                                      &start_offset, &end_offset);
++  start = start_offset;
++  end = end_offset;
++  gtk_text_view_get_accessible_range (GTK_TEXT_VIEW (self), &start, &end);
+ 
+   n_attrs = g_hash_table_size (attrs);
+   if (n_attrs == 0)
+@@ -11128,8 +11176,7 @@ gtk_text_view_accessible_text_get_extents (GtkAccessibleText *self,
+   GdkRectangle rect;
+ 
+   buffer = get_buffer (GTK_TEXT_VIEW (self));
+-  gtk_text_buffer_get_iter_at_offset (buffer, &start_iter, start);
+-  gtk_text_buffer_get_iter_at_offset (buffer, &end_iter, end);
++  gtk_text_buffer_get_visible_range (buffer, start, end, &start_iter, &end_iter);
+   /* The end is the position after the last character */
+   if (end > start)
+     gtk_text_iter_backward_char (&end_iter);
+@@ -11185,7 +11232,7 @@ gtk_text_view_accessible_text_get_offset (GtkAccessibleText      *self,
+   if (!gtk_text_view_get_iter_at_location (text_view, &iter, x, y))
+     return FALSE;
+ 
+-  *offset = gtk_text_iter_get_offset (&iter);
++  *offset = gtk_text_buffer_get_visible_offset (&iter);
+ 
+   return TRUE;
+ }
+@@ -11198,7 +11245,7 @@ gtk_text_view_accessible_text_set_caret_position (GtkAccessibleText *self,
+   GtkTextIter iter;
+ 
+   buffer = get_buffer (GTK_TEXT_VIEW (self));
+-  gtk_text_buffer_get_iter_at_offset (buffer, &iter, offset);
++  gtk_text_buffer_get_iter_at_visible_offset (buffer, &iter, offset);
+ 
+   gtk_text_buffer_place_cursor (buffer, &iter);
+   return TRUE;
+@@ -11217,8 +11264,7 @@ gtk_text_view_accessible_text_set_selection (GtkAccessibleText      *self,
+   if (i != 0)
+     return FALSE;
+ 
+-  gtk_text_buffer_get_iter_at_offset (buffer, &start, range->start);
+-  gtk_text_buffer_get_iter_at_offset (buffer, &end, range->start + range->length);
++  gtk_text_buffer_get_visible_range (buffer, range->start, range->start + range->length, &start, &end);
+ 
+   gtk_text_buffer_select_range (buffer, &start, &end);
+   return TRUE;
+diff --git a/gtk/gtktextviewprivate.h b/gtk/gtktextviewprivate.h
+index c41dcd63e8d0725238a03c89f4e175ada50b6940..b3aa7767c1649180562097bea93e458012d3fe0f 100644
+--- a/gtk/gtktextviewprivate.h
++++ b/gtk/gtktextviewprivate.h
+@@ -43,5 +43,9 @@ void            gtk_text_view_add_default_attributes    (GtkTextView *view,
+ GtkTextLayout *
+ gtk_text_view_get_layout (GtkTextView *text_view);
+ 
++gboolean        gtk_text_view_get_accessible_range      (GtkTextView  *text_view,
++                                                         unsigned int *start,
++                                                         unsigned int *end);
++
+ G_END_DECLS
+ 
+diff --git a/testsuite/a11y/textview.c b/testsuite/a11y/textview.c
+index d0a8fff92a4c0937d26e4bd60eb00b9d2b8760ff..393754654eb25c41b96248064e3caecdd6878f56 100644
+--- a/testsuite/a11y/textview.c
++++ b/testsuite/a11y/textview.c
+@@ -204,6 +204,381 @@ textview_accessible_text (void)
+   g_object_unref (widget);
+ }
+ 
++static void
++assert_contents_at (GtkWidget                    *view,
++                    unsigned int                  offset,
++                    GtkAccessibleTextGranularity  granularity,
++                    const char                   *text,
++                    unsigned int                  start,
++                    unsigned int                  end)
++{
++  GBytes *bytes;
++  unsigned int start_index, end_index;
++
++  bytes = gtk_accessible_text_get_contents_at (GTK_ACCESSIBLE_TEXT (view), offset, granularity,
++                                               &start_index, &end_index);
++  g_assert_cmpstr (g_bytes_get_data (bytes, NULL), ==, text);
++  g_assert_cmpuint (start_index, ==, start);
++  g_assert_cmpuint (end_index, ==, end);
++  g_bytes_unref (bytes);
++}
++
++/* The visible text is
++ *
++ * Shown tail words
++ * XLast
++ *
++ * with a button for the X. There is invisible text before "tail", and an
++ * invisible line before the button.
++ */
++#define VISIBLE_TEXT "Shown tail words\n\357\277\274Last"
++
++static GtkWidget *
++create_view_with_invisible_text (void)
++{
++  GtkWidget *view = gtk_text_view_new ();
++  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  GtkTextTag *hidden, *bold;
++  GtkTextIter iter;
++
++  hidden = gtk_text_buffer_create_tag (buffer, "hidden", "invisible", TRUE, NULL);
++  bold = gtk_text_buffer_create_tag (buffer, "bold", "weight", PANGO_WEIGHT_BOLD, NULL);
++
++  gtk_text_buffer_get_start_iter (buffer, &iter);
++  gtk_text_buffer_insert (buffer, &iter, "Shown ", -1);
++  gtk_text_buffer_insert_with_tags (buffer, &iter, "secret ", -1, hidden, NULL);
++  gtk_text_buffer_insert (buffer, &iter, "tail ", -1);
++  gtk_text_buffer_insert_with_tags (buffer, &iter, "words", -1, bold, NULL);
++  gtk_text_buffer_insert (buffer, &iter, "\n", -1);
++  gtk_text_buffer_insert_with_tags (buffer, &iter, "concealed\n", -1, hidden, NULL);
++  gtk_text_view_add_child_at_anchor (GTK_TEXT_VIEW (view), gtk_button_new (),
++                                     gtk_text_buffer_create_child_anchor (buffer, &iter));
++  gtk_text_buffer_insert (buffer, &iter, "Last", -1);
++
++  return view;
++}
++
++/* Gets the position before some text in the buffer */
++static void
++get_iter_at_text (GtkWidget   *view,
++                  const char  *text,
++                  GtkTextIter *iter)
++{
++  GtkTextIter start;
++
++  gtk_text_buffer_get_start_iter (gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)), &start);
++  g_assert_true (gtk_text_iter_forward_search (&start, text, 0, iter, NULL, NULL));
++}
++
++static void
++textview_invisible_contents (void)
++{
++  GtkWidget *view = g_object_ref_sink (create_view_with_invisible_text ());
++  GtkAccessibleText *text = GTK_ACCESSIBLE_TEXT (view);
++  GBytes *bytes;
++
++  bytes = gtk_accessible_text_get_contents (text, 0, G_MAXUINT);
++  g_assert_cmpstr (g_bytes_get_data (bytes, NULL), ==, VISIBLE_TEXT);
++  g_bytes_unref (bytes);
++  g_assert_cmpuint (gtk_accessible_text_get_character_count (text), ==, 22);
++
++  bytes = gtk_accessible_text_get_contents (text, 4, 8);
++  g_assert_cmpstr (g_bytes_get_data (bytes, NULL), ==, "n ta");
++  g_bytes_unref (bytes);
++
++  g_object_unref (view);
++}
++
++static void
++textview_invisible_contents_at (void)
++{
++  GtkWidget *view = g_object_ref_sink (create_view_with_invisible_text ());
++  const char *visible = VISIBLE_TEXT;
++
++  for (unsigned int i = 0; i < 22; i++)
++    {
++      char *character = g_utf8_substring (visible, i, i + 1);
++
++      /* A line is read without its end */
++      if (*character != '\n')
++        assert_contents_at (view, i, GTK_ACCESSIBLE_TEXT_GRANULARITY_CHARACTER, character, i, i + 1);
++      g_free (character);
++    }
++
++  assert_contents_at (view, 2, GTK_ACCESSIBLE_TEXT_GRANULARITY_WORD, "Shown ", 0, 6);
++  assert_contents_at (view, 6, GTK_ACCESSIBLE_TEXT_GRANULARITY_WORD, "tail ", 6, 11);
++  assert_contents_at (view, 13, GTK_ACCESSIBLE_TEXT_GRANULARITY_WORD, "words", 11, 16);
++  assert_contents_at (view, 2, GTK_ACCESSIBLE_TEXT_GRANULARITY_LINE, "Shown tail words", 0, 16);
++  assert_contents_at (view, 14, GTK_ACCESSIBLE_TEXT_GRANULARITY_LINE, "Shown tail words", 0, 16);
++  assert_contents_at (view, 20, GTK_ACCESSIBLE_TEXT_GRANULARITY_LINE, "\357\277\274Last", 17, 22);
++  assert_contents_at (view, 20, GTK_ACCESSIBLE_TEXT_GRANULARITY_PARAGRAPH, "\357\277\274Last", 17, 22);
++
++  g_object_unref (view);
++}
++
++static void
++textview_invisible_selection (void)
++{
++  GtkWidget *view = g_object_ref_sink (create_view_with_invisible_text ());
++  GtkAccessibleText *text = GTK_ACCESSIBLE_TEXT (view);
++  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  GtkAccessibleTextRange *ranges = NULL;
++  GtkAccessibleTextRange range = { 6, 4 };
++  GtkTextIter start, end, expected;
++  gsize n_ranges;
++
++  get_iter_at_text (view, "ail", &start);
++  gtk_text_buffer_place_cursor (buffer, &start);
++  g_assert_cmpuint (gtk_accessible_text_get_caret_position (text), ==, 7);
++  get_iter_at_text (view, "ast", &start);
++  gtk_text_buffer_place_cursor (buffer, &start);
++  g_assert_cmpuint (gtk_accessible_text_get_caret_position (text), ==, 19);
++
++  g_assert_true (gtk_accessible_text_set_caret_position (text, 6));
++  gtk_text_buffer_get_iter_at_mark (buffer, &start, gtk_text_buffer_get_insert (buffer));
++  get_iter_at_text (view, "tail", &expected);
++  g_assert_true (gtk_text_iter_equal (&start, &expected));
++
++  g_assert_true (gtk_accessible_text_set_selection (text, 0, &range));
++  g_assert_true (gtk_text_buffer_get_selection_bounds (buffer, &start, &end));
++  g_assert_true (gtk_text_iter_equal (&start, &expected));
++  get_iter_at_text (view, " words", &expected);
++  g_assert_true (gtk_text_iter_equal (&end, &expected));
++
++  g_assert_true (gtk_accessible_text_get_selection (text, &n_ranges, &ranges));
++  g_assert_cmpuint (n_ranges, ==, 1);
++  g_assert_cmpuint (ranges[0].start, ==, 6);
++  g_assert_cmpuint (ranges[0].length, ==, 4);
++  g_free (ranges);
++
++  get_iter_at_text (view, "secret", &start);
++  get_iter_at_text (view, "tail", &end);
++  gtk_text_buffer_select_range (buffer, &start, &end);
++  g_assert_false (gtk_accessible_text_get_selection (text, &n_ranges, &ranges));
++
++  g_object_unref (view);
++}
++
++static void
++textview_invisible_attributes (void)
++{
++  GtkWidget *view = g_object_ref_sink (create_view_with_invisible_text ());
++  GtkAccessibleTextRange *ranges;
++  char **names, **values;
++  gsize n_ranges;
++
++  g_assert_true (gtk_accessible_text_get_attributes (GTK_ACCESSIBLE_TEXT (view), 12,
++                                                     &n_ranges, &ranges, &names, &values));
++  g_assert_cmpuint (n_ranges, ==, 1);
++  g_assert_cmpstr (names[0], ==, GTK_ACCESSIBLE_ATTRIBUTE_WEIGHT);
++  g_assert_cmpuint (ranges[0].start, ==, 11);
++  g_assert_cmpuint (ranges[0].length, ==, 5);
++  g_free (ranges);
++  g_strfreev (names);
++  g_strfreev (values);
++
++  g_assert_false (gtk_accessible_text_get_attributes (GTK_ACCESSIBLE_TEXT (view), 6,
++                                                      &n_ranges, &ranges, &names, &values));
++
++  g_object_unref (view);
++}
++
++static void
++textview_invisible_extents (void)
++{
++  GtkWidget *view = create_view_with_invisible_text ();
++  GtkWidget *window = gtk_window_new ();
++  GtkTextIter iter;
++  GdkRectangle location;
++  graphene_rect_t extents;
++  graphene_point_t point;
++  unsigned int offset;
++  int x, y;
++
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 300);
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  gtk_window_present (GTK_WINDOW (window));
++  while (gtk_widget_get_width (view) == 0)
++    g_main_context_iteration (NULL, TRUE);
++
++  get_iter_at_text (view, "words", &iter);
++  gtk_text_view_get_iter_location (GTK_TEXT_VIEW (view), &iter, &location);
++  gtk_text_view_buffer_to_window_coords (GTK_TEXT_VIEW (view), GTK_TEXT_WINDOW_WIDGET,
++                                         location.x, location.y, &x, &y);
++
++  g_assert_true (gtk_accessible_text_get_extents (GTK_ACCESSIBLE_TEXT (view), 11, 12, &extents));
++  g_assert_cmpfloat (extents.origin.x, ==, x);
++  g_assert_cmpfloat (extents.origin.y, ==, y);
++  g_assert_cmpfloat (extents.size.width, ==, location.width);
++
++  graphene_point_init (&point, x + 2, y + location.height / 2);
++  g_assert_true (gtk_accessible_text_get_offset (GTK_ACCESSIBLE_TEXT (view), &point, &offset));
++  g_assert_cmpuint (offset, ==, 11);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++assert_change (TestData                       *td,
++               GtkAccessibleTextContentChange  change,
++               unsigned int                    start,
++               const char                     *text)
++{
++  g_assert_cmpuint (td->update_text_contents_count, ==, 1);
++  g_assert_cmpuint (td->change, ==, change);
++  g_assert_cmpuint (td->start, ==, start);
++  g_assert_cmpuint (td->end, ==, start + g_utf8_strlen (text, -1));
++  g_assert_cmpstr (g_bytes_get_data (td->contents, NULL), ==, text);
++  test_data_clear (td);
++}
++
++static void
++textview_invisible_changes (void)
++{
++  GtkWidget *view = g_object_ref_sink (create_view_with_invisible_text ());
++  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  GdkPaintable *paintable = gdk_paintable_new_empty (10, 10);
++  GtkATContext *context;
++  GtkTextIter start, end;
++  TestData td = { 0, };
++
++  context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (view));
++  gtk_at_context_realize (context);
++  g_signal_connect (context, "update-text-contents", G_CALLBACK (update_text_contents), &td);
++
++  get_iter_at_text (view, "words", &start);
++  gtk_text_buffer_insert (buffer, &start, "more ", -1);
++  assert_change (&td, GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT, 11, "more ");
++
++  get_iter_at_text (view, "more ", &start);
++  gtk_text_buffer_insert_paintable (buffer, &start, paintable);
++  assert_change (&td, GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT, 11, "\357\277\274");
++
++  get_iter_at_text (view, "Last", &start);
++  gtk_text_buffer_create_child_anchor (buffer, &start);
++  assert_change (&td, GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT, 24, "\357\277\274");
++
++  get_iter_at_text (view, "cret", &start);
++  gtk_text_buffer_insert (buffer, &start, "invisible", -1);
++  g_assert_cmpuint (td.update_text_contents_count, ==, 0);
++
++  get_iter_at_text (view, "wn ", &start);
++  get_iter_at_text (view, "il ", &end);
++  gtk_text_buffer_delete (buffer, &start, &end);
++  assert_change (&td, GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_REMOVE, 3, "wn ta");
++
++  gtk_at_context_unrealize (context);
++  g_object_unref (context);
++  g_object_unref (paintable);
++  g_object_unref (view);
++}
++
++/* Compares characters of the text, and the position of the cursor at an
++ * offset of the buffer, with the visible text
++ */
++static void
++assert_visible_offsets (GtkWidget *view,
++                        int        cursor)
++{
++  GtkAccessibleText *text = GTK_ACCESSIBLE_TEXT (view);
++  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  GtkTextIter start, iter;
++  char *visible;
++  int length, offset;
++
++  gtk_text_buffer_get_bounds (buffer, &start, &iter);
++  visible = gtk_text_iter_get_visible_slice (&start, &iter);
++  length = g_utf8_strlen (visible, -1);
++
++  offset = g_test_rand_int_range (0, length - 10);
++  for (int i = offset; i < offset + 10; i++)
++    {
++      GBytes *bytes = gtk_accessible_text_get_contents (text, i, i + 1);
++      char *character = g_utf8_substring (visible, i, i + 1);
++
++      g_assert_cmpstr (g_bytes_get_data (bytes, NULL), ==, character);
++      g_free (character);
++      g_bytes_unref (bytes);
++    }
++  g_free (visible);
++
++  gtk_text_buffer_get_iter_at_offset (buffer, &iter, cursor);
++  gtk_text_buffer_place_cursor (buffer, &iter);
++  visible = gtk_text_iter_get_visible_slice (&start, &iter);
++  g_assert_cmpuint (gtk_accessible_text_get_caret_position (text), ==, g_utf8_strlen (visible, -1));
++  g_free (visible);
++}
++
++static void
++textview_invisible_edits (void)
++{
++  GtkWidget *view = g_object_ref_sink (gtk_text_view_new ());
++  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  GdkPaintable *paintable = gdk_paintable_new_empty (10, 10);
++  GtkTextTag *tags[3];
++  GtkTextIter start, end;
++
++  tags[0] = gtk_text_buffer_create_tag (buffer, NULL, "invisible", TRUE, NULL);
++  tags[1] = gtk_text_buffer_create_tag (buffer, NULL, "invisible", FALSE, NULL);
++  tags[2] = gtk_text_buffer_create_tag (buffer, NULL, "invisible", TRUE, NULL);
++
++  for (int i = 0; i < 400; i++)
++    {
++      gtk_text_buffer_get_end_iter (buffer, &end);
++      gtk_text_buffer_insert_with_tags (buffer, &end, "** ", -1, tags[i % 3], NULL);
++      gtk_text_buffer_insert (buffer, &end, "some text\n", -1);
++    }
++
++  for (int i = 0; i < 2000; i++)
++    {
++      GtkTextTag *tag = tags[g_test_rand_int_range (0, 3)];
++      int length = gtk_text_buffer_get_char_count (buffer);
++      int offset = g_test_rand_int_range (0, length);
++
++      gtk_text_buffer_get_iter_at_offset (buffer, &start, offset);
++      gtk_text_buffer_get_iter_at_offset (buffer, &end, offset + g_test_rand_int_range (1, 60));
++
++      switch (g_test_rand_int_range (0, 8))
++        {
++        case 0:
++          gtk_text_buffer_insert (buffer, &start, "a\nfew\nmore\nlines of text", -1);
++          break;
++        case 1:
++          gtk_text_buffer_insert_paintable (buffer, &start, paintable);
++          break;
++        case 2:
++          gtk_text_buffer_create_child_anchor (buffer, &start);
++          break;
++        case 3:
++          gtk_text_buffer_delete (buffer, &start, &end);
++          break;
++        case 4:
++          gtk_text_buffer_apply_tag (buffer, tag, &start, &end);
++          break;
++        case 5:
++          gtk_text_buffer_remove_tag (buffer, tag, &start, &end);
++          break;
++        case 6:
++          gtk_text_tag_set_priority (tag, g_test_rand_int_range (0, 3));
++          break;
++        case 7:
++          g_object_set (tag, "invisible", g_test_rand_bit (), NULL);
++          break;
++        default:
++          g_assert_not_reached ();
++        }
++
++      assert_visible_offsets (view, offset);
++      assert_visible_offsets (view, offset + g_test_rand_int_range (0, length));
++    }
++
++  gtk_text_tag_table_remove (gtk_text_buffer_get_tag_table (buffer), tags[0]);
++  assert_visible_offsets (view, gtk_text_buffer_get_char_count (buffer));
++
++  g_object_unref (paintable);
++  g_object_unref (view);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -212,6 +587,13 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/textview/role", textview_role);
+   g_test_add_func ("/a11y/textview/properties", textview_properties);
+   g_test_add_func ("/a11y/textview/text-accessible", textview_accessible_text);
++  g_test_add_func ("/a11y/textview/invisible-text/contents", textview_invisible_contents);
++  g_test_add_func ("/a11y/textview/invisible-text/contents-at", textview_invisible_contents_at);
++  g_test_add_func ("/a11y/textview/invisible-text/selection", textview_invisible_selection);
++  g_test_add_func ("/a11y/textview/invisible-text/attributes", textview_invisible_attributes);
++  g_test_add_func ("/a11y/textview/invisible-text/extents", textview_invisible_extents);
++  g_test_add_func ("/a11y/textview/invisible-text/changes", textview_invisible_changes);
++  g_test_add_func ("/a11y/textview/invisible-text/edits", textview_invisible_edits);
+ 
+   return g_test_run ();
+ }

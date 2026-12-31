@@ -1,0 +1,328 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 14:17:26 +0100
+Subject: [PATCH] directorylist: Stop looking up files when disposed
+
+When the list goes away, it cancels the lookups of files that were
+created or changed, as it does with the enumeration.
+
+Test included.
+
+Packet: gtk-directory-list-changes
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdirectorylist.c b/gtk/gtkdirectorylist.c
+index b7c69a94006dbc0f40947dfd61ba7ec6608dd33a..c35da213a3a0143e3f8568c0ebd3afb8d4c553ba 100644
+--- a/gtk/gtkdirectorylist.c
++++ b/gtk/gtkdirectorylist.c
+@@ -100,6 +100,7 @@ struct _GtkDirectoryList
+   GError *error; /* Error while loading */
+   GSequence *items; /* Use GPtrArray or GListStore here? */
+   GQueue events;
++  GCancellable *events_cancellable;
+ };
+ 
+ struct _GtkDirectoryListClass
+@@ -253,6 +254,14 @@ gtk_directory_list_stop_monitoring (GtkDirectoryList *self)
+   g_clear_object (&self->monitor);
+ }
+ 
++static void
++gtk_directory_list_clear_events (GtkDirectoryList *self)
++{
++  g_cancellable_cancel (self->events_cancellable);
++  g_clear_object (&self->events_cancellable);
++  g_queue_clear_full (&self->events, free_queued_event);
++}
++
+ static void
+ gtk_directory_list_dispose (GObject *object)
+ {
+@@ -260,6 +269,7 @@ gtk_directory_list_dispose (GObject *object)
+ 
+   gtk_directory_list_stop_loading (self);
+   gtk_directory_list_stop_monitoring (self);
++  gtk_directory_list_clear_events (self);
+ 
+   g_clear_object (&self->file);
+   g_clear_pointer (&self->attributes, g_free);
+@@ -267,9 +277,6 @@ gtk_directory_list_dispose (GObject *object)
+   g_clear_error (&self->error);
+   g_clear_pointer (&self->items, g_sequence_free);
+ 
+-  g_queue_foreach (&self->events, (GFunc) free_queued_event, NULL);
+-  g_queue_clear (&self->events);
+-
+   G_OBJECT_CLASS (gtk_directory_list_parent_class)->dispose (object);
+ }
+ 
+@@ -376,6 +383,7 @@ gtk_directory_list_init (GtkDirectoryList *self)
+   self->io_priority = G_PRIORITY_DEFAULT;
+   self->monitored = TRUE;
+   g_queue_init (&self->events);
++  self->events_cancellable = g_cancellable_new ();
+ }
+ 
+ /**
+@@ -680,29 +688,24 @@ handle_events (GtkDirectoryList *self)
+ }
+ 
+ static void
+-got_new_file_info_cb (GObject      *source,
+-                      GAsyncResult *res,
+-                      gpointer      data)
++got_file_info_cb (GObject      *source,
++                  GAsyncResult *res,
++                  gpointer      data)
+ {
+-  QueuedEvent *event = data;
+-  GtkDirectoryList *self = event->list;
+-  GFile *file = event->file;
+-
+-  event->info = g_file_query_info_finish (file, res, NULL);
+-  handle_events (self);
+-}
++  QueuedEvent *event = data; /* invalid if cancelled */
++  GFileInfo *info;
++  GError *error = NULL;
+ 
+-static void
+-got_existing_file_info_cb (GObject      *source,
+-                           GAsyncResult *res,
+-                           gpointer      data)
+-{
+-  QueuedEvent *event = data;
+-  GtkDirectoryList *self = event->list;
+-  GFile *file = event->file;
++  info = g_file_query_info_finish (G_FILE (source), res, &error);
++  if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++    {
++      g_clear_error (&error);
++      return;
++    }
+ 
+-  event->info = g_file_query_info_finish (file, res, NULL);
+-  handle_events (self);
++  g_clear_error (&error);
++  event->info = info;
++  handle_events (event->list);
+ }
+ 
+ static void
+@@ -729,8 +732,8 @@ directory_changed (GFileMonitor       *monitor,
+                                self->attributes,
+                                G_FILE_QUERY_INFO_NONE,
+                                self->io_priority,
+-                               self->cancellable,
+-                               got_new_file_info_cb,
++                               self->events_cancellable,
++                               got_file_info_cb,
+                                ev);
+       break;
+ 
+@@ -756,8 +759,8 @@ directory_changed (GFileMonitor       *monitor,
+                                self->attributes,
+                                G_FILE_QUERY_INFO_NONE,
+                                self->io_priority,
+-                               self->cancellable,
+-                               got_existing_file_info_cb,
++                               self->events_cancellable,
++                               got_file_info_cb,
+                                ev);
+       break;
+ 
+@@ -778,8 +781,8 @@ directory_changed (GFileMonitor       *monitor,
+                                self->attributes,
+                                G_FILE_QUERY_INFO_NONE,
+                                self->io_priority,
+-                               self->cancellable,
+-                               got_existing_file_info_cb,
++                               self->events_cancellable,
++                               got_file_info_cb,
+                                ev);
+       break;
+ 
+diff --git a/testsuite/gtk/directorylist.c b/testsuite/gtk/directorylist.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..3dd0fdb5ab3819c474887d63fdfb15c35d9a0c58
+--- /dev/null
++++ b/testsuite/gtk/directorylist.c
+@@ -0,0 +1,165 @@
++/* GtkDirectoryList tests.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <locale.h>
++
++#include <glib/gstdio.h>
++#include <gtk/gtk.h>
++
++static GFile *
++create_folder (void)
++{
++  GError *error = NULL;
++  char *path;
++  GFile *folder;
++
++  path = g_dir_make_tmp ("directorylist-XXXXXX", &error);
++  g_assert_no_error (error);
++  folder = g_file_new_for_path (path);
++  g_free (path);
++
++  return folder;
++}
++
++static void
++delete_folder (GFile *folder)
++{
++  GFileEnumerator *enumerator;
++  GFile *child;
++  GError *error = NULL;
++
++  enumerator = g_file_enumerate_children (folder, "standard::name", G_FILE_QUERY_INFO_NONE, NULL, &error);
++  g_assert_no_error (error);
++  while (g_file_enumerator_iterate (enumerator, NULL, &child, NULL, &error) && child)
++    g_file_delete (child, NULL, NULL);
++  g_assert_no_error (error);
++  g_object_unref (enumerator);
++
++  g_file_delete (folder, NULL, &error);
++  g_assert_no_error (error);
++  g_object_unref (folder);
++}
++
++static void
++write_file (GFile      *folder,
++            const char *name,
++            const char *contents)
++{
++  char *path = g_build_filename (g_file_peek_path (folder), name, NULL);
++  GError *error = NULL;
++
++  g_file_set_contents_full (path, contents, -1, G_FILE_SET_CONTENTS_NONE, 0600, &error);
++  g_assert_no_error (error);
++  g_free (path);
++}
++
++/* The list receives its results at a low priority, see hold_results() */
++static GtkDirectoryList *
++create_list (GFile *folder)
++{
++  return g_object_new (GTK_TYPE_DIRECTORY_LIST,
++                       "io-priority", G_PRIORITY_LOW,
++                       "attributes", "standard::name,standard::size",
++                       "file", folder,
++                       NULL);
++}
++
++static void
++wait_until_loaded (GtkDirectoryList *list)
++{
++  while (gtk_directory_list_is_loading (list))
++    g_main_context_iteration (NULL, TRUE);
++}
++
++static gboolean
++set_done (gpointer data)
++{
++  gboolean *done = data;
++
++  *done = TRUE;
++
++  return G_SOURCE_REMOVE;
++}
++
++static gboolean
++keep_busy (gpointer data)
++{
++  return G_SOURCE_CONTINUE;
++}
++
++/* Lets the list look up the files that changed, but not receive the results */
++static void
++hold_results (void)
++{
++  gboolean done = FALSE;
++  guint busy;
++
++  busy = g_idle_add_full (G_PRIORITY_DEFAULT, keep_busy, NULL, NULL);
++  g_timeout_add (300, set_done, &done);
++  while (!done)
++    g_main_context_iteration (NULL, TRUE);
++  g_source_remove (busy);
++}
++
++static void
++receive_results (void)
++{
++  gboolean done = FALSE;
++
++  g_idle_add_full (G_PRIORITY_LOW + 1, set_done, &done, NULL);
++  while (!done)
++    g_main_context_iteration (NULL, TRUE);
++}
++
++static void
++test_dispose_with_changes (void)
++{
++  GFile *folder = create_folder ();
++  GtkDirectoryList *list;
++  char *changed, *old_name, *new_name;
++
++  write_file (folder, "changed", "");
++  write_file (folder, "old-name", "");
++  list = create_list (folder);
++  wait_until_loaded (list);
++
++  write_file (folder, "created", "");
++  changed = g_build_filename (g_file_peek_path (folder), "changed", NULL);
++  g_assert_no_errno (g_chmod (changed, 0400));
++  old_name = g_build_filename (g_file_peek_path (folder), "old-name", NULL);
++  new_name = g_build_filename (g_file_peek_path (folder), "new-name", NULL);
++  g_assert_no_errno (g_rename (old_name, new_name));
++
++  hold_results ();
++  g_assert_finalize_object (list);
++  receive_results ();
++
++  g_free (changed);
++  g_free (old_name);
++  g_free (new_name);
++  delete_folder (folder);
++}
++
++int
++main (int argc, char *argv[])
++{
++  (g_test_init) (&argc, &argv, NULL);
++  setlocale (LC_ALL, "C");
++
++  g_test_add_func ("/directorylist/dispose/with-changes", test_dispose_with_changes);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 9d6222d268666172927a0a97e8967c86cc7f3394..8b8c3888effe36d4a8ef688cebade2aebd73ad62 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -38,6 +38,7 @@ tests = [
+   { 'name': 'check-icon-names' },
+   { 'name': 'cssprovider' },
+   { 'name': 'defaultvalue' },
++  { 'name': 'directorylist' },
+   { 'name': 'dropdown' },
+   { 'name': 'entry' },
+   { 'name': 'expression' },

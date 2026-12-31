@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 14:17:26 +0100
+Subject: [PATCH] directorylist: Don't mix changes with the enumeration
+
+A file that was created right before the file property changed was added
+to the list of the new folder. A new file was listed twice when it was
+created while the list loaded, or right before the attributes changed.
+
+Drop the changes from before an enumeration, which finds their result,
+and apply those that arrive during it at its end.
+
+Test included.
+
+Packet: gtk-directory-list-changes
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8001
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdirectorylist.c b/gtk/gtkdirectorylist.c
+index 7b25a21e120891e7e1c1b4e01944828611c175e2..707cb31ff64ffdfbd2144a35494ec8220f9415ff 100644
+--- a/gtk/gtkdirectorylist.c
++++ b/gtk/gtkdirectorylist.c
+@@ -432,6 +432,8 @@ gtk_directory_list_clear_items (GtkDirectoryList *self)
+     }
+ }
+ 
++static void handle_events (GtkDirectoryList *self);
++
+ static void
+ gtk_directory_list_enumerator_closed_cb (GObject      *source,
+                                          GAsyncResult *res,
+@@ -467,6 +469,7 @@ gtk_directory_list_got_files_cb (GObject      *source,
+                                      gtk_directory_list_enumerator_closed_cb,
+                                      NULL);
+ 
++      g_object_ref (self);
+       g_object_freeze_notify (G_OBJECT (self));
+ 
+       g_clear_object (&self->cancellable);
+@@ -478,7 +481,10 @@ gtk_directory_list_got_files_cb (GObject      *source,
+           g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_ERROR]);
+         }
+ 
++      handle_events (self);
++
+       g_object_thaw_notify (G_OBJECT (self));
++      g_object_unref (self);
+       return;
+     }
+ 
+@@ -532,12 +538,15 @@ gtk_directory_list_got_enumerator_cb (GObject      *source,
+           return;
+         }
+ 
++      g_object_ref (self);
+       g_object_freeze_notify (G_OBJECT (self));
+       self->error = error;
+       g_clear_object (&self->cancellable);
+       g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_LOADING]);
+       g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_ERROR]);
++      handle_events (self);
+       g_object_thaw_notify (G_OBJECT (self));
++      g_object_unref (self);
+       return;
+     }
+ 
+@@ -556,6 +565,10 @@ gtk_directory_list_start_loading (GtkDirectoryList *self)
+   gboolean was_loading;
+   char *glib_apis_suck;
+ 
++  /* The enumeration finds the result of all earlier changes */
++  gtk_directory_list_clear_events (self);
++  self->events_cancellable = g_cancellable_new ();
++
+   was_loading = gtk_directory_list_stop_loading (self);
+   gtk_directory_list_clear_items (self);
+ 
+@@ -676,7 +689,8 @@ handle_events (GtkDirectoryList *self)
+ 
+   g_object_ref (self);
+ 
+-  while ((event = g_queue_pop_tail (&self->events)))
++  /* While loading, the enumeration may still add the same files */
++  while (!self->cancellable && (event = g_queue_pop_tail (&self->events)))
+     {
+       if (!handle_event (event))
+         {
+diff --git a/testsuite/gtk/directorylist.c b/testsuite/gtk/directorylist.c
+index 7b90c3d880798f60e348f591aa26320094123f93..3f3f39de2a69dfd124ce4815800461dded76eaae 100644
+--- a/testsuite/gtk/directorylist.c
++++ b/testsuite/gtk/directorylist.c
+@@ -281,6 +281,69 @@ test_monitor_short_lived_file (void)
+   delete_folder (folder);
+ }
+ 
++static void
++test_monitor_set_file (void)
++{
++  GFile *old_folder = create_folder ();
++  GFile *new_folder = create_folder ();
++  GtkDirectoryList *list;
++
++  list = create_list (old_folder);
++  wait_until_loaded (list);
++
++  write_file (old_folder, "old", "");
++  hold_results ();
++  gtk_directory_list_set_file (list, new_folder);
++  write_file (new_folder, "new", "");
++  receive_results ();
++  assert_files (list, "new");
++
++  g_assert_finalize_object (list);
++  delete_folder (old_folder);
++  delete_folder (new_folder);
++}
++
++static void
++test_monitor_set_attributes (void)
++{
++  GFile *folder = create_folder ();
++  GtkDirectoryList *list;
++
++  list = create_list (folder);
++  wait_until_loaded (list);
++
++  write_file (folder, "file1", "");
++  hold_results ();
++  gtk_directory_list_set_attributes (list, "standard::name");
++  wait_until_loaded (list);
++  write_file (folder, "file2", "");
++  assert_files (list, "file1 file2");
++
++  g_assert_finalize_object (list);
++  delete_folder (folder);
++}
++
++static void
++test_monitor_loading (void)
++{
++  GFile *folder = create_folder ();
++  GtkDirectoryList *list;
++
++  write_file (folder, "file1", "");
++  list = create_list (folder);
++  write_file (folder, "file2", "");
++  delete_file (folder, "file1");
++  hold_results ();
++  g_assert_true (gtk_directory_list_is_loading (list));
++
++  wait_until_loaded (list);
++  write_file (folder, "file3", "");
++  assert_files (list, "file2 file3");
++
++  g_assert_finalize_object (list);
++  delete_folder (folder);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -291,6 +354,9 @@ main (int argc, char *argv[])
+   g_test_add_func ("/directorylist/dispose/in-handler-loading", test_dispose_in_handler_loading);
+   g_test_add_func ("/directorylist/dispose/in-handler-monitoring", test_dispose_in_handler_monitoring);
+   g_test_add_func ("/directorylist/monitor/short-lived-file", test_monitor_short_lived_file);
++  g_test_add_func ("/directorylist/monitor/set-file", test_monitor_set_file);
++  g_test_add_func ("/directorylist/monitor/set-attributes", test_monitor_set_attributes);
++  g_test_add_func ("/directorylist/monitor/loading", test_monitor_loading);
+ 
+   return g_test_run ();
+ }

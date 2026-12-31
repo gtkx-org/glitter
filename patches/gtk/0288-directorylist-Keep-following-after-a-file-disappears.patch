@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 14:17:26 +0100
+Subject: [PATCH] directorylist: Keep following after a file disappears
+
+When a file was gone before the list looked it up, the list waited for
+the result forever, and did not show any later change of the folder.
+Programs that save through a temporary file caused that.
+
+Skip such a file.
+
+Test included.
+
+Packet: gtk-directory-list-changes
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdirectorylist.c b/gtk/gtkdirectorylist.c
+index c5834a6575bced7f6c2ab80233fd115aff34fc01..7b25a21e120891e7e1c1b4e01944828611c175e2 100644
+--- a/gtk/gtkdirectorylist.c
++++ b/gtk/gtkdirectorylist.c
+@@ -696,6 +696,7 @@ got_file_info_cb (GObject      *source,
+                   gpointer      data)
+ {
+   QueuedEvent *event = data; /* invalid if cancelled */
++  GtkDirectoryList *self;
+   GFileInfo *info;
+   GError *error = NULL;
+ 
+@@ -706,9 +707,18 @@ got_file_info_cb (GObject      *source,
+       return;
+     }
+ 
+-  g_clear_error (&error);
++  self = event->list;
+   event->info = info;
+-  handle_events (event->list);
++
++  if (error)
++    {
++      /* The file is gone again */
++      g_clear_error (&error);
++      g_queue_remove (&self->events, event);
++      free_queued_event (event);
++    }
++
++  handle_events (self);
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/directorylist.c b/testsuite/gtk/directorylist.c
+index 21ef11550cf10244ffc1bfe9e0a45e96952f48ef..7b90c3d880798f60e348f591aa26320094123f93 100644
+--- a/testsuite/gtk/directorylist.c
++++ b/testsuite/gtk/directorylist.c
+@@ -66,6 +66,16 @@ write_file (GFile      *folder,
+   g_free (path);
+ }
+ 
++static void
++delete_file (GFile      *folder,
++             const char *name)
++{
++  char *path = g_build_filename (g_file_peek_path (folder), name, NULL);
++
++  g_assert_no_errno (g_remove (path));
++  g_free (path);
++}
++
+ /* The list receives its results at a low priority, see hold_results() */
+ static GtkDirectoryList *
+ create_list (GFile *folder)
+@@ -124,6 +134,59 @@ receive_results (void)
+     g_main_context_iteration (NULL, TRUE);
+ }
+ 
++static int
++compare_names (gconstpointer a,
++               gconstpointer b)
++{
++  return strcmp (*(const char **) a, *(const char **) b);
++}
++
++static char *
++get_files (GtkDirectoryList *list)
++{
++  GPtrArray *names = g_ptr_array_new_with_free_func (g_free);
++  char *files;
++
++  for (guint i = 0; i < g_list_model_get_n_items (G_LIST_MODEL (list)); i++)
++    {
++      GFileInfo *info = g_list_model_get_item (G_LIST_MODEL (list), i);
++
++      g_ptr_array_add (names, g_strdup (g_file_info_get_name (info)));
++      g_object_unref (info);
++    }
++
++  g_ptr_array_sort (names, compare_names);
++  g_ptr_array_add (names, NULL);
++  files = g_strjoinv (" ", (char **) names->pdata);
++  g_ptr_array_unref (names);
++
++  return files;
++}
++
++/* Waits until the list has these files, which are in alphabetical order */
++static void
++assert_files (GtkDirectoryList *list,
++              const char       *expected)
++{
++  gboolean timed_out = FALSE;
++  guint timeout;
++  char *files;
++
++  timeout = g_timeout_add (5000, set_done, &timed_out);
++  files = get_files (list);
++  while (!timed_out && strcmp (files, expected) != 0)
++    {
++      g_main_context_iteration (NULL, TRUE);
++      g_free (files);
++      files = get_files (list);
++    }
++
++  g_assert_cmpstr (files, ==, expected);
++
++  g_free (files);
++  g_source_remove (timeout);
++}
++
+ static void
+ test_dispose_with_changes (void)
+ {
+@@ -197,6 +260,27 @@ test_dispose_in_handler_monitoring (void)
+   delete_folder (folder);
+ }
+ 
++static void
++test_monitor_short_lived_file (void)
++{
++  GFile *folder = create_folder ();
++  GtkDirectoryList *list;
++
++  list = create_list (folder);
++  wait_until_loaded (list);
++
++  write_file (folder, "temporary", "");
++  delete_file (folder, "temporary");
++  write_file (folder, "file", "");
++  assert_files (list, "file");
++
++  delete_file (folder, "file");
++  assert_files (list, "");
++
++  g_assert_finalize_object (list);
++  delete_folder (folder);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -206,6 +290,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/directorylist/dispose/with-changes", test_dispose_with_changes);
+   g_test_add_func ("/directorylist/dispose/in-handler-loading", test_dispose_in_handler_loading);
+   g_test_add_func ("/directorylist/dispose/in-handler-monitoring", test_dispose_in_handler_monitoring);
++  g_test_add_func ("/directorylist/monitor/short-lived-file", test_monitor_short_lived_file);
+ 
+   return g_test_run ();
+ }

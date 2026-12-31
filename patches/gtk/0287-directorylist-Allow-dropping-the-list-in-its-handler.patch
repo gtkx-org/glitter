@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 14:17:26 +0100
+Subject: [PATCH] directorylist: Allow dropping the list in its handlers
+
+A handler of items-changed can release the last reference to the list.
+
+Test included.
+
+Packet: gtk-directory-list-changes
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdirectorylist.c b/gtk/gtkdirectorylist.c
+index c35da213a3a0143e3f8568c0ebd3afb8d4c553ba..c5834a6575bced7f6c2ab80233fd115aff34fc01 100644
+--- a/gtk/gtkdirectorylist.c
++++ b/gtk/gtkdirectorylist.c
+@@ -506,8 +506,10 @@ gtk_directory_list_got_files_cb (GObject      *source,
+ 
+   if (n > 0)
+     {
++      g_object_ref (self);
+       g_list_model_items_changed (G_LIST_MODEL (self), g_sequence_get_length (self->items) - n, 0, n);
+       g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_N_ITEMS]);
++      g_object_unref (self);
+     }
+ }
+ 
+@@ -672,19 +674,20 @@ handle_events (GtkDirectoryList *self)
+ {
+   QueuedEvent *event;
+ 
+-  do
+-    {
+-      event = g_queue_peek_tail (&self->events);
+-      if (!event)
+-        return;
++  g_object_ref (self);
+ 
++  while ((event = g_queue_pop_tail (&self->events)))
++    {
+       if (!handle_event (event))
+-        return;
++        {
++          g_queue_push_tail (&self->events, event);
++          break;
++        }
+ 
+-      event = g_queue_pop_tail (&self->events);
+       free_queued_event (event);
+     }
+-  while (TRUE);
++
++  g_object_unref (self);
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/directorylist.c b/testsuite/gtk/directorylist.c
+index 3dd0fdb5ab3819c474887d63fdfb15c35d9a0c58..21ef11550cf10244ffc1bfe9e0a45e96952f48ef 100644
+--- a/testsuite/gtk/directorylist.c
++++ b/testsuite/gtk/directorylist.c
+@@ -153,6 +153,50 @@ test_dispose_with_changes (void)
+   delete_folder (folder);
+ }
+ 
++static void
++clear_list (GListModel        *model,
++            guint              position,
++            guint              removed,
++            guint              added,
++            GtkDirectoryList **list)
++{
++  g_clear_object (list);
++}
++
++static void
++test_dispose_in_handler_loading (void)
++{
++  GFile *folder = create_folder ();
++  GtkDirectoryList *list;
++
++  write_file (folder, "file", "");
++  list = create_list (folder);
++  g_signal_connect (list, "items-changed", G_CALLBACK (clear_list), &list);
++  while (list)
++    g_main_context_iteration (NULL, TRUE);
++  receive_results ();
++
++  delete_folder (folder);
++}
++
++static void
++test_dispose_in_handler_monitoring (void)
++{
++  GFile *folder = create_folder ();
++  GtkDirectoryList *list;
++
++  list = create_list (folder);
++  wait_until_loaded (list);
++  g_signal_connect (list, "items-changed", G_CALLBACK (clear_list), &list);
++
++  write_file (folder, "file", "");
++  while (list)
++    g_main_context_iteration (NULL, TRUE);
++  receive_results ();
++
++  delete_folder (folder);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -160,6 +204,8 @@ main (int argc, char *argv[])
+   setlocale (LC_ALL, "C");
+ 
+   g_test_add_func ("/directorylist/dispose/with-changes", test_dispose_with_changes);
++  g_test_add_func ("/directorylist/dispose/in-handler-loading", test_dispose_in_handler_loading);
++  g_test_add_func ("/directorylist/dispose/in-handler-monitoring", test_dispose_in_handler_monitoring);
+ 
+   return g_test_run ();
+ }
