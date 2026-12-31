@@ -1,0 +1,419 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:25:25 +0100
+Subject: [PATCH] a11y: Accept a widget without an accessible parent
+
+The accessible parent of a widget can be NULL. While a screen reader ran,
+hiding, showing or removing such a widget looked for the context of its
+parent anyway and crashed. Children of such a widget logged criticals when
+the widget has no role of its own.
+
+There is no context to send the change from, so send nothing. The bus of
+the test is taken from the test that upstream added in ddaa7a64cd.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3764
+Packet: gtk-a11y-no-accessible-parent
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspicontext.c b/gtk/a11y/gtkatspicontext.c
+index 865bb1536d6585616b57d7308b415ef5be397a2f..6f6acff08baa014a8c292ba63b9a8e55ac68be84 100644
+--- a/gtk/a11y/gtkatspicontext.c
++++ b/gtk/a11y/gtkatspicontext.c
+@@ -1051,13 +1051,19 @@ gtk_at_spi_context_state_change (GtkATContext                *ctx,
+         {
+           GtkAccessible *parent =
+             gtk_accessible_get_accessible_parent (accessible);
+-          GtkATContext *context =
+-            gtk_accessible_get_at_context (parent);
+ 
+-          gtk_at_context_child_changed (context, change, accessible);
++          if (parent != NULL)
++            {
++              GtkATContext *context = gtk_accessible_get_at_context (parent);
+ 
+-          g_object_unref (context);
+-          g_object_unref (parent);
++              if (context != NULL)
++                {
++                  gtk_at_context_child_changed (context, change, accessible);
++                  g_object_unref (context);
++                }
++
++              g_object_unref (parent);
++            }
+         }
+     }
+ 
+diff --git a/gtk/gtkaccessible.c b/gtk/gtkaccessible.c
+index 6c7a001df717d74fdffbdc24a4c53f21e08409d7..16954d152767f611827181a96161aeb1edaf3b80 100644
+--- a/gtk/gtkaccessible.c
++++ b/gtk/gtkaccessible.c
+@@ -1446,7 +1446,7 @@ gtk_accessible_update_children (GtkAccessible           *self,
+                                 GtkAccessible           *child,
+                                 GtkAccessibleChildState  state)
+ {
+-  GtkATContext *context;
++  GtkATContext *context = NULL;
+ 
+   if (GTK_IS_WIDGET (self) &&
+       gtk_widget_get_root (GTK_WIDGET (self)) == NULL)
+@@ -1457,9 +1457,11 @@ gtk_accessible_update_children (GtkAccessible           *self,
+     {
+       GtkAccessible *parent = gtk_accessible_get_accessible_parent (self);
+ 
+-      context = gtk_accessible_get_at_context (parent);
+-
+-      g_object_unref (parent);
++      if (parent != NULL)
++        {
++          context = gtk_accessible_get_at_context (parent);
++          g_object_unref (parent);
++        }
+     }
+   else
+     {
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..22cc7e1fbcd647e1abe467bee87bfb5fdb77f19f
+--- /dev/null
++++ b/testsuite/a11y/atspi.c
+@@ -0,0 +1,321 @@
++/* atspi.c
++ *
++ * Copyright 2026 Christian Hergert <christian@sourceandstack.com>
++ *
++ * This library is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU Lesser General Public License as
++ * published by the Free Software Foundation; either version 2.1 of the
++ * License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#include "config.h"
++
++#include <gtk/gtk.h>
++
++#ifdef GDK_WINDOWING_X11
++#include <gdk/x11/gdkx.h>
++#endif
++#ifdef GDK_WINDOWING_WAYLAND
++#include <gdk/wayland/gdkwayland.h>
++#endif
++
++#include "gtk/gtkaccessibleprivate.h"
++#include "gtk/a11y/gtkatspicontextprivate.h"
++#include "gtk/a11y/gtkatspirootprivate.h"
++
++static const char registry_xml[] =
++  "<node>"
++  " <interface name='org.a11y.atspi.Socket'>"
++  "  <method name='Embed'>"
++  "   <arg type='(so)' direction='in'/>"
++  "   <arg type='(so)' direction='out'/>"
++  "  </method>"
++  " </interface>"
++  " <interface name='org.a11y.atspi.Registry'>"
++  "  <method name='GetRegisteredEvents'>"
++  "   <arg type='a(ss)' direction='out'/>"
++  "  </method>"
++  " </interface>"
++  "</node>";
++
++typedef struct
++{
++  GDBusConnection *connection;
++  gboolean         embedded;
++  gboolean         listeners_queried;
++} TestBus;
++
++typedef GtkButton OrphanWidget;
++typedef GtkButtonClass OrphanWidgetClass;
++
++static GtkAccessible *
++orphan_get_accessible_parent (GtkAccessible *accessible)
++{
++  return NULL;
++}
++
++static void
++orphan_widget_accessible_init (GtkAccessibleInterface *iface)
++{
++  iface->get_accessible_parent = orphan_get_accessible_parent;
++}
++
++G_DEFINE_TYPE_WITH_CODE (OrphanWidget, orphan_widget, GTK_TYPE_BUTTON,
++                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE, orphan_widget_accessible_init))
++
++static void
++orphan_widget_class_init (OrphanWidgetClass *klass)
++{
++}
++
++static void
++orphan_widget_init (OrphanWidget *self)
++{
++}
++
++static void
++registry_method_call (GDBusConnection       *connection,
++                      const char            *sender,
++                      const char            *path,
++                      const char            *interface,
++                      const char            *method,
++                      GVariant              *parameters,
++                      GDBusMethodInvocation *invocation,
++                      gpointer               user_data)
++{
++  TestBus *bus = user_data;
++
++  if (g_str_equal (method, "Embed"))
++    {
++      bus->embedded = TRUE;
++      g_dbus_method_invocation_return_value (invocation,
++                                             g_variant_new ("((so))",
++                                                            "org.a11y.atspi.Registry",
++                                                            "/org/a11y/atspi/accessible/root"));
++    }
++  else if (g_str_equal (method, "GetRegisteredEvents"))
++    {
++      GVariantBuilder builder;
++
++      bus->listeners_queried = TRUE;
++      g_variant_builder_init (&builder, G_VARIANT_TYPE ("a(ss)"));
++      g_variant_builder_add (&builder,
++                             "(ss)",
++                             g_dbus_connection_get_unique_name (bus->connection),
++                             "Object:ChildrenChanged");
++      g_dbus_method_invocation_return_value (invocation, g_variant_new ("(a(ss))", &builder));
++    }
++  else
++    {
++      g_dbus_method_invocation_return_dbus_error (invocation,
++                                                  "org.a11y.atspi.Error.UnknownMethod",
++                                                  method);
++    }
++}
++
++static const GDBusInterfaceVTable registry_vtable = {
++  registry_method_call,
++  NULL,
++  NULL,
++  { NULL }
++};
++
++static gboolean
++wait_timeout (gpointer data)
++{
++  gboolean *expired = data;
++
++  *expired = TRUE;
++
++  return G_SOURCE_REMOVE;
++}
++
++#define WAIT_UNTIL(condition) G_STMT_START { \
++  gboolean wait_expired = FALSE; \
++  GSource *wait_source = g_timeout_source_new (5000); \
++  \
++  g_source_set_callback (wait_source, wait_timeout, &wait_expired, NULL); \
++  g_source_attach (wait_source, NULL); \
++  \
++  while (!(condition) && !wait_expired) \
++    g_main_context_iteration (NULL, TRUE); \
++  \
++  g_source_destroy (wait_source); \
++  g_source_unref (wait_source); \
++  \
++  g_assert_true (condition); \
++} G_STMT_END
++
++static void
++get_reference (GtkWidget  *widget,
++               char      **destination,
++               char      **path)
++{
++  GtkATContext *context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
++  GVariant *reference;
++
++  g_assert_true (GTK_IS_AT_SPI_CONTEXT (context));
++  gtk_at_context_realize (context);
++  reference = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (context));
++  g_variant_get (reference, "(so)", destination, path);
++  g_variant_unref (reference);
++  g_object_unref (context);
++}
++
++static void
++test_no_accessible_parent (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkAccessibleRole roles[] = { GTK_ACCESSIBLE_ROLE_BUTTON, GTK_ACCESSIBLE_ROLE_NONE };
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  for (gsize i = 0; i < G_N_ELEMENTS (roles); i++)
++    {
++      GtkWidget *window = gtk_window_new ();
++      GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++      GtkWidget *orphan = g_object_new (orphan_widget_get_type (),
++                                        "accessible-role", roles[i],
++                                        NULL);
++      char *destination, *path;
++
++      gtk_box_append (GTK_BOX (box), orphan);
++      gtk_window_set_child (GTK_WINDOW (window), box);
++      gtk_window_present (GTK_WINDOW (window));
++      get_reference (box, &destination, &path);
++      g_free (destination);
++      g_free (path);
++      get_reference (orphan, &destination, &path);
++      g_free (destination);
++      g_free (path);
++
++      gtk_widget_set_visible (orphan, FALSE);
++      gtk_widget_set_visible (orphan, TRUE);
++      gtk_button_set_child (GTK_BUTTON (orphan), gtk_label_new ("Child"));
++      gtk_button_set_child (GTK_BUTTON (orphan), NULL);
++      gtk_box_remove (GTK_BOX (box), orphan);
++
++      gtk_window_destroy (GTK_WINDOW (window));
++    }
++}
++
++static void
++connect_registry (TestBus   *bus,
++                  GTestDBus *private_bus)
++{
++  GtkWidget *window;
++  GtkATContext *context;
++  GtkAtSpiRoot *root;
++  GDBusNodeInfo *node_info;
++  GVariant *reply;
++  GError *error = NULL;
++  gboolean supported_display = FALSE;
++
++#ifdef GDK_WINDOWING_X11
++  supported_display |= GDK_IS_X11_DISPLAY (gdk_display_get_default ());
++#endif
++#ifdef GDK_WINDOWING_WAYLAND
++  supported_display |= GDK_IS_WAYLAND_DISPLAY (gdk_display_get_default ());
++#endif
++
++  if (!supported_display)
++    return;
++
++  bus->connection = g_dbus_connection_new_for_address_sync (g_test_dbus_get_bus_address (private_bus),
++                                                       G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
++                                                       NULL,
++                                                       NULL,
++                                                       &error);
++  g_assert_no_error (error);
++
++  node_info = g_dbus_node_info_new_for_xml (registry_xml, &error);
++  g_assert_no_error (error);
++  g_dbus_connection_register_object (bus->connection, "/org/a11y/atspi/accessible/root",
++                                     node_info->interfaces[0], &registry_vtable,
++                                     bus, NULL, &error);
++  g_assert_no_error (error);
++  g_dbus_connection_register_object (bus->connection, "/org/a11y/atspi/registry",
++                                     node_info->interfaces[1], &registry_vtable,
++                                     bus, NULL, &error);
++  g_assert_no_error (error);
++
++  reply = g_dbus_connection_call_sync (bus->connection,
++                                       "org.freedesktop.DBus",
++                                       "/org/freedesktop/DBus",
++                                       "org.freedesktop.DBus",
++                                       "RequestName",
++                                       g_variant_new ("(su)", "org.a11y.atspi.Registry", 0),
++                                       G_VARIANT_TYPE ("(u)"),
++                                       G_DBUS_CALL_FLAGS_NONE,
++                                       5000,
++                                       NULL,
++                                       &error);
++  g_assert_no_error (error);
++  g_variant_unref (reply);
++
++  window = gtk_window_new ();
++  gtk_window_present (GTK_WINDOW (window));
++  context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (window));
++  g_assert_true (GTK_IS_AT_SPI_CONTEXT (context));
++  gtk_at_context_realize (context);
++  root = gtk_at_spi_context_get_root (GTK_AT_SPI_CONTEXT (context));
++  WAIT_UNTIL (bus->embedded);
++  WAIT_UNTIL (bus->listeners_queried);
++  WAIT_UNTIL (gtk_at_spi_root_has_event_listeners (root));
++
++  g_object_unref (context);
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_dbus_node_info_unref (node_info);
++}
++
++int
++main (int argc, char *argv[])
++{
++  GTestDBus *private_bus;
++  TestBus bus = { 0 };
++  char *display;
++  char *runtime_dir;
++  int result;
++
++  display = g_strdup (g_getenv ("DISPLAY"));
++  runtime_dir = g_strdup (g_getenv ("XDG_RUNTIME_DIR"));
++
++  private_bus = g_test_dbus_new (G_TEST_DBUS_NONE);
++  g_test_dbus_up (private_bus);
++
++  if (display != NULL)
++    g_setenv ("DISPLAY", display, TRUE);
++  if (runtime_dir != NULL)
++    g_setenv ("XDG_RUNTIME_DIR", runtime_dir, TRUE);
++
++  g_free (display);
++  g_free (runtime_dir);
++
++  g_setenv ("AT_SPI_BUS_ADDRESS", g_test_dbus_get_bus_address (private_bus), TRUE);
++  g_setenv ("GTK_A11Y", "atspi", TRUE);
++  gtk_test_init (&argc, &argv, NULL);
++  connect_registry (&bus, private_bus);
++
++  g_test_add_data_func ("/a11y/atspi/no-accessible-parent", &bus, test_no_accessible_parent);
++  result = g_test_run ();
++
++  g_clear_object (&bus.connection);
++  g_test_dbus_down (private_bus);
++  g_object_unref (private_bus);
++
++  return result;
++}
+diff --git a/testsuite/a11y/meson.build b/testsuite/a11y/meson.build
+index 7b8dada4cf90f6f065909cd6acdac2b3d18d0585..81e38a13ff350ffdd1deb13999e1c6209ba8aca3 100644
+--- a/testsuite/a11y/meson.build
++++ b/testsuite/a11y/meson.build
+@@ -43,6 +43,12 @@ internal_tests = [
+   { 'name': 'names' },
+ ]
+ 
++if gtk_a11y_backends.contains('atspi') and (x11_enabled or wayland_enabled)
++  internal_tests += [
++    { 'name': 'atspi' },
++  ]
++endif
++
+ is_debug = get_option('buildtype').startswith('debug')
+ 
+ test_cargs = []

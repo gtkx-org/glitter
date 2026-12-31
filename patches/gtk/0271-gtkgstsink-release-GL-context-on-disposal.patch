@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pierre Berube <pierre@lgse.com>
+Date: Fri, 11 Sep 2026 10:04:35 -0600
+Subject: [PATCH] gtkgstsink: release GL context on disposal
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10367>
+
+Every file that a media file or a video opened kept its OpenGL context,
+with a thread and file descriptors, until the process had none left.
+
+The tests are Glitter's.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3686
+Packet: gtk-media-file-gl-context
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10367
+Applied-Upstream: main, commit:9139597a74c5bfad1758a903e349386bd18d9064
+
+diff --git a/gtk/media/gtkgstsink.c b/gtk/media/gtkgstsink.c
+index f47f58df101da48db09ced9f5f0061f52fa32c51..fd6395dfbc14341920ac5d0020b4c18e41dc40ad 100644
+--- a/gtk/media/gtkgstsink.c
++++ b/gtk/media/gtkgstsink.c
+@@ -1140,6 +1140,7 @@ gtk_gst_sink_dispose (GObject *object)
+ 
+   g_clear_pointer (&self->color_state, gdk_color_state_unref);
+   g_clear_object (&self->paintable);
++  g_clear_object (&self->gst_context);
+   g_clear_object (&self->gst_gdk_context);
+   g_clear_object (&self->gst_display);
+   g_clear_object (&self->gdk_context);
+diff --git a/testsuite/gtk/mediafile.c b/testsuite/gtk/mediafile.c
+index e16c0cb0224ad87562d6bd5382d29301ce1dc5c5..740c9cda9ab286cb7a23a88cd354923be47da82c 100644
+--- a/testsuite/gtk/mediafile.c
++++ b/testsuite/gtk/mediafile.c
+@@ -35,12 +35,125 @@ test_missing_file (void)
+   g_object_unref (stream);
+ }
+ 
++static unsigned int
++count_file_descriptors (void)
++{
++  GDir *dir = g_dir_open ("/proc/self/fd", 0, NULL);
++  unsigned int count = 0;
++
++  if (dir == NULL)
++    return 0;
++
++  while (g_dir_read_name (dir))
++    count++;
++
++  g_dir_close (dir);
++
++  return count;
++}
++
++static gboolean
++play_file (const char *path)
++{
++  GtkMediaStream *stream = gtk_media_file_new_for_filename (path);
++  gboolean played;
++
++  gtk_media_stream_set_muted (stream, TRUE);
++  gtk_media_stream_play (stream);
++
++  while (gtk_media_stream_get_error (stream) == NULL &&
++         gtk_media_stream_get_timestamp (stream) == 0)
++    g_main_context_iteration (NULL, TRUE);
++
++  played = gtk_media_stream_get_error (stream) == NULL;
++
++  gtk_media_file_clear (GTK_MEDIA_FILE (stream));
++  g_object_unref (stream);
++
++  while (g_main_context_iteration (NULL, FALSE));
++
++  return played;
++}
++
++/* Plays a file once, which also opens what all files share */
++static char *
++find_playable_file (void)
++{
++  GtkMediaStream *stream = gtk_media_file_new ();
++  gboolean has_module = !g_str_equal (G_OBJECT_TYPE_NAME (stream), "GtkNoMediaFile");
++  char *path;
++
++  g_object_unref (stream);
++
++  if (!has_module)
++    {
++      g_test_skip ("No media module");
++      return NULL;
++    }
++
++  path = g_test_build_filename (G_TEST_DIST, "..", "..", "demos", "gtk-demo", "gtk-logo.webm", NULL);
++
++  if (!play_file (path))
++    {
++      g_test_skip ("No decoder for the file");
++      g_clear_pointer (&path, g_free);
++    }
++
++  return path;
++}
++
++static void
++test_file_descriptors (void)
++{
++  char *path = find_playable_file ();
++  unsigned int before;
++
++  if (path == NULL)
++    return;
++
++  before = count_file_descriptors ();
++  for (unsigned int i = 0; i < 10; i++)
++    g_assert_true (play_file (path));
++
++  g_assert_cmpuint (count_file_descriptors (), <, before + 10);
++
++  g_free (path);
++}
++
++static void
++test_gl_context (void)
++{
++  GdkGLContext *context;
++  char *path;
++
++  context = gdk_display_create_gl_context (gdk_display_get_default (), NULL);
++  if (context == NULL || !gdk_gl_context_realize (context, NULL))
++    {
++      g_test_skip ("No GL support");
++      g_clear_object (&context);
++      return;
++    }
++
++  path = find_playable_file ();
++  if (path != NULL)
++    {
++      gdk_gl_context_make_current (context);
++      g_assert_true (gdk_gl_context_get_current () == context);
++      gdk_gl_context_clear_current ();
++      g_free (path);
++    }
++
++  g_object_unref (context);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+   gtk_test_init (&argc, &argv);
+ 
+   g_test_add_func ("/mediafile/missing-file", test_missing_file);
++  g_test_add_func ("/mediafile/file-descriptors", test_file_descriptors);
++  g_test_add_func ("/mediafile/gl-context", test_gl_context);
+ 
+   return g_test_run ();
+ }

@@ -1,0 +1,373 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christian Hergert <christian@sourceandstack.com>
+Date: Tue, 10 Nov 2026 11:40:48 +0100
+Subject: [PATCH] a11y: protect cached contexts during GetItems
+
+Serializing a context can re-enter GTK and remove other contexts from
+the cache. Hold references to the snapshot so those contexts remain
+valid until serialization is finished.
+
+Contexts may also disappear before GetItems starts. Keep a GWeakRef in
+each cache entry and acquire a strong reference when taking the
+snapshot. Remove dead entries as they are found. This avoids a weak
+notification callback mutating the cache during finalization.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10672>
+
+The test is upstream's, without the parts for the child index that Glitter
+leaves out.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3539
+Packet: gtk-a11y-dropped-accessibles
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10672
+Applied-Upstream: main, commit:5c7a870573b1551db28bb8ff26e8b37769418e8d
+
+diff --git a/gtk/a11y/gtkatspicache.c b/gtk/a11y/gtkatspicache.c
+index de601100088ec4ef5aa2d0ec5e797f0d816232f4..be9d96d35c3a38b791cc8c95b4fa80585907ecdd 100644
+--- a/gtk/a11y/gtkatspicache.c
++++ b/gtk/a11y/gtkatspicache.c
+@@ -49,6 +49,12 @@
+ #define ITEM_SIGNATURE          "(so)(so)(so)iiassusau"
+ #define GET_ITEMS_SIGNATURE     "a(" ITEM_SIGNATURE ")"
+ 
++typedef struct
++{
++  GtkAtSpiContext *pointer;
++  GWeakRef weak_context;
++} GtkAtSpiCacheEntry;
++
+ struct _GtkAtSpiCache
+ {
+   GObject parent_instance;
+@@ -56,7 +62,7 @@ struct _GtkAtSpiCache
+   char *cache_path;
+   GDBusConnection *connection;
+ 
+-  /* HashTable<str, GtkAtSpiContext> */
++  /* HashTable<str, GtkAtSpiCacheEntry> */
+   GHashTable *contexts_by_path;
+ 
+   /* HashTable<GtkAtSpiContext, str> */
+@@ -80,6 +86,15 @@ static GParamSpec *obj_props[N_PROPS];
+ 
+ G_DEFINE_TYPE (GtkAtSpiCache, gtk_at_spi_cache, G_TYPE_OBJECT)
+ 
++static void
++gtk_at_spi_cache_entry_free (gpointer data)
++{
++  GtkAtSpiCacheEntry *entry = data;
++
++  g_weak_ref_clear (&entry->weak_context);
++  g_free (entry);
++}
++
+ static void
+ gtk_at_spi_cache_finalize (GObject *gobject)
+ {
+@@ -183,17 +198,37 @@ static void
+ collect_cached_objects (GtkAtSpiCache   *self,
+                         GVariantBuilder *builder)
+ {
+-  GHashTable *collection = g_hash_table_new (NULL, NULL);
++  GHashTable *collection = g_hash_table_new_full (NULL, NULL, g_object_unref, NULL);
++  GPtrArray *accessibles = g_ptr_array_new_with_free_func (g_object_unref);
+   GHashTableIter iter;
+   gpointer key_p, value_p;
+ 
+   /* Serializing the contexts might re-enter, and end up modifying the hash
+-   * table, so we take a snapshot here and return the items we have at the
+-   * moment of the GetItems() call
++   * table, so we take a snapshot here and hold references to its contexts
++   * and their accessibles. Contexts only borrow their accessible pointers.
++   * Contexts removed before serialization are skipped.
+    */
+   g_hash_table_iter_init (&iter, self->contexts_by_path);
+   while (g_hash_table_iter_next (&iter, &key_p, &value_p))
+-    g_hash_table_add (collection, value_p);
++    {
++      GtkAtSpiCacheEntry *entry = value_p;
++      GtkAtSpiContext *context = g_weak_ref_get (&entry->weak_context);
++      const char *path = g_hash_table_lookup (self->contexts_to_path, entry->pointer);
++
++      if (context == NULL || path != key_p)
++        {
++          if (path == key_p)
++            g_hash_table_remove (self->contexts_to_path, entry->pointer);
++
++          g_hash_table_iter_remove (&iter);
++          g_clear_object (&context);
++          continue;
++        }
++
++      g_ptr_array_add (accessibles,
++                       g_object_ref (gtk_at_context_get_accessible (GTK_AT_CONTEXT (context))));
++      g_hash_table_add (collection, context);
++    }
+ 
+   g_variant_builder_open (builder, G_VARIANT_TYPE ("(" ITEM_SIGNATURE ")"));
+   collect_root (self, builder);
+@@ -202,16 +237,19 @@ collect_cached_objects (GtkAtSpiCache   *self,
+   g_hash_table_iter_init (&iter, collection);
+   while (g_hash_table_iter_next (&iter, &key_p, &value_p))
+     {
+-      g_variant_builder_open (builder, G_VARIANT_TYPE ("(" ITEM_SIGNATURE ")"));
+-
+       GtkAtSpiContext *context = value_p;
+ 
++      if (!g_hash_table_contains (self->contexts_to_path, context))
++        continue;
++
++      g_variant_builder_open (builder, G_VARIANT_TYPE ("(" ITEM_SIGNATURE ")"));
+       collect_object (self, builder, context);
+ 
+       g_variant_builder_close (builder);
+     }
+ 
+   g_hash_table_unref (collection);
++  g_ptr_array_unref (accessibles);
+ }
+ 
+ static void
+@@ -386,7 +424,7 @@ gtk_at_spi_cache_init (GtkAtSpiCache *self)
+ {
+   self->contexts_by_path = g_hash_table_new_full (g_str_hash, g_str_equal,
+                                                   g_free,
+-                                                  NULL);
++                                                  gtk_at_spi_cache_entry_free);
+   self->contexts_to_path = g_hash_table_new (NULL, NULL);
+ }
+ 
+@@ -424,7 +462,12 @@ gtk_at_spi_cache_add_context (GtkAtSpiCache   *self,
+     return;
+ 
+   char *path_key = g_strdup (path);
+-  g_hash_table_insert (self->contexts_by_path, path_key, context);
++  GtkAtSpiCacheEntry *entry = g_new0 (GtkAtSpiCacheEntry, 1);
++
++  entry->pointer = context;
++  g_weak_ref_init (&entry->weak_context, G_OBJECT (context));
++
++  g_hash_table_insert (self->contexts_by_path, path_key, entry);
+   g_hash_table_insert (self->contexts_to_path, context, path_key);
+ 
+   GTK_DEBUG (A11Y, "Adding context '%s' to cache", path_key);
+@@ -443,20 +486,18 @@ gtk_at_spi_cache_remove_context (GtkAtSpiCache   *self,
+   g_return_if_fail (GTK_IS_AT_SPI_CACHE (self));
+   g_return_if_fail (GTK_IS_AT_SPI_CONTEXT (context));
+ 
+-  const char *path = gtk_at_spi_context_get_context_path (context);
++  const char *path = g_hash_table_lookup (self->contexts_to_path, context);
+   if (path == NULL)
+     return;
+ 
+-  if (!g_hash_table_contains (self->contexts_by_path, path))
++  GtkAtSpiCacheEntry *entry = g_hash_table_lookup (self->contexts_by_path, path);
++  if (entry == NULL || entry->pointer != context)
+     return;
+ 
+   emit_remove_accessible (self, context);
+ 
+-  /* The order is important: the value in contexts_by_path is the
+-   * key in contexts_to_path
+-   */
++  GTK_DEBUG (A11Y, "Removing context '%s' from cache", path);
++
+   g_hash_table_remove (self->contexts_to_path, context);
+   g_hash_table_remove (self->contexts_by_path, path);
+-
+-  GTK_DEBUG (A11Y, "Removing context '%s' from cache", path);
+ }
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 22cc7e1fbcd647e1abe467bee87bfb5fdb77f19f..4f0cb3906eee1202ba6f8ed6beef947e4ff2e572 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -30,6 +30,7 @@
+ #endif
+ 
+ #include "gtk/gtkaccessibleprivate.h"
++#include "gtk/gtkaccessiblehypertextprivate.h"
+ #include "gtk/a11y/gtkatspicontextprivate.h"
+ #include "gtk/a11y/gtkatspirootprivate.h"
+ 
+@@ -83,6 +84,56 @@ orphan_widget_init (OrphanWidget *self)
+ {
+ }
+ 
++typedef struct
++{
++  GtkWidget               parent_instance;
++  GtkLabel               *label;
++  GtkAccessibleHyperlink *weak_link;
++} ReentrantWidget;
++
++typedef struct
++{
++  GtkWidgetClass parent_class;
++} ReentrantWidgetClass;
++
++static gboolean
++reentrant_get_platform_state (GtkAccessible              *accessible,
++                              GtkAccessiblePlatformState  state)
++{
++  ReentrantWidget *self = (ReentrantWidget *) accessible;
++
++  if (self->label != NULL)
++    {
++      GtkLabel *label = self->label;
++
++      self->label = NULL;
++      gtk_label_set_label (label, "Link removed during serialization");
++
++      g_assert_nonnull (self->weak_link);
++    }
++
++  return FALSE;
++}
++
++static void
++reentrant_widget_accessible_init (GtkAccessibleInterface *iface)
++{
++  iface->get_platform_state = reentrant_get_platform_state;
++}
++
++G_DEFINE_TYPE_WITH_CODE (ReentrantWidget, reentrant_widget, GTK_TYPE_WIDGET,
++                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE, reentrant_widget_accessible_init))
++
++static void
++reentrant_widget_class_init (ReentrantWidgetClass *klass)
++{
++}
++
++static void
++reentrant_widget_init (ReentrantWidget *self)
++{
++}
++
+ static void
+ registry_method_call (GDBusConnection       *connection,
+                       const char            *sender,
+@@ -156,6 +207,53 @@ wait_timeout (gpointer data)
+   g_assert_true (condition); \
+ } G_STMT_END
+ 
++typedef struct
++{
++  gboolean  done;
++  GVariant *reply;
++  GError   *error;
++} AsyncCall;
++
++static void
++on_call_complete (GObject      *source,
++                  GAsyncResult *result,
++                  gpointer      user_data)
++{
++  AsyncCall *call = user_data;
++
++  call->reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source),
++                                               result,
++                                               &call->error);
++  call->done = TRUE;
++}
++
++static GVariant *
++call_application (TestBus    *bus,
++                  const char *destination,
++                  const char *path,
++                  const char *interface,
++                  const char *method,
++                  GVariant   *parameters)
++{
++  AsyncCall call = { 0 };
++
++  g_dbus_connection_call (bus->connection,
++                          destination,
++                          path,
++                          interface,
++                          method,
++                          parameters,
++                          NULL,
++                          G_DBUS_CALL_FLAGS_NONE,
++                          5000,
++                          NULL,
++                          on_call_complete,
++                          &call);
++  WAIT_UNTIL (call.done);
++  g_assert_no_error (call.error);
++  return call.reply;
++}
++
+ static void
+ get_reference (GtkWidget  *widget,
+                char      **destination,
+@@ -213,6 +311,62 @@ test_no_accessible_parent (gconstpointer data)
+     }
+ }
+ 
++static void
++test_cache_lifetime (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  ReentrantWidget *widget = g_object_ref_sink (g_object_new (reentrant_widget_get_type (), NULL));
++  GtkWidget *label = g_object_ref_sink (gtk_label_new (NULL));
++  GtkAccessibleHyperlink *link;
++  GtkATContext *context;
++  GtkATContext *weak_context;
++  GVariant *reference;
++  GVariant *reply;
++  const char *destination;
++  const char *path;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
++  gtk_at_context_realize (context);
++  reference = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (context));
++  g_variant_get (reference, "(&s&o)", &destination, &path);
++  g_object_unref (context);
++
++  gtk_label_set_markup (GTK_LABEL (label), "<a href=\"https://www.gtk.org\">GTK</a>");
++  link = gtk_accessible_hypertext_get_link (GTK_ACCESSIBLE_HYPERTEXT (label), 0);
++  context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (link));
++  gtk_at_context_realize (context);
++  weak_context = context;
++  g_object_add_weak_pointer (G_OBJECT (context), (gpointer *) &weak_context);
++  g_object_unref (context);
++
++  /* Arm the callback after registration, which also serializes the objects. */
++  widget->label = GTK_LABEL (label);
++  widget->weak_link = link;
++  g_object_add_weak_pointer (G_OBJECT (link), (gpointer *) &widget->weak_link);
++
++  reply = call_application (bus,
++                            destination,
++                            "/org/a11y/atspi/cache",
++                            "org.a11y.atspi.Cache",
++                            "GetItems",
++                            g_variant_new ("()"));
++
++  g_assert_null (widget->label);
++  g_assert_null (widget->weak_link);
++  g_assert_null (weak_context);
++
++  g_variant_unref (reply);
++  g_variant_unref (reference);
++  g_object_unref (widget);
++  g_object_unref (label);
++}
++
+ static void
+ connect_registry (TestBus   *bus,
+                   GTestDBus *private_bus)
+@@ -311,6 +465,7 @@ main (int argc, char *argv[])
+   connect_registry (&bus, private_bus);
+ 
+   g_test_add_data_func ("/a11y/atspi/no-accessible-parent", &bus, test_no_accessible_parent);
++  g_test_add_data_func ("/a11y/atspi/cache-lifetime", &bus, test_cache_lifetime);
+   result = g_test_run ();
+ 
+   g_clear_object (&bus.connection);

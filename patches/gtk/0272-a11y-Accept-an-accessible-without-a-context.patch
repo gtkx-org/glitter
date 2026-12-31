@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:51:20 +0100
+Subject: [PATCH] a11y: Accept an accessible without a context
+
+An app may give NULL for the context of an accessible that it has dropped
+while GTK still has the object. When a screen reader read the accessible or
+one of its children, get_parent_context_ref() used that context without a
+check, and the app ended.
+
+Return the null reference instead.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3539
+Packet: gtk-a11y-dropped-accessibles
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspicontext.c b/gtk/a11y/gtkatspicontext.c
+index fbdfef5358f8bb87f8fb27287ee031ec16895752..6b8f4555dc0d7f02b70b3c16db7a5fa6af65a1c3 100644
+--- a/gtk/a11y/gtkatspicontext.c
++++ b/gtk/a11y/gtkatspicontext.c
+@@ -471,21 +471,23 @@ get_parent_context_ref (GtkAccessible *accessible)
+   if (parent == NULL)
+     {
+       GtkATContext *context = gtk_accessible_get_at_context (accessible);
+-      GtkAtSpiContext *self = GTK_AT_SPI_CONTEXT (context);
+ 
+-      res = gtk_at_spi_root_to_ref (self->root);
++      if (context != NULL)
++        res = gtk_at_spi_root_to_ref (GTK_AT_SPI_CONTEXT (context)->root);
+ 
+-      g_object_unref (context);
++      g_clear_object (&context);
+     }
+   else
+     {
+       GtkATContext *parent_context = gtk_accessible_get_at_context (parent);
+ 
+-      gtk_at_context_realize (parent_context);
+-
+-      res = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (parent_context));
++      if (parent_context != NULL)
++        {
++          gtk_at_context_realize (parent_context);
++          res = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (parent_context));
++        }
+ 
+-      g_object_unref (parent_context);
++      g_clear_object (&parent_context);
+       g_object_unref (parent);
+     }
+ 
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 12c38de5b3659dc11ab3868965976ac62ae15d9e..52f7295ee2d4b39e8fe84d22313baf82a3b0c130 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -139,6 +139,7 @@ typedef struct
+   GObject        parent_instance;
+   GtkAccessible *parent;
+   GtkATContext  *context;
++  gboolean       dropped;
+ } Part;
+ 
+ typedef struct
+@@ -157,7 +158,9 @@ enum
+ static GtkATContext *
+ part_get_at_context (GtkAccessible *accessible)
+ {
+-  return g_object_ref (((Part *) accessible)->context);
++  Part *self = (Part *) accessible;
++
++  return self->dropped ? NULL : g_object_ref (self->context);
+ }
+ 
+ static gboolean
+@@ -170,7 +173,9 @@ part_get_platform_state (GtkAccessible              *accessible,
+ static GtkAccessible *
+ part_get_accessible_parent (GtkAccessible *accessible)
+ {
+-  return g_object_ref (((Part *) accessible)->parent);
++  Part *self = (Part *) accessible;
++
++  return self->dropped ? NULL : g_object_ref (self->parent);
+ }
+ 
+ static GtkAccessible *
+@@ -247,18 +252,24 @@ part_init (Part *self)
+ {
+ }
+ 
+-/* The caller has the only reference to the part. */
+-static GtkAccessible *
+-parts_get_first_accessible_child (GtkAccessible *accessible)
++static Part *
++part_new (GtkAccessible *parent)
+ {
+   Part *part = g_object_new (part_get_type (), NULL);
+ 
+-  part->parent = accessible;
++  part->parent = parent;
+   part->context = gtk_at_context_create (GTK_ACCESSIBLE_ROLE_GRID_CELL,
+                                          GTK_ACCESSIBLE (part),
+                                          gdk_display_get_default ());
+ 
+-  return GTK_ACCESSIBLE (part);
++  return part;
++}
++
++/* The caller has the only reference to the part. */
++static GtkAccessible *
++parts_get_first_accessible_child (GtkAccessible *accessible)
++{
++  return GTK_ACCESSIBLE (part_new (accessible));
+ }
+ 
+ static void
+@@ -553,6 +564,44 @@ test_transient_child (gconstpointer data)
+   g_object_unref (widget);
+ }
+ 
++/* An application that drops an accessible may give NULL for its context and
++ * its parent while GTK still has it.
++ */
++static void
++test_dropped_accessible (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *widget;
++  Part *part, *child;
++  char *destination, *path;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  widget = g_object_ref_sink (g_object_new (parts_widget_get_type (), NULL));
++  get_reference (widget, &destination, &path);
++  part = part_new (GTK_ACCESSIBLE (widget));
++  gtk_at_context_realize (part->context);
++  child = part_new (GTK_ACCESSIBLE (part));
++  gtk_at_context_realize (child->context);
++
++  part->dropped = TRUE;
++  g_variant_unref (call_application (bus, destination,
++                                     "/org/a11y/atspi/cache",
++                                     "org.a11y.atspi.Cache",
++                                     "GetItems",
++                                     g_variant_new ("()")));
++
++  g_free (destination);
++  g_free (path);
++  g_object_unref (child);
++  g_object_unref (part);
++  g_object_unref (widget);
++}
++
+ static void
+ connect_registry (TestBus   *bus,
+                   GTestDBus *private_bus)
+@@ -653,6 +702,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/no-accessible-parent", &bus, test_no_accessible_parent);
+   g_test_add_data_func ("/a11y/atspi/cache-lifetime", &bus, test_cache_lifetime);
+   g_test_add_data_func ("/a11y/atspi/transient-child", &bus, test_transient_child);
++  g_test_add_data_func ("/a11y/atspi/dropped-accessible", &bus, test_dropped_accessible);
+   result = g_test_run ();
+ 
+   g_clear_object (&bus.connection);

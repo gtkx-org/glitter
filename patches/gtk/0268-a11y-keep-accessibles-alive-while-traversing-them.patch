@@ -1,0 +1,455 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christian Hergert <christian@sourceandstack.com>
+Date: Tue, 10 Nov 2026 11:41:04 +0100
+Subject: [PATCH] a11y: keep accessibles alive while traversing them
+
+Several AT-SPI methods released children or toplevel windows before
+checking their state or fetching the next sibling. Keep each reference
+until the last access.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10672>
+
+The test is Glitter's.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3539
+Packet: gtk-a11y-dropped-accessibles
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10672
+Applied-Upstream: main, commit:c16cdd71614a2cda899c42cb32845fbd688a0a7e
+
+diff --git a/gtk/a11y/gtkatspicontext.c b/gtk/a11y/gtkatspicontext.c
+index 6f6acff08baa014a8c292ba63b9a8e55ac68be84..fbdfef5358f8bb87f8fb27287ee031ec16895752 100644
+--- a/gtk/a11y/gtkatspicontext.c
++++ b/gtk/a11y/gtkatspicontext.c
+@@ -395,19 +395,23 @@ get_index_in (GtkAccessible *parent,
+ 
+   guint res = 0;
+   GtkAccessible *candidate;
+-  for (candidate = gtk_accessible_get_first_accessible_child (parent);
+-       candidate != NULL;
+-       candidate = gtk_accessible_get_next_accessible_sibling (candidate))
++  candidate = gtk_accessible_get_first_accessible_child (parent);
++  while (candidate != NULL)
+     {
+-      g_object_unref (candidate);
++      GtkAccessible *next;
+ 
+       if (candidate == child)
+-        return res;
++        {
++          g_object_unref (candidate);
++          return res;
++        }
+ 
+-      if (!gtk_accessible_should_present (candidate))
+-        continue;
++      if (gtk_accessible_should_present (candidate))
++        res++;
+ 
+-      res++;
++      next = gtk_accessible_get_next_accessible_sibling (candidate);
++      g_object_unref (candidate);
++      candidate = next;
+     }
+ 
+   return -1;
+@@ -443,15 +447,16 @@ get_index_in_toplevels (GtkWidget *widget)
+     {
+       window = g_list_model_get_item (toplevels, i);
+ 
+-      g_object_unref (window);
+-
+       if (window == widget)
+-        return idx;
++        {
++          g_object_unref (window);
++          return idx;
++        }
+ 
+-      if (!gtk_accessible_should_present (GTK_ACCESSIBLE (window)))
+-        continue;
++      if (gtk_accessible_should_present (GTK_ACCESSIBLE (window)))
++        idx += 1;
+ 
+-      idx += 1;
++      g_object_unref (window);
+     }
+ 
+   return -1;
+@@ -674,23 +679,29 @@ handle_accessible_method (GDBusConnection       *connection,
+ 
+       presentable_idx = 0;
+ 
+-      for (child = gtk_accessible_get_first_accessible_child (accessible);
+-           child != NULL;
+-           child = gtk_accessible_get_next_accessible_sibling (child))
++      child = gtk_accessible_get_first_accessible_child (accessible);
++      while (child != NULL)
+         {
+-          g_object_unref (child);
++          GtkAccessible *next;
+ 
+-          if (!gtk_accessible_should_present (child))
+-            continue;
++          if (gtk_accessible_should_present (child))
++            {
++              if (presentable_idx == idx)
++                break;
+ 
+-          if (presentable_idx == idx)
+-            break;
++              presentable_idx += 1;
++            }
+ 
+-          presentable_idx += 1;
++          next = gtk_accessible_get_next_accessible_sibling (child);
++          g_object_unref (child);
++          child = next;
+         }
+ 
+       if (child != NULL)
+-        context = gtk_accessible_get_at_context (child);
++        {
++          context = gtk_accessible_get_at_context (child);
++          g_object_unref (child);
++        }
+ 
+       if (context == NULL)
+         {
+@@ -723,26 +734,29 @@ handle_accessible_method (GDBusConnection       *connection,
+           g_variant_builder_add (&builder, "@(so)", ref);
+         }
+ 
+-      for (child = gtk_accessible_get_first_accessible_child (accessible);
+-           child != NULL;
+-           child = gtk_accessible_get_next_accessible_sibling (child))
++      child = gtk_accessible_get_first_accessible_child (accessible);
++      while (child != NULL)
+         {
+-          g_object_unref (child);
++          GtkAccessible *next;
+ 
+-          if (!gtk_accessible_should_present (child))
+-            continue;
++          if (gtk_accessible_should_present (child))
++            {
++              GtkATContext *context = gtk_accessible_get_at_context (child);
+ 
+-          GtkATContext *context = gtk_accessible_get_at_context (child);
++              /* Realize the child ATContext in order to get its ref */
++              gtk_at_context_realize (context);
+ 
+-          /* Realize the child ATContext in order to get its ref */
+-          gtk_at_context_realize (context);
++              GVariant *ref = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (context));
+ 
+-          GVariant *ref = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (context));
++              if (ref != NULL)
++                g_variant_builder_add (&builder, "@(so)", ref);
+ 
+-          if (ref != NULL)
+-            g_variant_builder_add (&builder, "@(so)", ref);
++              g_object_unref (context);
++            }
+ 
+-          g_object_unref (context);
++          next = gtk_accessible_get_next_accessible_sibling (child);
++          g_object_unref (child);
++          child = next;
+         }
+ 
+       g_dbus_method_invocation_return_value (invocation, g_variant_new ("(a(so))", &builder));
+@@ -2126,16 +2140,17 @@ gtk_at_spi_context_get_child_count (GtkAtSpiContext *self)
+     return 1;
+ 
+   GtkAccessible *child = NULL;
+-  for (child = gtk_accessible_get_first_accessible_child (accessible);
+-       child != NULL;
+-       child = gtk_accessible_get_next_accessible_sibling (child))
++  child = gtk_accessible_get_first_accessible_child (accessible);
++  while (child != NULL)
+     {
+-      g_object_unref (child);
++      GtkAccessible *next;
+ 
+-      if (!gtk_accessible_should_present (child))
+-        continue;
++      if (gtk_accessible_should_present (child))
++        n_children += 1;
+ 
+-      n_children += 1;
++      next = gtk_accessible_get_next_accessible_sibling (child);
++      g_object_unref (child);
++      child = next;
+     }
+ 
+   return n_children;
+diff --git a/gtk/a11y/gtkatspiroot.c b/gtk/a11y/gtkatspiroot.c
+index c5cb464ae99537b66d7d11e79a9231c28d0f0c70..b8e8e7a409e0362a4154c59a8d322d1be8fe7cf8 100644
+--- a/gtk/a11y/gtkatspiroot.c
++++ b/gtk/a11y/gtkatspiroot.c
+@@ -308,10 +308,11 @@ handle_accessible_method (GDBusConnection       *connection,
+         {
+           window = g_list_model_get_item (self->toplevels, i);
+ 
+-          g_object_unref (window);
+-
+           if (!gtk_widget_get_visible (window))
+-            continue;
++            {
++              g_object_unref (window);
++              continue;
++            }
+ 
+           if (real_idx == idx)
+             {
+@@ -320,6 +321,7 @@ handle_accessible_method (GDBusConnection       *connection,
+             }
+ 
+           real_idx += 1;
++          g_object_unref (window);
+         }
+ 
+       if (child == NULL)
+@@ -339,6 +341,7 @@ handle_accessible_method (GDBusConnection       *connection,
+       g_dbus_method_invocation_return_value (invocation, g_variant_new ("((so))", name, path));
+ 
+       g_object_unref (context);
++      g_object_unref (child);
+     }
+   else if (g_strcmp0 (method_name, "GetChildren") == 0)
+     {
+@@ -349,10 +352,11 @@ handle_accessible_method (GDBusConnection       *connection,
+         {
+           GtkWidget *window = g_list_model_get_item (self->toplevels, i);
+ 
+-          g_object_unref (window);
+-
+           if (!gtk_widget_get_visible (window))
+-            continue;
++            {
++              g_object_unref (window);
++              continue;
++            }
+ 
+           GtkATContext *context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (window));
+           const char *name = g_dbus_connection_get_unique_name (self->connection);
+@@ -361,6 +365,7 @@ handle_accessible_method (GDBusConnection       *connection,
+           g_variant_builder_add (&builder, "(so)", name, path);
+ 
+           g_object_unref (context);
++          g_object_unref (window);
+         }
+ 
+       g_dbus_method_invocation_return_value (invocation, g_variant_new ("(a(so))", &builder));
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 4f0cb3906eee1202ba6f8ed6beef947e4ff2e572..12c38de5b3659dc11ab3868965976ac62ae15d9e 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -134,6 +134,152 @@ reentrant_widget_init (ReentrantWidget *self)
+ {
+ }
+ 
++typedef struct
++{
++  GObject        parent_instance;
++  GtkAccessible *parent;
++  GtkATContext  *context;
++} Part;
++
++typedef struct
++{
++  GObjectClass parent_class;
++} PartClass;
++
++typedef GtkWidget PartsWidget;
++typedef GtkWidgetClass PartsWidgetClass;
++
++enum
++{
++  PROP_PART_ROLE = 1,
++};
++
++static GtkATContext *
++part_get_at_context (GtkAccessible *accessible)
++{
++  return g_object_ref (((Part *) accessible)->context);
++}
++
++static gboolean
++part_get_platform_state (GtkAccessible              *accessible,
++                         GtkAccessiblePlatformState  state)
++{
++  return FALSE;
++}
++
++static GtkAccessible *
++part_get_accessible_parent (GtkAccessible *accessible)
++{
++  return g_object_ref (((Part *) accessible)->parent);
++}
++
++static GtkAccessible *
++part_get_no_accessible (GtkAccessible *accessible)
++{
++  return NULL;
++}
++
++static gboolean
++part_get_bounds (GtkAccessible *accessible,
++                 int           *x,
++                 int           *y,
++                 int           *width,
++                 int           *height)
++{
++  return FALSE;
++}
++
++static void
++part_accessible_init (GtkAccessibleInterface *iface)
++{
++  iface->get_at_context = part_get_at_context;
++  iface->get_platform_state = part_get_platform_state;
++  iface->get_accessible_parent = part_get_accessible_parent;
++  iface->get_first_accessible_child = part_get_no_accessible;
++  iface->get_next_accessible_sibling = part_get_no_accessible;
++  iface->get_bounds = part_get_bounds;
++}
++
++GType part_get_type (void);
++
++G_DEFINE_TYPE_WITH_CODE (Part, part, G_TYPE_OBJECT,
++                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE, part_accessible_init))
++
++static void
++part_get_property (GObject    *object,
++                   guint       prop_id,
++                   GValue     *value,
++                   GParamSpec *pspec)
++{
++  g_value_set_enum (value, GTK_ACCESSIBLE_ROLE_GRID_CELL);
++}
++
++static void
++part_set_property (GObject      *object,
++                   guint         prop_id,
++                   const GValue *value,
++                   GParamSpec   *pspec)
++{
++}
++
++static void
++part_finalize (GObject *object)
++{
++  g_object_unref (((Part *) object)->context);
++
++  G_OBJECT_CLASS (part_parent_class)->finalize (object);
++}
++
++static void
++part_class_init (PartClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++
++  object_class->get_property = part_get_property;
++  object_class->set_property = part_set_property;
++  object_class->finalize = part_finalize;
++
++  g_object_class_override_property (object_class, PROP_PART_ROLE, "accessible-role");
++}
++
++static void
++part_init (Part *self)
++{
++}
++
++/* The caller has the only reference to the part. */
++static GtkAccessible *
++parts_get_first_accessible_child (GtkAccessible *accessible)
++{
++  Part *part = g_object_new (part_get_type (), NULL);
++
++  part->parent = accessible;
++  part->context = gtk_at_context_create (GTK_ACCESSIBLE_ROLE_GRID_CELL,
++                                         GTK_ACCESSIBLE (part),
++                                         gdk_display_get_default ());
++
++  return GTK_ACCESSIBLE (part);
++}
++
++static void
++parts_widget_accessible_init (GtkAccessibleInterface *iface)
++{
++  iface->get_first_accessible_child = parts_get_first_accessible_child;
++}
++
++G_DEFINE_TYPE_WITH_CODE (PartsWidget, parts_widget, GTK_TYPE_WIDGET,
++                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE, parts_widget_accessible_init))
++
++static void
++parts_widget_class_init (PartsWidgetClass *klass)
++{
++}
++
++static void
++parts_widget_init (PartsWidget *self)
++{
++}
++
+ static void
+ registry_method_call (GDBusConnection       *connection,
+                       const char            *sender,
+@@ -367,6 +513,46 @@ test_cache_lifetime (gconstpointer data)
+   g_object_unref (label);
+ }
+ 
++static void
++test_transient_child (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *widget;
++  GVariant *reply, *items;
++  char *destination, *path;
++  int count;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  widget = g_object_ref_sink (g_object_new (parts_widget_get_type (), NULL));
++  get_reference (widget, &destination, &path);
++
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Accessible", "GetChildren",
++                            g_variant_new ("()"));
++  items = g_variant_get_child_value (reply, 0);
++  g_assert_cmpuint (g_variant_n_children (items), ==, 1);
++  g_variant_unref (items);
++  g_variant_unref (reply);
++
++  reply = call_application (bus, destination, path,
++                            "org.freedesktop.DBus.Properties", "Get",
++                            g_variant_new ("(ss)", "org.a11y.atspi.Accessible", "ChildCount"));
++  g_variant_get (reply, "(v)", &items);
++  g_variant_get (items, "i", &count);
++  g_assert_cmpint (count, ==, 1);
++  g_variant_unref (items);
++  g_variant_unref (reply);
++
++  g_free (destination);
++  g_free (path);
++  g_object_unref (widget);
++}
++
+ static void
+ connect_registry (TestBus   *bus,
+                   GTestDBus *private_bus)
+@@ -466,6 +652,7 @@ main (int argc, char *argv[])
+ 
+   g_test_add_data_func ("/a11y/atspi/no-accessible-parent", &bus, test_no_accessible_parent);
+   g_test_add_data_func ("/a11y/atspi/cache-lifetime", &bus, test_cache_lifetime);
++  g_test_add_data_func ("/a11y/atspi/transient-child", &bus, test_transient_child);
+   result = g_test_run ();
+ 
+   g_clear_object (&bus.connection);
