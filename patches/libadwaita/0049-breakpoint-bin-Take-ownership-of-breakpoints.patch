@@ -20,10 +20,10 @@ Forwarded: not-needed
 Applied-Upstream: main, commit:f2e30ed1ea41b2238acda1cf2af232f61a48a17d
 
 diff --git a/src/adw-breakpoint-bin.c b/src/adw-breakpoint-bin.c
-index ac6a2c9c2452aba6c8d6224fc03ce0ee92ea5b24..b119d71d9d38ee9ac120e8b795d4e703adf068cf 100644
+index 4be0fd6683301fb958df667977634dc28310f597..42af87731fb3d298420987ea8d59a89c56c7b2a6 100644
 --- a/src/adw-breakpoint-bin.c
 +++ b/src/adw-breakpoint-bin.c
-@@ -630,7 +630,7 @@ adw_breakpoint_bin_init (AdwBreakpointBin *self)
+@@ -642,7 +642,7 @@ adw_breakpoint_bin_init (AdwBreakpointBin *self)
  {
    AdwBreakpointBinPrivate *priv = adw_breakpoint_bin_get_instance_private (self);
  
@@ -32,7 +32,7 @@ index ac6a2c9c2452aba6c8d6224fc03ce0ee92ea5b24..b119d71d9d38ee9ac120e8b795d4e703
    priv->natural_width = -1;
    priv->natural_height = -1;
    priv->enable_min_size_warnings = TRUE;
-@@ -768,8 +768,9 @@ adw_breakpoint_bin_add_breakpoint (AdwBreakpointBin *self,
+@@ -780,8 +780,9 @@ adw_breakpoint_bin_add_breakpoint (AdwBreakpointBin *self,
  
    breakpoint_notify_condition_cb (self);
  
@@ -44,7 +44,7 @@ index ac6a2c9c2452aba6c8d6224fc03ce0ee92ea5b24..b119d71d9d38ee9ac120e8b795d4e703
  }
  
  /**
-@@ -792,11 +793,18 @@ adw_breakpoint_bin_remove_breakpoint (AdwBreakpointBin *self,
+@@ -804,11 +805,18 @@ adw_breakpoint_bin_remove_breakpoint (AdwBreakpointBin *self,
  
    priv = adw_breakpoint_bin_get_instance_private (self);
  
@@ -66,10 +66,10 @@ index ac6a2c9c2452aba6c8d6224fc03ce0ee92ea5b24..b119d71d9d38ee9ac120e8b795d4e703
  
  /**
 diff --git a/tests/test-breakpoint-bin.c b/tests/test-breakpoint-bin.c
-index ee948f24656752798177f32dd7690ff0935b8b3e..f84c372bee977138bcd520c45e3caf5dea7fa600 100644
+index 7b148c456f029fb10e97788587c4cedf119a60af..1ae33c38abe6715e25844b0f077e2b2f383e0cd1 100644
 --- a/tests/test-breakpoint-bin.c
 +++ b/tests/test-breakpoint-bin.c
-@@ -110,6 +110,42 @@ test_adw_breakpoint_bin_first_focus (void)
+@@ -156,6 +156,42 @@ test_adw_breakpoint_bin_first_focus (void)
    gtk_window_destroy (GTK_WINDOW (window));
  }
  
@@ -112,9 +112,9 @@ index ee948f24656752798177f32dd7690ff0935b8b3e..f84c372bee977138bcd520c45e3caf5d
  int
  main (int   argc,
        char *argv[])
-@@ -120,6 +156,8 @@ main (int   argc,
-   g_test_add_func ("/Adwaita/BreakpointBin/child", test_adw_breakpoint_bin_child);
-   g_test_add_func ("/Adwaita/BreakpointBin/keep_focus", test_adw_breakpoint_bin_keep_focus);
+@@ -168,6 +204,8 @@ main (int   argc,
+   g_test_add_data_func ("/Adwaita/BreakpointBin/nested_focus/hidden", GINT_TO_POINTER (TRUE), test_adw_breakpoint_bin_nested_focus);
+   g_test_add_data_func ("/Adwaita/BreakpointBin/nested_focus/kept", GINT_TO_POINTER (FALSE), test_adw_breakpoint_bin_nested_focus);
    g_test_add_func ("/Adwaita/BreakpointBin/first_focus", test_adw_breakpoint_bin_first_focus);
 +  g_test_add_func ("/Adwaita/BreakpointBin/remove_breakpoint", test_adw_breakpoint_bin_remove_breakpoint);
 +  g_test_add_func ("/Adwaita/BreakpointBin/keep_breakpoint", test_adw_breakpoint_bin_keep_breakpoint);

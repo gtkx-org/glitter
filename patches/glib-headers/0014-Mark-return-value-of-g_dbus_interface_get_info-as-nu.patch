@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Sebastian=20Dr=C3=B6ge?= <sebastian@centricular.com>
+Date: Mon, 13 Oct 2025 09:49:39 +0300
+Subject: [PATCH] Mark return value of g_dbus_interface_get_info() as
+ `nullable`
+
+`GDBusProxy` implements this interface but allows construction with a
+`NULL` interface info and also marks its getter/setter for the interface
+info accordingly.
+
+Callers of `g_dbus_interface_get_info()` need to assume that it can
+return `NULL` unless they constructed the `GDBusInterface` in a way that
+guarantees that the interface info is available.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3504
+Packet: glib-backported-annotations
+Forwarded: not-needed
+Applied-Upstream: 2.87.0, commit:bdd51aa8cac6a6d3c6c6595e742fb20a3436c15f
+
+diff --git a/gio/gdbusinterface.c b/gio/gdbusinterface.c
+index 317834b9dd7dbcf17374787b7ff0c32009921fa9..1214fe1bed5ed805946f5441db442af72bdea21f 100644
+--- a/gio/gdbusinterface.c
++++ b/gio/gdbusinterface.c
+@@ -56,7 +56,12 @@ g_dbus_interface_default_init (GDBusInterfaceIface *iface)
+  * Gets D-Bus introspection information for the D-Bus interface
+  * implemented by @interface_.
+  *
+- * Returns: (transfer none): A #GDBusInterfaceInfo. Do not free.
++ * This can return %NULL if no #GDBusInterfaceInfo was provided during
++ * construction of @interface_ and is also not made available otherwise.
++ * For example, #GDBusProxy implements #GDBusInterface but allows for a %NULL
++ * #GDBusInterfaceInfo.
++ *
++ * Returns: (transfer none) (nullable): A #GDBusInterfaceInfo. Do not free.
+  *
+  * Since: 2.30
+  */

@@ -17,7 +17,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/src/adw-breakpoint-bin.c b/src/adw-breakpoint-bin.c
-index b119d71d9d38ee9ac120e8b795d4e703adf068cf..7dcf3b76864aed28731727d8f78e475544db4318 100644
+index 42af87731fb3d298420987ea8d59a89c56c7b2a6..3b6eb94059432349bdf58caeb1b64c7ae6f1ffa5 100644
 --- a/src/adw-breakpoint-bin.c
 +++ b/src/adw-breakpoint-bin.c
 @@ -143,6 +143,7 @@ typedef struct
@@ -28,7 +28,7 @@ index b119d71d9d38ee9ac120e8b795d4e703adf068cf..7dcf3b76864aed28731727d8f78e4755
  
    GskRenderNode *old_node;
    gboolean first_allocation;
-@@ -393,6 +394,38 @@ adw_breakpoint_bin_measure (GtkWidget      *widget,
+@@ -405,6 +406,38 @@ adw_breakpoint_bin_measure (GtkWidget      *widget,
      *natural_baseline = -1;
  }
  
@@ -67,7 +67,7 @@ index b119d71d9d38ee9ac120e8b795d4e703adf068cf..7dcf3b76864aed28731727d8f78e4755
  static void
  adw_breakpoint_bin_size_allocate (GtkWidget *widget,
                                    int        width,
-@@ -409,6 +442,16 @@ adw_breakpoint_bin_size_allocate (GtkWidget *widget,
+@@ -421,6 +454,16 @@ adw_breakpoint_bin_size_allocate (GtkWidget *widget,
    if (!priv->child)
      return;
  
@@ -84,7 +84,7 @@ index b119d71d9d38ee9ac120e8b795d4e703adf068cf..7dcf3b76864aed28731727d8f78e4755
    settings = gtk_widget_get_settings (widget);
  
    /* Iterate in reverse order since we prioritize breakpoints added last */
-@@ -449,10 +492,9 @@ adw_breakpoint_bin_size_allocate (GtkWidget *widget,
+@@ -461,10 +504,9 @@ adw_breakpoint_bin_size_allocate (GtkWidget *widget,
        gtk_root_set_focus (root, focus);
    }
  
@@ -97,7 +97,7 @@ index b119d71d9d38ee9ac120e8b795d4e703adf068cf..7dcf3b76864aed28731727d8f78e4755
  
    if (priv->first_allocation) {
      priv->block_warnings = TRUE;
-@@ -468,6 +510,13 @@ adw_breakpoint_bin_size_allocate (GtkWidget *widget,
+@@ -480,6 +522,13 @@ adw_breakpoint_bin_size_allocate (GtkWidget *widget,
                                                       (GtkTickCallback) breakpoint_changed_tick_cb,
                                                       self, NULL);
    }
@@ -111,7 +111,7 @@ index b119d71d9d38ee9ac120e8b795d4e703adf068cf..7dcf3b76864aed28731727d8f78e4755
  }
  
  static void
-@@ -535,6 +584,7 @@ adw_breakpoint_bin_dispose (GObject *object)
+@@ -547,6 +596,7 @@ adw_breakpoint_bin_dispose (GObject *object)
      priv->tick_cb_id = 0;
    }
  
@@ -119,7 +119,7 @@ index b119d71d9d38ee9ac120e8b795d4e703adf068cf..7dcf3b76864aed28731727d8f78e4755
    g_clear_pointer (&priv->breakpoints, g_ptr_array_unref);
    g_clear_pointer (&priv->delayed_focus, g_array_unref);
  
-@@ -795,16 +845,17 @@ adw_breakpoint_bin_remove_breakpoint (AdwBreakpointBin *self,
+@@ -807,16 +857,17 @@ adw_breakpoint_bin_remove_breakpoint (AdwBreakpointBin *self,
  
    g_signal_handlers_disconnect_by_func (breakpoint, breakpoint_notify_condition_cb, self);
  
@@ -144,10 +144,10 @@ index b119d71d9d38ee9ac120e8b795d4e703adf068cf..7dcf3b76864aed28731727d8f78e4755
  
  /**
 diff --git a/tests/test-breakpoint-bin.c b/tests/test-breakpoint-bin.c
-index f84c372bee977138bcd520c45e3caf5dea7fa600..9fae803653ac7470683ad392a61ad17619c3706d 100644
+index 1ae33c38abe6715e25844b0f077e2b2f383e0cd1..add9718ba0241cc073877103ef2feafd9a545374 100644
 --- a/tests/test-breakpoint-bin.c
 +++ b/tests/test-breakpoint-bin.c
-@@ -146,6 +146,180 @@ test_adw_breakpoint_bin_keep_breakpoint (void)
+@@ -192,6 +192,180 @@ test_adw_breakpoint_bin_keep_breakpoint (void)
    g_assert_finalize_object (breakpoints[1]);
  }
  
@@ -328,7 +328,7 @@ index f84c372bee977138bcd520c45e3caf5dea7fa600..9fae803653ac7470683ad392a61ad176
  int
  main (int   argc,
        char *argv[])
-@@ -158,6 +332,12 @@ main (int   argc,
+@@ -206,6 +380,12 @@ main (int   argc,
    g_test_add_func ("/Adwaita/BreakpointBin/first_focus", test_adw_breakpoint_bin_first_focus);
    g_test_add_func ("/Adwaita/BreakpointBin/remove_breakpoint", test_adw_breakpoint_bin_remove_breakpoint);
    g_test_add_func ("/Adwaita/BreakpointBin/keep_breakpoint", test_adw_breakpoint_bin_keep_breakpoint);

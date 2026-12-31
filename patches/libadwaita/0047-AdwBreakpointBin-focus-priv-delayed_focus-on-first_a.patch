@@ -13,7 +13,7 @@ Forwarded: not-needed
 Applied-Upstream: main, commit:3ab780baf34821737e22a07ede65f38e5a15a8fd
 
 diff --git a/src/adw-breakpoint-bin.c b/src/adw-breakpoint-bin.c
-index c0d235cd0950ea133d469212b66e39d87a839616..c68f4b79c6d838347d336f047d0ecc4931100b4e 100644
+index c63d8ddc9345dacfa5fa975ffa3b519e377bfc9f..cd52bd565961422edac583138bb36485c00d4e66 100644
 --- a/src/adw-breakpoint-bin.c
 +++ b/src/adw-breakpoint-bin.c
 @@ -264,11 +264,23 @@ maybe_resize_tick_cb (GtkWidget        *widget,
@@ -41,10 +41,10 @@ index c0d235cd0950ea133d469212b66e39d87a839616..c68f4b79c6d838347d336f047d0ecc49
  }
  
 diff --git a/tests/test-breakpoint-bin.c b/tests/test-breakpoint-bin.c
-index bcad7fc17fa787360a4770a3b19c3778c9f3ef39..696d602b41e259eba698f8d01d9062c342c9bece 100644
+index 8bbd0a0a78a3e774ce0cb15e2fe3d655c085cd81..2b0681b7d668fd7032778e42a0cf390d3d699dc2 100644
 --- a/tests/test-breakpoint-bin.c
 +++ b/tests/test-breakpoint-bin.c
-@@ -78,6 +78,44 @@ test_adw_breakpoint_bin_keep_focus (void)
+@@ -124,6 +124,44 @@ test_adw_breakpoint_bin_nested_focus (gconstpointer data)
    gtk_window_destroy (GTK_WINDOW (window));
  }
  
@@ -89,10 +89,10 @@ index bcad7fc17fa787360a4770a3b19c3778c9f3ef39..696d602b41e259eba698f8d01d9062c3
  int
  main (int   argc,
        char *argv[])
-@@ -87,6 +125,7 @@ main (int   argc,
- 
-   g_test_add_func ("/Adwaita/BreakpointBin/child", test_adw_breakpoint_bin_child);
+@@ -135,6 +173,7 @@ main (int   argc,
    g_test_add_func ("/Adwaita/BreakpointBin/keep_focus", test_adw_breakpoint_bin_keep_focus);
+   g_test_add_data_func ("/Adwaita/BreakpointBin/nested_focus/hidden", GINT_TO_POINTER (TRUE), test_adw_breakpoint_bin_nested_focus);
+   g_test_add_data_func ("/Adwaita/BreakpointBin/nested_focus/kept", GINT_TO_POINTER (FALSE), test_adw_breakpoint_bin_nested_focus);
 +  g_test_add_func ("/Adwaita/BreakpointBin/first_focus", test_adw_breakpoint_bin_first_focus);
  
    return g_test_run ();

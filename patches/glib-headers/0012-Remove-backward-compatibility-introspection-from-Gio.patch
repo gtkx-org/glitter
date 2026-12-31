@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Emmanuele Bassi <ebassi@gnome.org>
+Date: Mon, 18 Aug 2025 17:06:48 +0100
+Subject: [PATCH] Remove backward compatibility introspection from Gio-2.0
+
+The identifiers and types in Gio-2.0 that are used for backward
+compatibility purposes in order to keep code importing Gio and using
+platform-specific API are actually breaking the platform-specific
+introspection data, because the introspection scanner favours types
+found inside dependencies as opposed to types with the same name found
+inside the current namespace.
+
+In practice, the backward compatibility hack of keeping duplicate types
+inside Gio-2.0 is effectively preventing people from using GioUnix-2.0
+and GioWin32-2.0.
+
+We cannot change the introspection scanner, because that could have
+unforeseen results across the stack.
+
+We cannot remove the symbols and bump the namespace version of Gio and
+friends to 3.0, unless we keep generating known-to-be-broken 2.0
+versions of all the namespaces. It also won't solve the issue of code
+loading Gio without specifying a version, because that always imples
+using the latest version of the namespace, which means backward
+compatibility would still need an explicit opt in.
+
+In practice, the only reasonable way forward is to break backward
+compatibility, and remove the duplicate symbols and identifiers from
+Gio-2.0, as we should have done in the first place.
+
+Fixes: #3744
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3497
+Packet: glib-gio-platform-duplicates
+Forwarded: not-needed
+Applied-Upstream: 2.86.0, commit:db96cb45ceec0b067e139ff60400d983d5ef08d1
+
+diff --git a/girepository/introspection/meson.build b/girepository/introspection/meson.build
+index 0a57bfa33f62904d0994cfe8393ea2dfb1392e13..62a2c65520b4fe8e2ba8613c22f409c52f23d0ec 100644
+--- a/girepository/introspection/meson.build
++++ b/girepository/introspection/meson.build
+@@ -236,27 +236,6 @@ gio_gir_args = [
+   '--symbol-prefix=gio',
+ ]
+ 
+-# For API compatibility reasons, Gio-2.0.gir needs to contain the platform
+-# specific APIs which are also present in the (newer) GioUnix-2.0.gir and
+-# GioWin32-2.0.gir repositories.
+-# See https://gitlab.gnome.org/GNOME/glib/-/merge_requests/3892#note_2001361
+-# These can be dropped when GIO next breaks API (i.e. with Gio-3.0.gir).
+-if host_system == 'windows'
+-  gio_gir_sources += [ gio_win32_include_headers, win32_sources ]
+-  foreach h: gio_win32_include_headers
+-    gio_gir_args += '--c-include=gio/' + fs.name(h)
+-  endforeach
+-  gio_gir_packages += 'gio-windows-2.0'
+-  gio_gir_args += '--pkg=gio-windows-2.0'
+-else
+-  gio_gir_sources += [ gio_unix_include_headers, unix_sources ]
+-  foreach h: gio_unix_include_headers
+-    gio_gir_args += '--c-include=gio/' + fs.name(h)
+-  endforeach
+-  gio_gir_packages += 'gio-unix-2.0'
+-  gio_gir_args += '--pkg=gio-unix-2.0'
+-endif
+-
+ gio_gir = gnome.generate_gir(libgio,
+   sources: gio_gir_sources,
+   namespace: 'Gio',
