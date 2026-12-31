@@ -13,6 +13,7 @@ When a popup opens, the focus-out event went to the popup too. Send it to
 the surface that has the focus.
 
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3022
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3440
 Packet: gtk-popover-close-focus-out
 Forwarded: no
 Applied-Upstream: no

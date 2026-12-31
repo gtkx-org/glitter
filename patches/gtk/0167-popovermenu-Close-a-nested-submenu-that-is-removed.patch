@@ -11,6 +11,7 @@ An item can go away while the contents leave the menu, when it is hidden
 without its action. The menu can't be found then, so stop following the
 model before the contents leave.
 
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3562
 Packet: gtk-menu-submenu-handlers
 Forwarded: no
 Applied-Upstream: no

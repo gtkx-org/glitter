@@ -15,6 +15,7 @@ do so for new and for shown columns too. Take the columns from the view of
 the column, because a row that was removed can still be alive and has no
 parent to look the view up through. Tests included.
 
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3505
 Packet: gtk-column-view-column-order
 Forwarded: no
 Applied-Upstream: no
