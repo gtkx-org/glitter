@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:28:59 +0100
+Subject: [PATCH] hover: Accept a provider that has nothing to show
+
+A hover provider that answered FALSE without an error ended the app: the
+context read the message of the missing error. With populate() in place of
+populate_async(), the missing error went to g_task_return_error(), so the
+request never finished and the popup did not open for other providers either.
+
+Treat FALSE without an error like G_IO_ERROR_NOT_SUPPORTED. Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3430
+Packet: gtksourceview-hover-nothing-to-show
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourcehovercontext.c b/gtksourceview/gtksourcehovercontext.c
+index 47ddb57c52daf0278aeddcb75e0b96e7d377d7a7..dc015c6f0cfc0596886f5104be604d9c90478b0e 100644
+--- a/gtksourceview/gtksourcehovercontext.c
++++ b/gtksourceview/gtksourcehovercontext.c
+@@ -232,7 +232,8 @@ gtk_source_hover_context_populate_cb (GObject      *object,
+ 
+ 	if (!gtk_source_hover_provider_populate_finish (provider, result, &error))
+ 	{
+-		if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
++		if (error != NULL &&
++		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
+ 		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED))
+ 		{
+ 			g_debug ("%s population failed", error->message);
+diff --git a/gtksourceview/gtksourcehoverprovider.c b/gtksourceview/gtksourcehoverprovider.c
+index 2d408ee4e82f7d22c1ebc05443bc9e9ff1516457..1323a721a2553e0fd873bd00b2a8ab1eaed6eb72 100644
+--- a/gtksourceview/gtksourcehoverprovider.c
++++ b/gtksourceview/gtksourcehoverprovider.c
+@@ -61,14 +61,17 @@ gtk_source_hover_provider_real_populate_async (GtkSourceHoverProvider *provider,
+ {
+ 	GError *error = NULL;
+ 	GTask *task;
++	gboolean ret;
+ 
+ 	task = g_task_new (provider, cancellable, callback, user_data);
+ 	g_task_set_source_tag (task, gtk_source_hover_provider_real_populate_async);
+ 
+-	if (!GTK_SOURCE_HOVER_PROVIDER_GET_IFACE (provider)->populate (provider, context, display, &error))
++	ret = GTK_SOURCE_HOVER_PROVIDER_GET_IFACE (provider)->populate (provider, context, display, &error);
++
++	if (error != NULL)
+ 		g_task_return_error (task, g_steal_pointer (&error));
+ 	else
+-		g_task_return_boolean (task, TRUE);
++		g_task_return_boolean (task, ret);
+ 
+ 	g_object_unref (task);
+ }
+diff --git a/testsuite/meson.build b/testsuite/meson.build
+index 5f9f8f4a1487cd74c0f0d3c88a6c25f61f8e0826..904fe8bbc3ea88fe5a5e27cf7fa607ff6168ac45 100644
+--- a/testsuite/meson.build
++++ b/testsuite/meson.build
+@@ -29,6 +29,7 @@ testsuite_sources = [
+   ['test-encoding'],
+   ['test-file-loader'],
+   ['test-file-saver'],
++  ['test-hover'],
+   ['test-iter'],
+   ['test-language'],
+   ['test-languagemanager'],
+diff --git a/testsuite/test-hover.c b/testsuite/test-hover.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..d7725a41999f37397c8906cb5aabb1185fef786a
+--- /dev/null
++++ b/testsuite/test-hover.c
+@@ -0,0 +1,196 @@
++/*
++ * This file is part of GtkSourceView
++ *
++ * GtkSourceView is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * GtkSourceView is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public License
++ * along with this library; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#include "config.h"
++
++#include <gtksourceview/gtksource.h>
++
++#include <gtksourceview/gtksourcehovercontext-private.h>
++
++typedef struct
++{
++	GObject  parent_instance;
++	gboolean answer;
++} TestProvider;
++
++typedef struct
++{
++	GObjectClass parent_class;
++} TestProviderClass;
++
++typedef TestProvider TestAsyncProvider;
++typedef TestProviderClass TestAsyncProviderClass;
++
++static GType test_provider_get_type       (void);
++static GType test_async_provider_get_type (void);
++
++static gboolean
++test_provider_populate (GtkSourceHoverProvider  *provider,
++                        GtkSourceHoverContext   *context,
++                        GtkSourceHoverDisplay   *display,
++                        GError                 **error)
++{
++	return ((TestProvider *)provider)->answer;
++}
++
++static void
++test_provider_iface_init (GtkSourceHoverProviderInterface *iface)
++{
++	iface->populate = test_provider_populate;
++}
++
++G_DEFINE_TYPE_WITH_CODE (TestProvider, test_provider, G_TYPE_OBJECT,
++                         G_IMPLEMENT_INTERFACE (GTK_SOURCE_TYPE_HOVER_PROVIDER, test_provider_iface_init))
++
++static void
++test_provider_class_init (TestProviderClass *klass)
++{
++}
++
++static void
++test_provider_init (TestProvider *self)
++{
++}
++
++static void
++test_async_provider_populate_async (GtkSourceHoverProvider *provider,
++                                    GtkSourceHoverContext  *context,
++                                    GtkSourceHoverDisplay  *display,
++                                    GCancellable           *cancellable,
++                                    GAsyncReadyCallback     callback,
++                                    gpointer                user_data)
++{
++	GTask *task = g_task_new (provider, cancellable, callback, user_data);
++
++	g_task_return_boolean (task, ((TestProvider *)provider)->answer);
++	g_object_unref (task);
++}
++
++static void
++test_async_provider_iface_init (GtkSourceHoverProviderInterface *iface)
++{
++	iface->populate_async = test_async_provider_populate_async;
++}
++
++G_DEFINE_TYPE_WITH_CODE (TestAsyncProvider, test_async_provider, test_provider_get_type (),
++                         G_IMPLEMENT_INTERFACE (GTK_SOURCE_TYPE_HOVER_PROVIDER, test_async_provider_iface_init))
++
++static void
++test_async_provider_class_init (TestAsyncProviderClass *klass)
++{
++}
++
++static void
++test_async_provider_init (TestAsyncProvider *self)
++{
++}
++
++static void
++add_provider (GtkSourceHoverContext *context,
++              GType                  type,
++              gboolean               answer)
++{
++	TestProvider *provider = g_object_new (type, NULL);
++
++	provider->answer = answer;
++	_gtk_source_hover_context_add_provider (context, GTK_SOURCE_HOVER_PROVIDER (provider));
++	g_object_unref (provider);
++}
++
++static void
++populate_cb (GObject      *object,
++             GAsyncResult *result,
++             gpointer      user_data)
++{
++	GAsyncResult **out = user_data;
++
++	*out = g_object_ref (result);
++}
++
++static void
++test_nothing_to_show (GType type)
++{
++	GtkWidget *view = g_object_ref_sink (gtk_source_view_new ());
++	GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++	GtkSourceHoverDisplay *display = g_object_ref_sink (g_object_new (GTK_SOURCE_TYPE_HOVER_DISPLAY, NULL));
++	GtkTextIter iter;
++
++	gtk_text_buffer_get_start_iter (buffer, &iter);
++
++	for (guint n_answers = 0; n_answers < 2; n_answers++)
++	{
++		GtkSourceHoverContext *context = _gtk_source_hover_context_new (GTK_SOURCE_VIEW (view), &iter, &iter, &iter);
++		GAsyncResult *result = NULL;
++		GError *error = NULL;
++
++		add_provider (context, type, FALSE);
++		if (n_answers > 0)
++			add_provider (context, type, TRUE);
++
++		_gtk_source_hover_context_populate_async (context, display, NULL, populate_cb, &result);
++		while (result == NULL)
++			g_main_context_iteration (NULL, TRUE);
++
++		if (n_answers > 0)
++		{
++			g_assert_true (_gtk_source_hover_context_populate_finish (context, result, &error));
++			g_assert_no_error (error);
++		}
++		else
++		{
++			g_assert_false (_gtk_source_hover_context_populate_finish (context, result, &error));
++			g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++			g_clear_error (&error);
++		}
++
++		g_object_unref (result);
++		g_assert_finalize_object (context);
++	}
++
++	g_assert_finalize_object (display);
++	g_assert_finalize_object (view);
++}
++
++static void
++test_nothing_to_show_sync (void)
++{
++	test_nothing_to_show (test_provider_get_type ());
++}
++
++static void
++test_nothing_to_show_async (void)
++{
++	test_nothing_to_show (test_async_provider_get_type ());
++}
++
++int
++main (int argc,
++      char *argv[])
++{
++	int ret;
++
++	gtk_init ();
++	gtk_source_init ();
++	g_test_init (&argc, &argv, NULL);
++	g_test_add_func ("/GtkSourceView/hover/nothing-to-show/sync", test_nothing_to_show_sync);
++	g_test_add_func ("/GtkSourceView/hover/nothing-to-show/async", test_nothing_to_show_async);
++	ret = g_test_run ();
++	gtk_source_finalize ();
++	return ret;
++}

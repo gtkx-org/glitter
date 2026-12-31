@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sergey Bugaev <bugaevc@gmail.com>
+Date: Fri, 6 Mar 2026 17:26:40 +0300
+Subject: [PATCH] fontmap: Mark get_family () as nullable
+
+Signed-off-by: Sergey Bugaev <bugaevc@gmail.com>
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3504
+Packet: pango-nullable-family
+Forwarded: not-needed
+Flatpak: not-needed
+Applied-Upstream: 1.57.1, commit:898c1885504ec5b38518e2945dfb5f8b5b159fa9
+
+diff --git a/pango/pango-fontmap.c b/pango/pango-fontmap.c
+index a07cffdee62ce0d64b43c581dcd334f4082fed8b..89d627f1f3aca0126dd807114b789c85f4d46287 100644
+--- a/pango/pango-fontmap.c
++++ b/pango/pango-fontmap.c
+@@ -495,7 +495,7 @@ pango_font_map_real_get_family (PangoFontMap *fontmap,
+  *
+  * Gets a font family by name.
+  *
+- * Returns: (transfer none): the `PangoFontFamily`
++ * Returns: (transfer none) (nullable): the `PangoFontFamily`
+  *
+  * Since: 1.46
+  */

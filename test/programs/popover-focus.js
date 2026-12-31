@@ -1,4 +1,4 @@
-// A popover that closes gives the focus back to the widget that had it.
+// A popover that closes gives the focus back to the widget that had it, and leaves the window as active as it was.
 import Gio from "gi://Gio";
 import Gtk from "gi://Gtk?version=4.0";
 import { check, drawFrames, openWindow, pressKey, run, until } from "./lib.js";
@@ -55,16 +55,36 @@ const closePopover = async (structure, way) => {
     await open(popover, parent);
     await until(() => window.get_focus()?.is_ancestor(popover), "the menu gets the focus");
 
+    const activeChanges = [];
+    window.connect("notify::is-active", () => activeChanges.push(window.is_active));
     WAYS[way](popover);
     await until(() => !popover.visible, "the menu closes");
     await drawFrames(window);
-    const label = window.get_focus()?.label ?? null;
+    const closed = { focus: window.get_focus()?.label ?? null, activeChanges: [...activeChanges] };
     for (const opened of popovers) opened.unparent();
     window.destroy();
-    return [label, focus.label];
+    return [closed, { focus: focus.label, activeChanges: [] }];
+};
+
+const closeWithoutKeyboard = async () => {
+    const opener = new Gtk.Button({ label: "opener" });
+    const window = await openWindow(opener, { keyboard: false });
+    const popover = new Gtk.Popover({ child: new Gtk.Button({ label: "inside" }) });
+    popover.set_parent(opener);
+    const activeChanges = [];
+    const handler = window.connect("notify::is-active", () => activeChanges.push(window.is_active));
+    popover.popup();
+    // Mutter closes the popover right away, because no event in the window came before it
+    await until(() => activeChanges.length > 0 && !popover.get_mapped(), "the popover opens and closes");
+    await drawFrames(window);
+    window.disconnect(handler);
+    popover.unparent();
+    window.destroy();
+    return [activeChanges, [true, false]];
 };
 
 run(async () => {
+    check("a window without the keyboard focus, active while a popover is open", ...(await closeWithoutKeyboard()));
     for (const structure of Object.keys(STRUCTURES)) {
         for (const way of Object.keys(WAYS)) {
             check(`${structure}, closed with ${way}`, ...(await closePopover(structure, way)));

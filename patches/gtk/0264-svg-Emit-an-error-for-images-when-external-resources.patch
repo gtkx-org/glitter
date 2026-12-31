@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matthias Clasen <mclasen@redhat.com>
+Date: Tue, 10 Mar 2026 13:38:19 -0400
+Subject: [PATCH] svg: Emit an error for images when external resources are off
+
+load_texture() returned NULL without an error for a file outside of the
+document when GTK_SVG_EXTERNAL_RESOURCES was not set. resolve_href_ref()
+reads the error, so loading such a document crashed. Set an error.
+
+This is a part of the upstream commit, which also adds an error code for
+features that are off. The test is Glitter's.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3741
+Packet: gtk-svg-external-resources-off
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9617
+Applied-Upstream: main, commit:879d3ee6103e7d1b5728621aa81dfd13536d99d3
+
+diff --git a/gtk/gtksvg.c b/gtk/gtksvg.c
+index 45b486867f0e1a8d41617fda223b114282541eba..c21201f597dcb58e02b54996cbcbb3af14425b69 100644
+--- a/gtk/gtksvg.c
++++ b/gtk/gtksvg.c
+@@ -1358,6 +1358,11 @@ load_texture (const char  *string,
+     {
+       texture = gdk_texture_new_from_filename (string, error);
+     }
++  else
++    {
++      g_set_error (error, GTK_SVG_ERROR, GTK_SVG_ERROR_INVALID_REFERENCE,
++                   "External resources disabled");
++    }
+ 
+   return texture;
+ }
+diff --git a/testsuite/gtk/svg.c b/testsuite/gtk/svg.c
+index 17a809bd70a7a0042ef4e3d66184203491436179..2254814fda873e6422e9e91bd820186c6184182a 100644
+--- a/testsuite/gtk/svg.c
++++ b/testsuite/gtk/svg.c
+@@ -522,6 +522,43 @@ test_state_transition_while_paused (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_external_resources_disabled (void)
++{
++  const char *data[] = {
++    "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'>"
++      "<image href='picture.png' width='9' height='9'/>"
++    "</svg>",
++    "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'>"
++      "<image width='9' height='9'>"
++        "<set attributeName='href' to='picture.png' begin='1s'/>"
++      "</image>"
++    "</svg>",
++    "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'>"
++      "<filter id='f'><feImage href='picture.png'/></filter>"
++      "<rect width='9' height='9' filter='url(#f)'/>"
++    "</svg>",
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (data); i++)
++    {
++      GtkSvg *svg;
++      GBytes *bytes;
++      unsigned int errors = 0;
++
++      svg = gtk_svg_new ();
++      gtk_svg_set_features (svg, GTK_SVG_ANIMATIONS);
++      g_signal_connect (svg, "error", G_CALLBACK (count_reference_error), &errors);
++
++      bytes = g_bytes_new_static (data[i], strlen (data[i]));
++      gtk_svg_load_from_bytes (svg, bytes);
++      g_bytes_unref (bytes);
++      g_assert_cmpuint (errors, >, 0);
++
++      g_assert_finalize_object (svg);
++    }
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -542,6 +579,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/svg/state/back-and-forth", test_state_back_and_forth);
+   g_test_add_func ("/svg/state/first-frames", test_state_first_frames);
+   g_test_add_func ("/svg/state/transition-while-paused", test_state_transition_while_paused);
++  g_test_add_func ("/svg/external-resources-disabled", test_external_resources_disabled);
+ 
+   return g_test_run ();
+ }

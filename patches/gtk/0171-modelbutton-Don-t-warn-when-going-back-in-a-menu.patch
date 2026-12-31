@@ -31,7 +31,7 @@ index 7d45a5cd567c3b650feacc227a140bb7aa1410fe..0ce112a0cbcb80e56c33343a088d94ad
                                          GTK_ACCESSIBLE_STATE_EXPANDED, FALSE,
                                          -1);
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index 2cad4b59f34680de56e4bc7708ff1f03a699493a..eaa014ec51cd6f93e8d59ce5f57dc7f2c32aeb4a 100644
+index 55625d710258c5ce826eb8a69ed7958703506036..c08592ef7942f4ec66cdef97c83778844465b2ab 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
 @@ -276,6 +276,31 @@ assert_focus_inside (GtkWidget *popover)
@@ -66,7 +66,7 @@ index 2cad4b59f34680de56e4bc7708ff1f03a699493a..eaa014ec51cd6f93e8d59ce5f57dc7f2
  /* Check that a button of a menu that something still holds
   * a reference on no longer does anything
   */
-@@ -560,6 +585,7 @@ main (int argc, char *argv[])
+@@ -640,6 +665,7 @@ main (int argc, char *argv[])
    g_test_add_func ("/popover/menu/set-model", test_set_model);
    g_test_add_func ("/popover/menu/change-old-model", test_change_old_model);
    g_test_add_func ("/popover/menu/iconic-markup", test_iconic_markup);

@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: fbrouille <150549-fbrouille@users.noreply.gitlab.gnome.org>
+Date: Wed, 21 May 2025 16:08:38 +0000
+Subject: [PATCH] gio: add nullable annotation for 'g_file_monitor_emit_event'
+
+Add the nullable annotation on the parameter 'other_file'
+and fix the description.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3504
+Packet: glib-backported-annotations
+Forwarded: not-needed
+Applied-Upstream: 2.85.1, commit:5a546d452e9efd46fbae600fd91790f322634727
+
+diff --git a/gio/gfilemonitor.c b/gio/gfilemonitor.c
+index 50d159bf6c0339ac9da8519764ef72b2b4ad5178..f05adf9d3d43b5358318e0e28216ba0afafe8c8a 100644
+--- a/gio/gfilemonitor.c
++++ b/gio/gfilemonitor.c
+@@ -280,7 +280,7 @@ g_file_monitor_set_rate_limit (GFileMonitor *monitor,
+  * g_file_monitor_emit_event:
+  * @monitor: a #GFileMonitor.
+  * @child: a #GFile.
+- * @other_file: a #GFile.
++ * @other_file: (nullable): a #GFile, or %NULL.
+  * @event_type: a set of #GFileMonitorEvent flags.
+  *
+  * Emits the #GFileMonitor::changed signal if a change

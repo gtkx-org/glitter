@@ -13,7 +13,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gdk/gdksurface.c b/gdk/gdksurface.c
-index 422dbd4bdd79b02c2d8ae956dadab832a5ee35be..c43bf05403f350bb955f42a28901710d78e3e1b5 100644
+index 61d91300748beec780cd770aa17ddf7f6c629ea5..a1f7452e5465c2415534e1d7ee0f9efc33013f51 100644
 --- a/gdk/gdksurface.c
 +++ b/gdk/gdksurface.c
 @@ -2822,6 +2822,16 @@ gdk_surface_queue_set_is_mapped (GdkSurface *surface,

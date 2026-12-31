@@ -76,7 +76,7 @@ index c0cddcb534d1284a8c763b59c3ca6a496be55b5b..c243407ff438330762c55b94062ce257
  
    if (self->action_helper)
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index 1618e65936ef2f258ea2ba33bb1f8533a9c3374f..4246cf8c8ecbbb7255faebb7494dce1bf2edc72b 100644
+index 5d6c6269d8a0f617339b2ac7b351d765170a3195..be02b5f7803a510934de1927a29b415a9bd996c1 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
 @@ -343,6 +343,60 @@ test_expanded_sliding (void)
@@ -140,7 +140,7 @@ index 1618e65936ef2f258ea2ba33bb1f8533a9c3374f..4246cf8c8ecbbb7255faebb7494dce1b
  /* Check that a button of a menu that something still holds
   * a reference on no longer does anything
   */
-@@ -629,6 +683,9 @@ main (int argc, char *argv[])
+@@ -709,6 +763,9 @@ main (int argc, char *argv[])
    g_test_add_func ("/popover/menu/iconic-markup", test_iconic_markup);
    g_test_add_func ("/popover/menu/leave-visible-submenu", test_leave_visible_submenu);
    g_test_add_func ("/popover/menu/expanded/sliding", test_expanded_sliding);

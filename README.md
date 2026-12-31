@@ -101,7 +101,7 @@ End the message of every commit with these fields, which follow [DEP-3](https://
 | `Packet` | the folder that holds the reproduction and the upstream draft |
 | `Bug` | the upstream issue, if there is one |
 | `Forwarded` | the upstream merge request, `no`, or `not-needed` for a patch that only Glitter needs |
-| `Flatpak` | `not-needed` for a patch that a library in `/app` does not need because `glitter.node` does not load it, so the modules for a Flatpak leave it out |
+| `Flatpak` | `not-needed` for a patch that a library in `/app` does not need, because `glitter.node` does not load it or its release has the change, so the modules for a Flatpak leave it out |
 | `Applied-Upstream` | `no`, or the release or branch and the commit |
 
 To patch another library, add its `git` repository and `tag` to `sources.json`.

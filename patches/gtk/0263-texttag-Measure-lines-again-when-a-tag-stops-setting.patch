@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:34:28 +0100
+Subject: [PATCH] texttag: Measure lines again when a tag stops setting a
+ property
+
+Turning off line-height-set, or one of the set properties of the font, only
+redrew the text. The lines kept the height that the tag had given them until
+something else invalidated them.
+
+Report a change of size, as the setters of the values do.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3553
+Packet: gtk-text-tag-line-height-set
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktexttag.c b/gtk/gtktexttag.c
+index 18bbaac9d1a30654ae8ffef5410ceb982f148a3c..877dae4818ef1fbb3225e4832116cc7e3a3c520e 100644
+--- a/gtk/gtktexttag.c
++++ b/gtk/gtktexttag.c
+@@ -1921,6 +1921,7 @@ gtk_text_tag_set_property (GObject      *object,
+ 					       get_property_font_set_mask (prop_id));
+ 	  notify_fields_changed (G_OBJECT (text_tag), changed_mask);
+ 	}
++      size_changed = TRUE;
+       break;
+ 
+     case PROP_SCALE_SET:
+@@ -1945,6 +1946,7 @@ gtk_text_tag_set_property (GObject      *object,
+ 
+     case PROP_LINE_HEIGHT_SET:
+       priv->line_height_set = g_value_get_boolean (value);
++      size_changed = TRUE;
+       break;
+ 
+     case PROP_EDITABLE_SET:
+diff --git a/testsuite/gtk/textview.c b/testsuite/gtk/textview.c
+index 5d741e9044b3ea3452aa8c43d4e13ab2cae090a1..399cb997d588c0ab03ee55dd50f4d9ba14bd7cf3 100644
+--- a/testsuite/gtk/textview.c
++++ b/testsuite/gtk/textview.c
+@@ -606,6 +606,46 @@ test_css_color (gconstpointer data)
+   g_free (css);
+ }
+ 
++typedef struct
++{
++  const char *set_property;
++  const char *property;
++  double value;
++} TagPropertyTest;
++
++/* The lines are measured again when a tag no longer sets a property */
++static void
++test_tag_property_off (gconstpointer data)
++{
++  const TagPropertyTest *test = data;
++  GtkWidget *window, *view;
++  GtkTextBuffer *buffer;
++  GtkTextTag *tag;
++  GtkTextIter start, end;
++  int height, tagged_height, height_after;
++
++  view = gtk_text_view_new ();
++  window = create_window_with_text (view);
++  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (view);
++  gtk_text_buffer_get_bounds (buffer, &start, &end);
++  gtk_text_view_get_line_yrange (GTK_TEXT_VIEW (view), &start, NULL, &height);
++
++  tag = gtk_text_buffer_create_tag (buffer, NULL, test->property, test->value, NULL);
++  gtk_text_buffer_apply_tag (buffer, tag, &start, &end);
++  gtk_test_widget_wait_for_draw (view);
++  gtk_text_view_get_line_yrange (GTK_TEXT_VIEW (view), &start, NULL, &tagged_height);
++  g_assert_cmpint (tagged_height, >, height);
++
++  g_object_set (tag, test->set_property, FALSE, NULL);
++  gtk_test_widget_wait_for_draw (view);
++  gtk_text_view_get_line_yrange (GTK_TEXT_VIEW (view), &start, NULL, &height_after);
++  g_assert_cmpint (height_after, ==, height);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static double
+ get_child_y (GtkWidget *child)
+ {
+@@ -771,6 +811,10 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/textview/css-color/initial", "white", test_css_color);
+   g_test_add_data_func ("/textview/css-color/other", "yellow", test_css_color);
+   g_test_add_func ("/textview/child-place-after-layout", test_child_place_after_layout);
++  g_test_add_data_func ("/textview/tag-property-off/line-height",
++                        &(TagPropertyTest) { "line-height-set", "line-height", 3 }, test_tag_property_off);
++  g_test_add_data_func ("/textview/tag-property-off/size",
++                        &(TagPropertyTest) { "size-set", "size-points", 40 }, test_tag_property_off);
+   g_test_add_func ("/textview/transparent-tag", test_transparent_tag);
+   g_test_add_func ("/textview/iter-location/after-invisible-text", test_iter_location_after_invisible_text);
+ 

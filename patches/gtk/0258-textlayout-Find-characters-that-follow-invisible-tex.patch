@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:28:10 +0100
+Subject: [PATCH] textlayout: Find characters that follow invisible text
+
+gtk_text_layout_get_iter_location() looked a character up in the Pango
+layout of its line by its index in the buffer, which counts invisible
+text. The layout only has the visible text, so the location was that of
+a character further on, or an empty rectangle past the end.
+
+Use the index in the layout, as the cursor does. It also counts the
+preedit text.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3740
+Packet: gtk-iter-location-after-invisible-text
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextlayout.c b/gtk/gtktextlayout.c
+index 25051cc71ea150c96d1ca768dcc917a649d08c5f..c004b10c8f3002aec86e88e363c5c9aef9d2558f 100644
+--- a/gtk/gtktextlayout.c
++++ b/gtk/gtktextlayout.c
+@@ -2961,7 +2961,7 @@ gtk_text_layout_get_iter_location (GtkTextLayout     *layout,
+ 
+   x_offset = display->x_offset * PANGO_SCALE;
+ 
+-  byte_index = gtk_text_iter_get_line_index (iter);
++  byte_index = line_display_iter_to_index (layout, display, iter);
+ 
+   pango_layout_index_to_pos (display->layout, byte_index, &pango_rect);
+ 
+diff --git a/testsuite/gtk/textview.c b/testsuite/gtk/textview.c
+index 78451382740e6fea42f10d4b2013718a93f33d13..568525b1e1eca161a6ec827ea066af6cab7b4bfe 100644
+--- a/testsuite/gtk/textview.c
++++ b/testsuite/gtk/textview.c
+@@ -606,6 +606,44 @@ test_css_color (gconstpointer data)
+   g_free (css);
+ }
+ 
++static void
++test_iter_location_after_invisible_text (void)
++{
++  GtkWidget *window, *view;
++  GtkTextBuffer *buffer;
++  GtkTextIter start, end;
++
++  view = gtk_text_view_new ();
++  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  gtk_text_buffer_set_text (buffer, "## Heading", -1);
++  gtk_text_buffer_create_tag (buffer, "hidden", "invisible", TRUE, NULL);
++  gtk_text_buffer_get_iter_at_offset (buffer, &start, 0);
++  gtk_text_buffer_get_iter_at_offset (buffer, &end, 3);
++  gtk_text_buffer_apply_tag_by_name (buffer, "hidden", &start, &end);
++
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 300);
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (view);
++
++  for (int i = 3; i < 10; i++)
++    {
++      GtkTextIter iter;
++      GdkRectangle location, cursor;
++
++      gtk_text_buffer_get_iter_at_offset (buffer, &iter, i);
++      gtk_text_view_get_iter_location (GTK_TEXT_VIEW (view), &iter, &location);
++      gtk_text_view_get_cursor_locations (GTK_TEXT_VIEW (view), &iter, &cursor, NULL);
++
++      g_assert_cmpint (ABS (location.x - cursor.x), <=, 1);
++      g_assert_cmpint (location.width, >, 0);
++      g_assert_cmpint (location.height, >, 0);
++    }
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -623,6 +661,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/textview/symbolic-paintable", test_symbolic_paintable);
+   g_test_add_data_func ("/textview/css-color/initial", "white", test_css_color);
+   g_test_add_data_func ("/textview/css-color/other", "yellow", test_css_color);
++  g_test_add_func ("/textview/iter-location/after-invisible-text", test_iter_location_after_invisible_text);
+ 
+   return g_test_run ();
+ }

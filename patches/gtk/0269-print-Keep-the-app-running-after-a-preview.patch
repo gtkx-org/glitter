@@ -1,0 +1,182 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:26:46 +0100
+Subject: [PATCH] print: Keep the app running after a preview
+
+Without the Print portal, an assertion of Cairo has ended the app since
+67bba902e7, after the preview had opened in the viewer.
+
+Leave the surface of the preview to preview_print_idle_done().
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3568
+Packet: gtk-print-preview-without-portal
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8640
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/print/gtkprintoperation-unix.c b/gtk/print/gtkprintoperation-unix.c
+index 57194e113fa026f8ba34d6e0f90f20f169f2e012..a82195f6728325cc7b4a045dc53a2456fdcc35d9 100644
+--- a/gtk/print/gtkprintoperation-unix.c
++++ b/gtk/print/gtkprintoperation-unix.c
+@@ -274,8 +274,6 @@ gtk_print_operation_unix_launch_preview (GtkPrintOperation *op,
+   int fd;
+   gboolean retval;
+ 
+-  cairo_surface_destroy (surface);
+-
+   if (parent)
+     display = gtk_widget_get_display (GTK_WIDGET (parent));
+   else
+diff --git a/gtk/print/gtkprintoperation.c b/gtk/print/gtkprintoperation.c
+index b86b7c303fad82edffde32d0e4c0ede6364b2d05..1ddb5b96350ef486f8117b326d5ffc31dec999bf 100644
+--- a/gtk/print/gtkprintoperation.c
++++ b/gtk/print/gtkprintoperation.c
+@@ -543,18 +543,11 @@ preview_print_idle_done (gpointer data)
+ 
+   cairo_surface_finish (pop->surface);
+ 
+-  if (op->priv->status == GTK_PRINT_STATUS_FINISHED_ABORTED)
+-    {
+-      cairo_surface_destroy (pop->surface);
+-    }
+-  else
+-    {
+-      /* Surface is destroyed in launch_preview */
+-      _gtk_print_operation_platform_backend_launch_preview (op,
+-							    pop->surface,
+-							    pop->parent,
+-							    pop->filename);
+-    }
++  if (op->priv->status != GTK_PRINT_STATUS_FINISHED_ABORTED)
++    _gtk_print_operation_platform_backend_launch_preview (op,
++                                                          pop->surface,
++                                                          pop->parent,
++                                                          pop->filename);
+ 
+   g_free (pop->filename);
+ 
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 25969124a0cd1ade132fdc16c1f6d02059fb5762..9d6222d268666172927a0a97e8967c86cc7f3394 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -116,6 +116,12 @@ if x11_enabled
+   ]
+ endif
+ 
++if os_unix
++  tests += [
++    { 'name': 'printoperation' },
++  ]
++endif
++
+ # Tests that test private apis and therefore are linked against libgtk-4.a
+ internal_tests = [
+   {
+diff --git a/testsuite/gtk/printoperation.c b/testsuite/gtk/printoperation.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..356c83b48e8b753802d9dc744c7029b199fc59fb
+--- /dev/null
++++ b/testsuite/gtk/printoperation.c
+@@ -0,0 +1,102 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <gtk/gtk.h>
++
++typedef struct
++{
++  int                     cancel_page;
++  int                     n_pages;
++  gboolean                done;
++  GtkPrintOperationResult result;
++} Preview;
++
++static void
++draw_page (GtkPrintOperation *operation,
++           GtkPrintContext   *context,
++           int                page_nr,
++           Preview           *preview)
++{
++  cairo_rectangle (gtk_print_context_get_cairo_context (context), 10, 10, 50, 50);
++  cairo_fill (gtk_print_context_get_cairo_context (context));
++  preview->n_pages++;
++
++  if (page_nr == preview->cancel_page)
++    gtk_print_operation_cancel (operation);
++}
++
++static void
++preview_done (GtkPrintOperation       *operation,
++              GtkPrintOperationResult  result,
++              Preview                 *preview)
++{
++  preview->result = result;
++  preview->done = TRUE;
++}
++
++static void
++run_preview (Preview *preview)
++{
++  GtkPrintOperation *operation;
++  GtkPrintOperationResult result;
++  GError *error = NULL;
++
++  operation = gtk_print_operation_new ();
++  gtk_print_operation_set_allow_async (operation, TRUE);
++  gtk_print_operation_set_n_pages (operation, 2);
++  g_signal_connect (operation, "draw-page", G_CALLBACK (draw_page), preview);
++  g_signal_connect (operation, "done", G_CALLBACK (preview_done), preview);
++
++  result = gtk_print_operation_run (operation, GTK_PRINT_OPERATION_ACTION_PREVIEW, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpint (result, ==, GTK_PRINT_OPERATION_RESULT_IN_PROGRESS);
++
++  while (!preview->done)
++    g_main_context_iteration (NULL, TRUE);
++  while (g_main_context_iteration (NULL, FALSE));
++
++  g_assert_finalize_object (operation);
++}
++
++static void
++test_preview (void)
++{
++  Preview finished = { .cancel_page = -1 };
++  Preview cancelled = { .cancel_page = 0 };
++
++  /* Takes the place of the viewer, which removes both files when it closes */
++  g_object_set (gtk_settings_get_default (),
++                "gtk-print-preview-command", "rm -f %f %s",
++                NULL);
++
++  run_preview (&finished);
++  g_assert_cmpint (finished.result, ==, GTK_PRINT_OPERATION_RESULT_APPLY);
++  g_assert_cmpint (finished.n_pages, ==, 2);
++
++  run_preview (&cancelled);
++  g_assert_cmpint (cancelled.result, ==, GTK_PRINT_OPERATION_RESULT_CANCEL);
++  g_assert_cmpint (cancelled.n_pages, ==, 1);
++}
++
++int
++main (int argc, char *argv[])
++{
++  g_setenv ("GDK_DEBUG", "no-portals", TRUE);
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_func ("/printoperation/preview", test_preview);
++
++  return g_test_run ();
++}

@@ -14,7 +14,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/src/adw-breakpoint-bin.c b/src/adw-breakpoint-bin.c
-index c68f4b79c6d838347d336f047d0ecc4931100b4e..ac6a2c9c2452aba6c8d6224fc03ce0ee92ea5b24 100644
+index cd52bd565961422edac583138bb36485c00d4e66..4be0fd6683301fb958df667977634dc28310f597 100644
 --- a/src/adw-breakpoint-bin.c
 +++ b/src/adw-breakpoint-bin.c
 @@ -264,23 +264,11 @@ maybe_resize_tick_cb (GtkWidget        *widget,
@@ -41,7 +41,7 @@ index c68f4b79c6d838347d336f047d0ecc4931100b4e..ac6a2c9c2452aba6c8d6224fc03ce0ee
    return G_SOURCE_REMOVE;
  }
  
-@@ -500,7 +488,7 @@ adw_breakpoint_bin_focus (GtkWidget        *widget,
+@@ -512,7 +500,7 @@ adw_breakpoint_bin_focus (GtkWidget        *widget,
    AdwBreakpointBin *self = ADW_BREAKPOINT_BIN (widget);
    AdwBreakpointBinPrivate *priv = adw_breakpoint_bin_get_instance_private (self);
  
@@ -50,7 +50,7 @@ index c68f4b79c6d838347d336f047d0ecc4931100b4e..ac6a2c9c2452aba6c8d6224fc03ce0ee
      DelayedFocus focus;
  
      focus.grab_focus = FALSE;
-@@ -520,7 +508,7 @@ adw_breakpoint_bin_grab_focus (GtkWidget *widget)
+@@ -532,7 +520,7 @@ adw_breakpoint_bin_grab_focus (GtkWidget *widget)
    AdwBreakpointBin *self = ADW_BREAKPOINT_BIN (widget);
    AdwBreakpointBinPrivate *priv = adw_breakpoint_bin_get_instance_private (self);
  
@@ -60,10 +60,10 @@ index c68f4b79c6d838347d336f047d0ecc4931100b4e..ac6a2c9c2452aba6c8d6224fc03ce0ee
  
      focus.grab_focus = TRUE;
 diff --git a/tests/test-breakpoint-bin.c b/tests/test-breakpoint-bin.c
-index 696d602b41e259eba698f8d01d9062c342c9bece..ee948f24656752798177f32dd7690ff0935b8b3e 100644
+index 2b0681b7d668fd7032778e42a0cf390d3d699dc2..7b148c456f029fb10e97788587c4cedf119a60af 100644
 --- a/tests/test-breakpoint-bin.c
 +++ b/tests/test-breakpoint-bin.c
-@@ -103,14 +103,8 @@ test_adw_breakpoint_bin_first_focus (void)
+@@ -149,14 +149,8 @@ test_adw_breakpoint_bin_first_focus (void)
    AdwBreakpointBin *bin = ADW_BREAKPOINT_BIN (adw_breakpoint_bin_new ());
    GtkWidget *window =
      present_with_breakpoint (bin, adw_breakpoint_new (adw_breakpoint_condition_parse ("min-width: 1px")));

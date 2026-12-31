@@ -1,0 +1,331 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:23:57 +0100
+Subject: [PATCH] textview, text: Keep the cursor that the application sets
+
+Mapping a text view replaced its pointer cursor with "text", which it already
+has since it was created. After typing, the text view and GtkText showed
+"text" instead of the cursor they had hidden, and GtkText set it at every
+change of its state. An editor that shows a hand over links lost it. Give back
+the cursor that was there, unless another was set in the meantime.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3815
+Packet: gtk-text-view-keep-pointer-cursor
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktext.c b/gtk/gtktext.c
+index eaa9c81275e6dd82cc6ae53457e46d7b6b3de6b7..b9700397bc1dc126d25b9166440c23b14b8e99a3 100644
+--- a/gtk/gtktext.c
++++ b/gtk/gtktext.c
+@@ -261,6 +261,8 @@ struct _GtkTextPrivate
+   int           scroll_offset;
+   int           width_chars;
+   int           max_width_chars;
++  GdkCursor    *unobscured_cursor;
++  GdkCursor    *obscured_cursor;
+   guint32       obscured_cursor_timestamp;
+ 
+   gunichar      invisible_char;
+@@ -600,7 +602,7 @@ static void         gtk_text_get_scroll_limits        (GtkText        *self,
+                                                        int            *min_offset,
+                                                        int            *max_offset);
+ static GtkEntryBuffer *get_buffer                      (GtkText       *self);
+-static void         set_text_cursor                    (GtkWidget     *widget);
++static void         gtk_text_unobscure_mouse_cursor    (GtkText       *self);
+ static void         update_placeholder_visibility      (GtkText       *self);
+ 
+ static void         buffer_connect_signals             (GtkText       *self);
+@@ -2153,7 +2155,7 @@ gtk_text_init (GtkText *self)
+       g_object_unref (priv->undershoot_node[i]);
+     }
+ 
+-  set_text_cursor (GTK_WIDGET (self));
++  gtk_widget_set_cursor_from_name (GTK_WIDGET (self), "text");
+ }
+ 
+ static void
+@@ -2212,6 +2214,8 @@ gtk_text_finalize (GObject *object)
+   g_clear_object (&priv->cached_layout);
+   g_clear_object (&priv->im_context);
+   g_free (priv->im_module);
++  g_clear_object (&priv->unobscured_cursor);
++  g_clear_object (&priv->obscured_cursor);
+ 
+   if (priv->tabs)
+     pango_tab_array_free (priv->tabs);
+@@ -3170,10 +3174,7 @@ gtk_text_motion_controller_motion (GtkEventControllerMotion *controller,
+ 
+   if (priv->mouse_cursor_obscured &&
+       gdk_device_get_timestamp (device) != priv->obscured_cursor_timestamp)
+-    {
+-      set_text_cursor (GTK_WIDGET (self));
+-      priv->mouse_cursor_obscured = FALSE;
+-    }
++    gtk_text_unobscure_mouse_cursor (self);
+ }
+ 
+ static void
+@@ -3220,11 +3221,7 @@ gtk_text_drag_gesture_update (GtkGestureDrag *gesture,
+   sequence = gtk_gesture_single_get_current_sequence (GTK_GESTURE_SINGLE (gesture));
+   event = gtk_gesture_get_last_event (GTK_GESTURE (gesture), sequence);
+ 
+-  if (priv->mouse_cursor_obscured)
+-    {
+-      set_text_cursor (widget);
+-      priv->mouse_cursor_obscured = FALSE;
+-    }
++  gtk_text_unobscure_mouse_cursor (self);
+ 
+   if (priv->select_lines)
+     return;
+@@ -3407,7 +3404,9 @@ gtk_text_obscure_mouse_cursor (GtkText *self)
+   if (priv->mouse_cursor_obscured)
+     return;
+ 
++  g_set_object (&priv->unobscured_cursor, gtk_widget_get_cursor (GTK_WIDGET (self)));
+   gtk_widget_set_cursor_from_name (GTK_WIDGET (self), "none");
++  g_set_object (&priv->obscured_cursor, gtk_widget_get_cursor (GTK_WIDGET (self)));
+ 
+   display = gtk_widget_get_display (GTK_WIDGET (self));
+   seat = gdk_display_get_default_seat (display);
+@@ -3417,6 +3416,23 @@ gtk_text_obscure_mouse_cursor (GtkText *self)
+   priv->mouse_cursor_obscured = TRUE;
+ }
+ 
++static void
++gtk_text_unobscure_mouse_cursor (GtkText *self)
++{
++  GtkTextPrivate *priv = gtk_text_get_instance_private (self);
++
++  if (!priv->mouse_cursor_obscured)
++    return;
++
++  /* Keep a cursor that was set in the meantime */
++  if (gtk_widget_get_cursor (GTK_WIDGET (self)) == priv->obscured_cursor)
++    gtk_widget_set_cursor (GTK_WIDGET (self), priv->unobscured_cursor);
++
++  g_clear_object (&priv->unobscured_cursor);
++  g_clear_object (&priv->obscured_cursor);
++  priv->mouse_cursor_obscured = FALSE;
++}
++
+ static gboolean
+ gtk_text_key_controller_key_pressed (GtkEventControllerKey *controller,
+                                       guint                  keyval,
+@@ -3562,11 +3578,7 @@ gtk_text_state_flags_changed (GtkWidget     *widget,
+ 
+   state = gtk_widget_get_state_flags (GTK_WIDGET (self));
+ 
+-  if (gtk_widget_get_realized (widget))
+-    {
+-      set_text_cursor (widget);
+-      priv->mouse_cursor_obscured = FALSE;
+-    }
++  gtk_text_unobscure_mouse_cursor (self);
+ 
+   if (!gtk_widget_is_sensitive (widget))
+     {
+@@ -7300,12 +7312,6 @@ gtk_text_insert_emoji (GtkText *self)
+   gtk_popover_popup (GTK_POPOVER (chooser));
+ }
+ 
+-static void
+-set_text_cursor (GtkWidget *widget)
+-{
+-  gtk_widget_set_cursor_from_name (widget, "text");
+-}
+-
+ GtkEventController *
+ gtk_text_get_key_controller (GtkText *self)
+ {
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 0c71009affed5f698607ba0b65c9c73a04508bdd..a3ac347d5d3f557757d4b96779c236f24ba12d86 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -313,6 +313,8 @@ struct _GtkTextViewPrivate
+ 
+   int indent;
+ 
++  GdkCursor *unobscured_cursor;
++  GdkCursor *obscured_cursor;
+   guint32 obscured_cursor_timestamp;
+ 
+   gint64 handle_place_time;
+@@ -443,7 +445,6 @@ static void gtk_text_view_size_allocate        (GtkWidget           *widget,
+                                                 int                  baseline);
+ static void gtk_text_view_realize              (GtkWidget           *widget);
+ static void gtk_text_view_unrealize            (GtkWidget           *widget);
+-static void gtk_text_view_map                  (GtkWidget           *widget);
+ static void gtk_text_view_css_changed          (GtkWidget           *widget,
+                                                 GtkCssStyleChange   *change);
+ static void gtk_text_view_direction_changed    (GtkWidget        *widget,
+@@ -920,7 +921,6 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
+ 
+   widget_class->realize = gtk_text_view_realize;
+   widget_class->unrealize = gtk_text_view_unrealize;
+-  widget_class->map = gtk_text_view_map;
+   widget_class->css_changed = gtk_text_view_css_changed;
+   widget_class->direction_changed = gtk_text_view_direction_changed;
+   widget_class->system_setting_changed = gtk_text_view_system_setting_changed;
+@@ -4257,6 +4257,9 @@ gtk_text_view_finalize (GObject *object)
+ 
+   g_free (priv->im_module);
+ 
++  g_clear_object (&priv->unobscured_cursor);
++  g_clear_object (&priv->obscured_cursor);
++
+   g_clear_pointer (&priv->popup_menu, gtk_widget_unparent);
+   g_clear_object (&priv->extra_menu);
+ 
+@@ -5302,14 +5305,6 @@ gtk_text_view_unrealize (GtkWidget *widget)
+   GTK_WIDGET_CLASS (gtk_text_view_parent_class)->unrealize (widget);
+ }
+ 
+-static void
+-gtk_text_view_map (GtkWidget *widget)
+-{
+-  gtk_widget_set_cursor_from_name (widget, "text");
+-
+-  GTK_WIDGET_CLASS (gtk_text_view_parent_class)->map (widget);
+-}
+-
+ static void
+ gtk_text_view_css_changed (GtkWidget         *widget,
+                            GtkCssStyleChange *change)
+@@ -5425,23 +5420,36 @@ static void
+ gtk_text_view_obscure_mouse_cursor (GtkTextView *text_view,
+                                     guint32      timestamp)
+ {
+-  if (text_view->priv->mouse_cursor_obscured)
++  GtkTextViewPrivate *priv = text_view->priv;
++  GtkWidget *widget = GTK_WIDGET (text_view);
++
++  if (priv->mouse_cursor_obscured)
+     return;
+ 
+-  gtk_widget_set_cursor_from_name (GTK_WIDGET (text_view), "none");
++  g_set_object (&priv->unobscured_cursor, gtk_widget_get_cursor (widget));
++  gtk_widget_set_cursor_from_name (widget, "none");
++  g_set_object (&priv->obscured_cursor, gtk_widget_get_cursor (widget));
+ 
+-  text_view->priv->obscured_cursor_timestamp = timestamp;
+-  text_view->priv->mouse_cursor_obscured = TRUE;
++  priv->obscured_cursor_timestamp = timestamp;
++  priv->mouse_cursor_obscured = TRUE;
+ }
+ 
+ static void
+ gtk_text_view_unobscure_mouse_cursor (GtkTextView *text_view, guint32 timestamp)
+ {
+-  if (text_view->priv->mouse_cursor_obscured &&
+-      timestamp > text_view->priv->obscured_cursor_timestamp)
++  GtkTextViewPrivate *priv = text_view->priv;
++  GtkWidget *widget = GTK_WIDGET (text_view);
++
++  if (priv->mouse_cursor_obscured &&
++      timestamp > priv->obscured_cursor_timestamp)
+     {
+-      gtk_widget_set_cursor_from_name (GTK_WIDGET (text_view), "text");
+-      text_view->priv->mouse_cursor_obscured = FALSE;
++      /* Keep a cursor that was set in the meantime */
++      if (gtk_widget_get_cursor (widget) == priv->obscured_cursor)
++        gtk_widget_set_cursor (widget, priv->unobscured_cursor);
++
++      g_clear_object (&priv->unobscured_cursor);
++      g_clear_object (&priv->obscured_cursor);
++      priv->mouse_cursor_obscured = FALSE;
+     }
+ }
+ 
+diff --git a/testsuite/gtk/imcontext.c b/testsuite/gtk/imcontext.c
+index ff487f602faffead2b8bf0896a59d4919ca40280..3edb6df43787c64acccc71987a00edb241c4e00f 100644
+--- a/testsuite/gtk/imcontext.c
++++ b/testsuite/gtk/imcontext.c
+@@ -2,6 +2,7 @@
+ #include <locale.h>
+ 
+ #include "gdk/gdkeventsprivate.h"
++#include "../gtk/gtkprivate.h"
+ #include "../gtk/gtktextprivate.h"
+ #include "../gtk/gtktextviewprivate.h"
+ 
+@@ -1059,6 +1060,69 @@ test_wayland_textview_unrealize (void)
+ }
+ #endif
+ 
++static void
++assert_cursor (GtkWidget  *widget,
++               const char *name)
++{
++  g_assert_cmpstr (gdk_cursor_get_name (gtk_widget_get_cursor (widget)), ==, name);
++}
++
++static void
++move_pointer (GtkWidget *window,
++              double     x,
++              double     y)
++{
++  GdkSurface *surface = gtk_native_get_surface (GTK_NATIVE (window));
++  GdkDevice *device = gdk_seat_get_pointer (gdk_display_get_default_seat (gtk_widget_get_display (window)));
++  guint32 time = gdk_device_get_timestamp (device) + 1000;
++  GdkEvent *event;
++
++  event = gdk_motion_event_new (surface, device, NULL, time, 0, x, y, NULL);
++  gtk_main_do_event (event);
++  gdk_event_unref (event);
++}
++
++/* Typing hides the pointer until it moves. The application's cursor returns then. */
++static void
++test_typing_keeps_cursor (gconstpointer data)
++{
++  GtkWidget *window, *widget;
++  GtkEventController *controller;
++  GtkIMContext *context;
++
++  widget = g_object_new (GPOINTER_TO_SIZE (data), NULL);
++  assert_cursor (widget, "text");
++  gtk_widget_set_cursor_from_name (widget, "pointer");
++
++  if (GTK_IS_TEXT (widget))
++    controller = gtk_text_get_key_controller (GTK_TEXT (widget));
++  else
++    controller = gtk_text_view_get_key_controller (GTK_TEXT_VIEW (widget));
++  context = gtk_event_controller_key_get_im_context (GTK_EVENT_CONTROLLER_KEY (controller));
++
++  window = gtk_window_new ();
++  gtk_window_set_decorated (GTK_WINDOW (window), FALSE);
++  gtk_window_set_default_size (GTK_WINDOW (window), 200, 200);
++  gtk_window_set_child (GTK_WINDOW (window), widget);
++  present_and_wait (window);
++  assert_cursor (widget, "pointer");
++
++  move_pointer (window, 100, 100);
++  g_signal_emit_by_name (context, "commit", "a");
++  assert_cursor (widget, "none");
++  move_pointer (window, 110, 110);
++  assert_cursor (widget, "pointer");
++
++  /* A cursor set while the pointer is hidden stays */
++  g_signal_emit_by_name (context, "commit", "b");
++  assert_cursor (widget, "none");
++  gtk_widget_set_cursor_from_name (widget, "crosshair");
++  move_pointer (window, 120, 120);
++  assert_cursor (widget, "crosshair");
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1073,6 +1137,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/im-context/text-commit-closes-window", test_text_commit_closes_window);
+   g_test_add_func ("/im-context/textview-commit-closes-window", test_textview_commit_closes_window);
+   g_test_add_func ("/im-context/text-delete-surrounding-limits", test_text_delete_surrounding_limits);
++  g_test_add_data_func ("/im-context/typing-keeps-cursor/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_typing_keeps_cursor);
++  g_test_add_data_func ("/im-context/typing-keeps-cursor/textview", GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_typing_keeps_cursor);
+   g_test_add_func ("/im-context/simple/key-drops-context", test_simple_key_drops_context);
+   g_test_add_func ("/im-context/simple/reset-drops-context", test_simple_reset_drops_context);
+ #ifdef GDK_WINDOWING_WAYLAND

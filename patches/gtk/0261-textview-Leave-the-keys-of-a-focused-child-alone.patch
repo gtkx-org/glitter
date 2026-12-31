@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:33:25 +0100
+Subject: [PATCH] textview: Leave the keys of a focused child alone
+
+The key controller of the text view, with its input method, also ran for the
+keys that a focused child had not handled. Tab in an entry at a child anchor
+inserted a tab into the text, and a letter pressed on a button appeared there.
+The input method was also enabled while a child had the focus.
+
+Skip the events of children in the controller, and give the input method the
+focus of the text view itself. The controller stays in the bubble phase, so
+that key controllers of the application still run before it.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3509
+Packet: gtk-text-view-keys-of-focused-child
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkeventcontroller.c b/gtk/gtkeventcontroller.c
+index 741e07eec291479206ed177f352499fbbd677c06..c1c35220478d63cca228922dedfb8b5c562da7f0 100644
+--- a/gtk/gtkeventcontroller.c
++++ b/gtk/gtkeventcontroller.c
+@@ -66,6 +66,7 @@ struct _GtkEventControllerPrivate
+   GtkWidget *target;
+   GdkEvent *event;
+   unsigned int name_is_static : 1;
++  unsigned int skip_children : 1;
+ };
+ 
+ G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE (GtkEventController, gtk_event_controller, G_TYPE_OBJECT)
+@@ -302,6 +303,9 @@ gtk_event_controller_filter_event (GtkEventController *controller,
+       !same_native (priv->widget, target))
+     return TRUE;
+ 
++  if (priv->skip_children && target != priv->widget)
++    return TRUE;
++
+   controller_class = GTK_EVENT_CONTROLLER_GET_CLASS (controller);
+ 
+   return controller_class->filter_event (controller, event);
+@@ -620,6 +624,24 @@ gtk_event_controller_set_static_name (GtkEventController *controller,
+   priv->name_is_static = TRUE;
+ }
+ 
++/*< private >
++ * gtk_event_controller_set_skip_children:
++ * @controller: a `GtkEventController`
++ * @skip_children: whether to skip the events of children
++ *
++ * Sets whether the controller handles only the events whose target is its
++ * widget. %GTK_PHASE_TARGET does that too, but runs the controller before
++ * those that the application adds for the bubble phase.
++ */
++void
++gtk_event_controller_set_skip_children (GtkEventController *controller,
++                                        gboolean            skip_children)
++{
++  GtkEventControllerPrivate *priv = gtk_event_controller_get_instance_private (controller);
++
++  priv->skip_children = skip_children;
++}
++
+ GtkWidget *
+ gtk_event_controller_get_target (GtkEventController *controller)
+ {
+diff --git a/gtk/gtkeventcontrollerprivate.h b/gtk/gtkeventcontrollerprivate.h
+index b9b83082c600f7615c0f1311236dcd7e0ef05de5..910c8ffa639b42606139cf29c0b92f62c5e6bc93 100644
+--- a/gtk/gtkeventcontrollerprivate.h
++++ b/gtk/gtkeventcontrollerprivate.h
+@@ -118,6 +118,8 @@ struct _GtkEventControllerClass
+ 
+ GtkWidget * gtk_event_controller_get_target (GtkEventController *controller);
+ 
++void       gtk_event_controller_set_skip_children (GtkEventController *controller,
++                                                   gboolean            skip_children);
+ 
+ gboolean   gtk_event_controller_handle_event   (GtkEventController *controller,
+                                                 GdkEvent           *event,
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 23399bff375ca2aebc9fc73fa29fd569f3804e35..2201d14504eccc4971d66d6b122b6b61c090b2da 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -40,6 +40,7 @@
+ #include "gtkdragsourceprivate.h"
+ #include "gtkdropcontrollermotion.h"
+ #include "gtkemojichooser.h"
++#include "gtkeventcontrollerprivate.h"
+ #include "gtkgestureprivate.h"
+ #include "gtkimmulticontext.h"
+ #include "gtkjoinedmenuprivate.h"
+@@ -2198,6 +2199,7 @@ gtk_text_view_init (GtkTextView *text_view)
+   gtk_widget_add_controller (widget, controller);
+ 
+   priv->key_controller = gtk_event_controller_key_new ();
++  gtk_event_controller_set_skip_children (priv->key_controller, TRUE);
+   g_signal_connect (priv->key_controller, "key-pressed",
+                     G_CALLBACK (gtk_text_view_key_controller_key_pressed),
+                     widget);
+@@ -6141,15 +6143,25 @@ gtk_text_view_update_cursor_visible (GtkTextView *text_view)
+ static void
+ gtk_text_view_is_focus_changed (GtkTextView *text_view)
+ {
++  GtkTextViewPrivate *priv = text_view->priv;
++
+   gtk_text_view_reset_blink_time (text_view);
+   gtk_text_view_update_cursor_visible (text_view);
++
++  if (priv->editable)
++    {
++      priv->need_im_reset = TRUE;
++      if (gtk_event_controller_focus_is_focus (GTK_EVENT_CONTROLLER_FOCUS (priv->focus_controller)))
++        gtk_im_context_focus_in (priv->im_context);
++      else
++        gtk_im_context_focus_out (priv->im_context);
++    }
+ }
+ 
+ static void
+ gtk_text_view_focus_in (GtkWidget *widget)
+ {
+   GtkTextView *text_view = GTK_TEXT_VIEW (widget);
+-  GtkTextViewPrivate *priv = text_view->priv;
+   GdkSeat *seat;
+   GdkDevice *keyboard;
+ 
+@@ -6167,19 +6179,12 @@ gtk_text_view_focus_in (GtkWidget *widget)
+     g_signal_connect (keyboard, "notify::direction",
+                       G_CALLBACK (direction_changed), text_view);
+   gtk_text_view_check_keymap_direction (text_view);
+-
+-  if (priv->editable)
+-    {
+-      priv->need_im_reset = TRUE;
+-      gtk_im_context_focus_in (priv->im_context);
+-    }
+ }
+ 
+ static void
+ gtk_text_view_focus_out (GtkWidget *widget)
+ {
+   GtkTextView *text_view = GTK_TEXT_VIEW (widget);
+-  GtkTextViewPrivate *priv = text_view->priv;
+   GdkSeat *seat;
+   GdkDevice *keyboard;
+ 
+@@ -6200,12 +6205,6 @@ gtk_text_view_focus_out (GtkWidget *widget)
+ 
+   text_view->priv->text_handles_enabled = FALSE;
+   gtk_text_view_update_handles (text_view);
+-
+-  if (priv->editable)
+-    {
+-      priv->need_im_reset = TRUE;
+-      gtk_im_context_focus_out (priv->im_context);
+-    }
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/imcontext.c b/testsuite/gtk/imcontext.c
+index 3edb6df43787c64acccc71987a00edb241c4e00f..a7cb4ea248a1439a07d8edf907a5ee958235f40c 100644
+--- a/testsuite/gtk/imcontext.c
++++ b/testsuite/gtk/imcontext.c
+@@ -1060,6 +1060,79 @@ test_wayland_textview_unrealize (void)
+ }
+ #endif
+ 
++static void
++type_key (GtkWidget *window,
++          guint      keyval)
++{
++  GdkTranslatedKey key = { .keyval = keyval };
++  GdkEvent *event;
++
++  event = gdk_key_event_new (GDK_KEY_PRESS,
++                             gtk_native_get_surface (GTK_NATIVE (window)), NULL,
++                             GDK_CURRENT_TIME, 0, 0, FALSE, &key, &key, NULL);
++  gtk_main_do_event (event);
++  gdk_event_unref (event);
++}
++
++static gboolean
++handle_return (GtkEventControllerKey *controller,
++               guint                  keyval,
++               guint                  keycode,
++               GdkModifierType        state,
++               int                   *n_returns)
++{
++  if (keyval != GDK_KEY_Return)
++    return FALSE;
++
++  (*n_returns)++;
++
++  return TRUE;
++}
++
++/* The text view leaves the keys of a focused child alone, and handles its own
++ * ones after the controllers that the application adds.
++ */
++static void
++test_textview_child_keys (void)
++{
++  GtkWidget *window, *view, *child;
++  GtkTextBuffer *buffer;
++  GtkEventController *controller;
++  GtkTextIter start, end;
++  char *text;
++  int n_returns = 0;
++
++  view = gtk_text_view_new ();
++  controller = gtk_event_controller_key_new ();
++  g_signal_connect (controller, "key-pressed", G_CALLBACK (handle_return), &n_returns);
++  gtk_widget_add_controller (view, controller);
++
++  child = gtk_button_new_with_label ("Child");
++  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  gtk_text_buffer_get_start_iter (buffer, &start);
++  gtk_text_view_add_child_at_anchor (GTK_TEXT_VIEW (view), child,
++                                     gtk_text_buffer_create_child_anchor (buffer, &start));
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  present_and_wait (window);
++
++  gtk_widget_grab_focus (child);
++  type_key (window, GDK_KEY_a);
++  type_key (window, GDK_KEY_Tab);
++  gtk_widget_grab_focus (view);
++  type_key (window, GDK_KEY_b);
++  type_key (window, GDK_KEY_Return);
++
++  gtk_text_buffer_get_bounds (buffer, &start, &end);
++  text = gtk_text_buffer_get_text (buffer, &start, &end, TRUE);
++  g_assert_cmpstr (text, ==, "b");
++  g_free (text);
++  g_assert_cmpint (n_returns, ==, 1);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ assert_cursor (GtkWidget  *widget,
+                const char *name)
+@@ -1137,6 +1210,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/im-context/text-commit-closes-window", test_text_commit_closes_window);
+   g_test_add_func ("/im-context/textview-commit-closes-window", test_textview_commit_closes_window);
+   g_test_add_func ("/im-context/text-delete-surrounding-limits", test_text_delete_surrounding_limits);
++  g_test_add_func ("/im-context/textview-child-keys", test_textview_child_keys);
+   g_test_add_data_func ("/im-context/typing-keeps-cursor/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_typing_keeps_cursor);
+   g_test_add_data_func ("/im-context/typing-keeps-cursor/textview", GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_typing_keeps_cursor);
+   g_test_add_func ("/im-context/simple/key-drops-context", test_simple_key_drops_context);

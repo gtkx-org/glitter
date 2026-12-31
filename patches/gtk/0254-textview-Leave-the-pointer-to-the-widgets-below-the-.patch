@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:24:16 +0100
+Subject: [PATCH] textview: Leave the pointer to the widgets below the overlays
+
+All overlays share one child of the text view that is as large as the text
+window. gtk_text_view_add_overlay() adds it after the widgets at child anchors
+that exist by then, so gtk_widget_pick() found it before them, and they got no
+more presses, scrolls or drops. Leave its own area out of picking.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3860
+Packet: gtk-text-view-pick-below-overlays
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextviewchild.c b/gtk/gtktextviewchild.c
+index 5f9ae32a52be99c632eb176a664f63a438964d1e..e121f3e85d39496b075a1f7004f057c0bdbfddb5 100644
+--- a/gtk/gtktextviewchild.c
++++ b/gtk/gtktextviewchild.c
+@@ -265,6 +265,22 @@ gtk_text_view_child_snapshot (GtkWidget   *widget,
+     }
+ }
+ 
++static gboolean
++gtk_text_view_child_contains (GtkWidget *widget,
++                              double     x,
++                              double     y)
++{
++  GtkTextViewChild *self = GTK_TEXT_VIEW_CHILD (widget);
++
++  /* The child that holds the overlays covers the text window. Leave the
++   * pointer between the overlays to the widgets in the text.
++   */
++  if (self->window_type == GTK_TEXT_WINDOW_TEXT)
++    return FALSE;
++
++  return GTK_WIDGET_CLASS (gtk_text_view_child_parent_class)->contains (widget, x, y);
++}
++
+ static void
+ gtk_text_view_child_constructed (GObject *object)
+ {
+@@ -371,6 +387,7 @@ gtk_text_view_child_class_init (GtkTextViewChildClass *klass)
+   widget_class->measure = gtk_text_view_child_measure;
+   widget_class->size_allocate = gtk_text_view_child_size_allocate;
+   widget_class->snapshot = gtk_text_view_child_snapshot;
++  widget_class->contains = gtk_text_view_child_contains;
+ 
+   /**
+    * GtkTextViewChild:window-type:
+diff --git a/testsuite/gtk/textview.c b/testsuite/gtk/textview.c
+index 15ef658a79719163da28bc31d277054c1fe27a29..5ae7cd587875bf0c23eb4d214f575a2e8a2e0a49 100644
+--- a/testsuite/gtk/textview.c
++++ b/testsuite/gtk/textview.c
+@@ -134,6 +134,58 @@ test_change_in_snapshot (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static GtkWidget *
++pick_at (GtkWidget *view,
++         GtkWidget *widget)
++{
++  graphene_rect_t bounds;
++  graphene_point_t center;
++
++  g_assert_true (gtk_widget_compute_bounds (widget, view, &bounds));
++  graphene_rect_get_center (&bounds, &center);
++
++  return gtk_widget_pick (view, center.x, center.y, GTK_PICK_DEFAULT);
++}
++
++static void
++test_pick_with_overlay (void)
++{
++  GtkWidget *window, *view, *anchored, *overlay, *gutter;
++  GtkTextBuffer *buffer;
++  GtkTextIter iter;
++
++  view = gtk_text_view_new ();
++  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  gtk_text_buffer_get_start_iter (buffer, &iter);
++  anchored = gtk_drawing_area_new ();
++  gtk_widget_set_size_request (anchored, 50, 50);
++  gtk_text_view_add_child_at_anchor (GTK_TEXT_VIEW (view), anchored,
++                                     gtk_text_buffer_create_child_anchor (buffer, &iter));
++
++  overlay = gtk_drawing_area_new ();
++  gtk_widget_set_size_request (overlay, 50, 50);
++  gtk_text_view_add_overlay (GTK_TEXT_VIEW (view), overlay, 200, 100);
++
++  gutter = gtk_drawing_area_new ();
++  gtk_widget_set_size_request (gutter, 20, -1);
++  gtk_widget_set_can_target (gutter, FALSE);
++  gtk_text_view_set_gutter (GTK_TEXT_VIEW (view), GTK_TEXT_WINDOW_LEFT, gutter);
++
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 300);
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (view);
++
++  /* The child that holds the overlays must not cover the rest of the text */
++  g_assert_true (pick_at (view, anchored) == anchored);
++  g_assert_true (pick_at (view, overlay) == overlay);
++  g_assert_true (gtk_widget_pick (view, 300, 200, GTK_PICK_DEFAULT) == view);
++  g_assert_true (pick_at (view, gutter) == gtk_widget_get_parent (gutter));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_single_adjustment (gconstpointer data)
+ {
+@@ -333,6 +385,7 @@ main (int argc, char *argv[])
+ {
+   gtk_test_init (&argc, &argv);
+ 
++  g_test_add_func ("/textview/pick-with-overlay", test_pick_with_overlay);
+   g_test_add_func ("/textview/change-in-snapshot", test_change_in_snapshot);
+   g_test_add_data_func ("/textview/single-adjustment/horizontal", "hadjustment", test_single_adjustment);
+   g_test_add_data_func ("/textview/single-adjustment/vertical", "vadjustment", test_single_adjustment);

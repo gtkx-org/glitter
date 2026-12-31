@@ -14,7 +14,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtkmenusectionbox.c b/gtk/gtkmenusectionbox.c
-index 270a5e45487f88b060f2cd83d80e1a9d0270104f..6a0789afd5e1a1917e848ca24ef6d20ee902acf6 100644
+index 9b397fad5c0455c159608cdc6601c981a83d0d18..23f78831f89375fae7276e4207d788edb8d3b5e8 100644
 --- a/gtk/gtkmenusectionbox.c
 +++ b/gtk/gtkmenusectionbox.c
 @@ -810,6 +810,52 @@ gtk_menu_section_box_new_section (GtkMenuTrackerItem *item,
@@ -71,7 +71,7 @@ index 270a5e45487f88b060f2cd83d80e1a9d0270104f..6a0789afd5e1a1917e848ca24ef6d20e
  gtk_menu_section_box_add_custom (GtkPopoverMenu *popover,
                                   GtkWidget      *child,
 diff --git a/gtk/gtkmenusectionboxprivate.h b/gtk/gtkmenusectionboxprivate.h
-index f582cb752ba67637d59357f016a567f619d3cff6..d6a086bc10bfbdfa7498f7747ef10f1167972d49 100644
+index 312a0f21e7984cd63ffc83cd4c5df2798b067007..2e9e4d0f73f7b3d7cfc78fc9438f247b278b07a6 100644
 --- a/gtk/gtkmenusectionboxprivate.h
 +++ b/gtk/gtkmenusectionboxprivate.h
 @@ -22,6 +22,7 @@
@@ -82,9 +82,9 @@ index f582cb752ba67637d59357f016a567f619d3cff6..d6a086bc10bfbdfa7498f7747ef10f11
  
  G_BEGIN_DECLS
  
-@@ -44,6 +45,8 @@ void                    gtk_menu_section_box_new_toplevel               (GtkPopo
-                                                                          GMenuModel          *model,
-                                                                          GtkPopoverMenuFlags  flags);
+@@ -46,6 +47,8 @@ void                    gtk_menu_section_box_new_toplevel               (GtkPopo
+ 
+ void                    gtk_menu_section_box_stop_tracking              (GtkMenuSectionBox *box);
  
 +void                    gtk_menu_section_box_update_expanded            (GtkStack *stack);
 +
@@ -130,7 +130,7 @@ index 0ce112a0cbcb80e56c33343a088d94add83e4975..c0cddcb534d1284a8c763b59c3ca6a49
  
  static void
 diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
-index 053acd301df8aba778b795169c83b087cc7c61a6..3dd27fb63f94df1038863dbb7e6c8b09bb97ed5b 100644
+index ca12d0560b1a26a26a9b33e2397bf976ddc91bb1..343de72b0a751fd5ba79dd18ba927f78c5e74381 100644
 --- a/gtk/gtkpopovermenu.c
 +++ b/gtk/gtkpopovermenu.c
 @@ -277,6 +277,7 @@ visible_submenu_changed (GObject        *object,
@@ -142,7 +142,7 @@ index 053acd301df8aba778b795169c83b087cc7c61a6..3dd27fb63f94df1038863dbb7e6c8b09
  }
  
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index eaa014ec51cd6f93e8d59ce5f57dc7f2c32aeb4a..1618e65936ef2f258ea2ba33bb1f8533a9c3374f 100644
+index c08592ef7942f4ec66cdef97c83778844465b2ab..5d6c6269d8a0f617339b2ac7b351d765170a3195 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
 @@ -301,6 +301,48 @@ test_leave_visible_submenu (void)
@@ -194,7 +194,7 @@ index eaa014ec51cd6f93e8d59ce5f57dc7f2c32aeb4a..1618e65936ef2f258ea2ba33bb1f8533
  /* Check that a button of a menu that something still holds
   * a reference on no longer does anything
   */
-@@ -586,6 +628,7 @@ main (int argc, char *argv[])
+@@ -666,6 +708,7 @@ main (int argc, char *argv[])
    g_test_add_func ("/popover/menu/change-old-model", test_change_old_model);
    g_test_add_func ("/popover/menu/iconic-markup", test_iconic_markup);
    g_test_add_func ("/popover/menu/leave-visible-submenu", test_leave_visible_submenu);

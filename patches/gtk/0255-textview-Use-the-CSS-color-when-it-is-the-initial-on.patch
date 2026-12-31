@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:25:03 +0100
+Subject: [PATCH] textview: Use the CSS color when it is the initial one
+
+The layout takes the colors and the font from the style that the text view has
+while it is created, before it has a parent and style classes. The first
+css_changed describes the difference between the initial style and the new one.
+White text without a background is no difference, so the text kept the color of
+the theme. Apply the style at the first css_changed whatever it changes.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3822
+Packet: gtk-text-view-initial-css-color
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index a3ac347d5d3f557757d4b96779c236f24ba12d86..04fbca19fcd612f70613bfdf188052a39a97db2c 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -349,6 +349,8 @@ struct _GtkTextViewPrivate
+   guint selection_handle_dragged : 1;
+ 
+   guint selection_style_changed : 1;
++
++  guint css_changed : 1; /* Whether css_changed() ran */
+ };
+ 
+ struct _GtkTextPendingScroll
+@@ -5311,13 +5313,20 @@ gtk_text_view_css_changed (GtkWidget         *widget,
+ {
+   GtkTextView *text_view;
+   GtkTextViewPrivate *priv;
++  gboolean all_changed;
+ 
+   text_view = GTK_TEXT_VIEW (widget);
+   priv = text_view->priv;
+ 
+   GTK_WIDGET_CLASS (gtk_text_view_parent_class)->css_changed (widget, change);
+ 
+-  if ((change == NULL ||
++  /* The first change is relative to the initial style, and not to the one
++   * that the layout got when it was created.
++   */
++  all_changed = change == NULL || !priv->css_changed;
++  priv->css_changed = TRUE;
++
++  if ((all_changed ||
+        gtk_css_style_change_affects (change, GTK_CSS_AFFECTS_TEXT |
+                                              GTK_CSS_AFFECTS_TEXT_ATTRS |
+                                              GTK_CSS_AFFECTS_BACKGROUND |
+@@ -5329,7 +5338,7 @@ gtk_text_view_css_changed (GtkWidget         *widget,
+       gtk_text_layout_default_style_changed (priv->layout);
+     }
+ 
+-  if ((change == NULL ||
++  if ((all_changed ||
+        gtk_css_style_change_affects (change, GTK_CSS_AFFECTS_TEXT)) &&
+       priv->layout)
+     {
+diff --git a/testsuite/gtk/textview.c b/testsuite/gtk/textview.c
+index 5ae7cd587875bf0c23eb4d214f575a2e8a2e0a49..bc101742b7f526fef004ed35956dc63a738c6af4 100644
+--- a/testsuite/gtk/textview.c
++++ b/testsuite/gtk/textview.c
+@@ -380,6 +380,73 @@ test_cursor_child_focus (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static const GdkRGBA *
++find_text_color (GskRenderNode *node)
++{
++  GskRenderNode **children;
++  gsize n_children;
++
++  if (gsk_render_node_get_node_type (node) == GSK_TEXT_NODE)
++    return gsk_text_node_get_color (node);
++
++  children = gsk_render_node_get_children (node, &n_children);
++  for (gsize i = 0; i < n_children; i++)
++    {
++      const GdkRGBA *color = find_text_color (children[i]);
++
++      if (color)
++        return color;
++    }
++
++  return NULL;
++}
++
++/* The initial value of the CSS color is white */
++static void
++test_css_color (gconstpointer data)
++{
++  const char *color = data;
++  GtkCssProvider *provider;
++  GtkWidget *window, *box, *view;
++  GskRenderNode *node;
++  const GdkRGBA *text_color;
++  GdkRGBA expected;
++  char *css;
++
++  css = g_strdup_printf (".dark textview { background: none; color: %s; }"
++                         ".dark textview text { background: none; }", color);
++  provider = gtk_css_provider_new ();
++  gtk_css_provider_load_from_string (provider, css);
++  gtk_style_context_add_provider_for_display (gdk_display_get_default (),
++                                              GTK_STYLE_PROVIDER (provider),
++                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++
++  view = gtk_text_view_new ();
++  gtk_text_buffer_set_text (gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)), "Text", -1);
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_widget_add_css_class (box, "dark");
++  gtk_box_append (GTK_BOX (box), view);
++
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 300);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (view);
++
++  node = draw_widget (view);
++  text_color = find_text_color (node);
++  g_assert_nonnull (text_color);
++  g_assert_true (gdk_rgba_parse (&expected, color));
++  g_assert_true (gdk_rgba_equal (text_color, &expected));
++
++  gsk_render_node_unref (node);
++  gtk_window_destroy (GTK_WINDOW (window));
++  gtk_style_context_remove_provider_for_display (gdk_display_get_default (),
++                                                 GTK_STYLE_PROVIDER (provider));
++  g_object_unref (provider);
++  g_free (css);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -393,6 +460,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/textview/cursor/hidden-before-active", test_cursor_hidden_before_active);
+   g_test_add_data_func ("/textview/cursor/child-focus/plain", GINT_TO_POINTER (FALSE), test_cursor_child_focus);
+   g_test_add_data_func ("/textview/cursor/child-focus/following", GINT_TO_POINTER (TRUE), test_cursor_child_focus);
++  g_test_add_data_func ("/textview/css-color/initial", "white", test_css_color);
++  g_test_add_data_func ("/textview/css-color/other", "yellow", test_css_color);
+ 
+   return g_test_run ();
+ }

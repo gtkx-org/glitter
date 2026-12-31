@@ -11,8 +11,11 @@ and hidden columns were counted though they have no cells. The focus, the
 styling and the accessible children follow that order.
 
 Look for the columns before the position instead of counting widgets, and
-do so for new and for shown columns too. Test included.
+do so for new and for shown columns too. Take the columns from the view of
+the column, because a row that was removed can still be alive and has no
+parent to look the view up through. Tests included.
 
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3505
 Packet: gtk-column-view-column-order
 Forwarded: no
 Applied-Upstream: no
@@ -31,10 +34,32 @@ index 8bdf49d6ed2d84254c7016d169b3cd3171aa92af..53bed4d9f845fb311a50f49de1fc764a
  
    gtk_column_view_column_queue_resize (column);
 diff --git a/gtk/gtkcolumnviewcolumn.c b/gtk/gtkcolumnviewcolumn.c
-index 6d0b9672ed0ea41fd6b645e70f637558bd327449..df29ddaef263b9162dcf6f5f64b8d2924fb5e8ee 100644
+index 6d0b9672ed0ea41fd6b645e70f637558bd327449..dc3cfa573c9435609e1e92600cb5dd70c3444912 100644
 --- a/gtk/gtkcolumnviewcolumn.c
 +++ b/gtk/gtkcolumnviewcolumn.c
-@@ -854,6 +854,14 @@ gtk_column_view_column_set_visible (GtkColumnViewColumn *self,
+@@ -635,10 +635,12 @@ void
+ gtk_column_view_column_set_position (GtkColumnViewColumn *self,
+                                      guint                position)
+ {
++  GListModel *columns = gtk_column_view_get_columns (self->view);
+   GtkColumnViewCellWidget *cell;
+ 
+   gtk_column_view_row_widget_reorder_child (gtk_column_view_get_header_widget (self->view),
+                                       self->header,
++                                      columns,
+                                       position);
+ 
+   for (cell = self->first_cell; cell; cell = gtk_column_view_cell_widget_get_next (cell))
+@@ -646,7 +648,7 @@ gtk_column_view_column_set_position (GtkColumnViewColumn *self,
+       GtkColumnViewRowWidget *list_item;
+ 
+       list_item = GTK_COLUMN_VIEW_ROW_WIDGET (gtk_widget_get_parent (GTK_WIDGET (cell)));
+-      gtk_column_view_row_widget_reorder_child (list_item, GTK_WIDGET (cell), position);
++      gtk_column_view_row_widget_reorder_child (list_item, GTK_WIDGET (cell), columns, position);
+     }
+ }
+ 
+@@ -854,6 +856,14 @@ gtk_column_view_column_set_visible (GtkColumnViewColumn *self,
  
    gtk_column_view_column_ensure_cells (self);
  
@@ -50,14 +75,17 @@ index 6d0b9672ed0ea41fd6b645e70f637558bd327449..df29ddaef263b9162dcf6f5f64b8d292
  }
  
 diff --git a/gtk/gtkcolumnviewrowwidget.c b/gtk/gtkcolumnviewrowwidget.c
-index 7ff51597b038d1c6451ff7a408da9fc9b1208f90..1eff72252bf31940821441cd7e51176362c061c0 100644
+index 7ff51597b038d1c6451ff7a408da9fc9b1208f90..95200a505ac6796b7e2a6c5b73bd48ac4f96df9d 100644
 --- a/gtk/gtkcolumnviewrowwidget.c
 +++ b/gtk/gtkcolumnviewrowwidget.c
-@@ -573,27 +573,29 @@ gtk_column_view_row_widget_reorder_child (GtkColumnViewRowWidget *self,
+@@ -570,30 +570,32 @@ gtk_column_view_row_widget_add_child (GtkColumnViewRowWidget *self,
+ void
+ gtk_column_view_row_widget_reorder_child (GtkColumnViewRowWidget *self,
+                                           GtkWidget              *child,
++                                          GListModel             *columns,
                                            guint                   position)
  {
    GtkWidget *widget = GTK_WIDGET (self);
-+  GListModel *columns = gtk_column_view_get_columns (gtk_column_view_row_widget_get_column_view (self));
    GtkWidget *sibling = NULL;
 +  GtkWidget *next = gtk_widget_get_first_child (widget);
 +  guint i;
@@ -96,11 +124,23 @@ index 7ff51597b038d1c6451ff7a408da9fc9b1208f90..1eff72252bf31940821441cd7e511763
  }
  
  void
+diff --git a/gtk/gtkcolumnviewrowwidgetprivate.h b/gtk/gtkcolumnviewrowwidgetprivate.h
+index 4174fb8601f160e516658575939ac2433c5aa1b3..5dfbc2cb775c3170c8f0b2bd432d69e0cca396a3 100644
+--- a/gtk/gtkcolumnviewrowwidgetprivate.h
++++ b/gtk/gtkcolumnviewrowwidgetprivate.h
+@@ -52,6 +52,7 @@ void                    gtk_column_view_row_widget_add_child            (GtkColu
+                                                                          GtkWidget              *child);
+ void                    gtk_column_view_row_widget_reorder_child        (GtkColumnViewRowWidget *self,
+                                                                          GtkWidget              *child,
++                                                                         GListModel             *columns,
+                                                                          guint                   position);
+ void                    gtk_column_view_row_widget_remove_child         (GtkColumnViewRowWidget *self,
+                                                                          GtkWidget              *child);
 diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
-index 89343ffba9fbef280d247668072ff4ccca53ce78..a4b2d49188dbc441f9357fa782a4965b21614982 100644
+index 89343ffba9fbef280d247668072ff4ccca53ce78..ec74e41e4cd401f915af2f5d50e9f98497228330 100644
 --- a/testsuite/gtk/listview.c
 +++ b/testsuite/gtk/listview.c
-@@ -520,6 +520,92 @@ test_empty_cell_fixed_width (void)
+@@ -520,6 +520,126 @@ test_empty_cell_fixed_width (void)
    gtk_window_destroy (GTK_WINDOW (window));
  }
  
@@ -190,14 +230,49 @@ index 89343ffba9fbef280d247668072ff4ccca53ce78..a4b2d49188dbc441f9357fa782a4965b
 +  gtk_window_destroy (GTK_WINDOW (window));
 +}
 +
++static void
++test_column_order_removed_row (void)
++{
++  const char *items[] = { "item", NULL };
++  GtkSelectionModel *model;
++  GtkColumnViewColumn *b;
++  GtkWidget *window, *view, *list, *row;
++
++  view = gtk_column_view_new (GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (gtk_string_list_new (items)))));
++  insert_column (view, 0, "A");
++  b = insert_column (view, 1, "B");
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  gtk_window_present (GTK_WINDOW (window));
++
++  list = gtk_widget_get_next_sibling (gtk_widget_get_first_child (view));
++  while (gtk_widget_get_width (list) == 0)
++    g_main_context_iteration (NULL, TRUE);
++
++  /* the row outlives its removal, as one that has the focus does */
++  row = g_object_ref (gtk_widget_get_first_child (list));
++  model = GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (gtk_string_list_new (items))));
++  gtk_column_view_set_model (GTK_COLUMN_VIEW (view), model);
++  g_object_unref (model);
++  g_assert_null (gtk_widget_get_parent (row));
++
++  gtk_column_view_insert_column (GTK_COLUMN_VIEW (view), 0, b);
++  assert_cells (view, "BA");
++
++  g_object_unref (row);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
  static void
  add_tests (const char *name,
             GType       type)
-@@ -569,6 +655,7 @@ main (int argc, char *argv[])
+@@ -569,6 +689,8 @@ main (int argc, char *argv[])
    g_test_add_data_func ("/listview/focus/header/tab-item", GINT_TO_POINTER (GTK_LIST_TAB_ITEM), test_header);
  
    g_test_add_func ("/columnview/empty-cell/fixed-width", test_empty_cell_fixed_width);
 +  g_test_add_func ("/columnview/column-order", test_column_order);
++  g_test_add_func ("/columnview/column-order/removed-row", test_column_order_removed_row);
  
    return g_test_run ();
  }

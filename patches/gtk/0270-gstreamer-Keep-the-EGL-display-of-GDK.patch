@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:45:34 +0100
+Subject: [PATCH] gstreamer: Keep the EGL display of GDK
+
+On Wayland, GStreamer looked up the EGL display of a sink by itself, and
+would end it together with the sink. That is the EGL display of GDK, so all
+other OpenGL contexts of the app would stop working. It never came to that,
+because every sink kept its context. The next patch releases it.
+
+Give GStreamer the EGL display of GDK as one that it does not own, as on
+X11. Upstream calls gst_gl_display_egl_set_foreign() instead, which needs
+GStreamer 1.26.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3686
+Packet: gtk-media-file-gl-context
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8456
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10550
+Applied-Upstream: main, commit:d4fa0b3ba61c1054a9179b8868779c30c9f31d96
+
+diff --git a/gtk/media/gtkgstsink.c b/gtk/media/gtkgstsink.c
+index ab52faad2d2d0a26b03cfba601c73e9d89c28e71..f47f58df101da48db09ced9f5f0061f52fa32c51 100644
+--- a/gtk/media/gtkgstsink.c
++++ b/gtk/media/gtkgstsink.c
+@@ -947,6 +947,9 @@ G_GNUC_END_IGNORE_DEPRECATIONS
+ 
+           wayland_display = gdk_wayland_display_get_wl_display (display);
+           self->gst_display = GST_GL_DISPLAY (gst_gl_display_wayland_new_with_display (wayland_display));
++          g_object_set_data_full (G_OBJECT (self->gst_display), GST_GL_DISPLAY_EGL_NAME,
++                                  gst_gl_display_egl_new_with_egl_display (gdk_wayland_display_get_egl_display (display)),
++                                  gst_object_unref);
+           self->gst_gdk_context = gst_gl_context_new_wrapped (self->gst_display, gl_handle, platform, gl_api);
+         }
+       else

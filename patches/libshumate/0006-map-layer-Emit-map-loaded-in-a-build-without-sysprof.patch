@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:36:44 +0100
+Subject: [PATCH] map-layer: Emit map-loaded in a build without sysprof
+
+The layer remembers the time when it started to load tiles, and emits
+map-loaded once they are done if that time is greater than zero. Without
+sysprof the time is always -1, so the signal never came.
+
+Only compare with zero, which means that nothing is loading.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3445
+Packet: shumate-map-loaded-without-sysprof
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/shumate/shumate-map-layer.c b/shumate/shumate-map-layer.c
+index 58b6fa21eda0bbff59f2bef0cb5fe51df2bc9284..2d342971be1bf8ba40e435d90102dcecb00bfb45 100644
+--- a/shumate/shumate-map-layer.c
++++ b/shumate/shumate-map-layer.c
+@@ -422,7 +422,7 @@ recompute_grid (ShumateMapLayer *self)
+         }
+     }
+ 
+-  if (all_done && self->profile_all_tiles_done_begin > 0)
++  if (all_done && self->profile_all_tiles_done_begin != 0)
+     {
+       g_autofree char *desc = g_strdup_printf ("Visible tiles done (%d)", n_tiles);
+       SHUMATE_PROFILE_COLLECT (self->profile_all_tiles_done_begin, desc, NULL);
+@@ -430,7 +430,7 @@ recompute_grid (ShumateMapLayer *self)
+ 
+       g_signal_emit (self, signals[MAP_LOADED], 0, !all_succeeded);
+     }
+-  if (all_filled && self->profile_all_tiles_filled_begin > 0)
++  if (all_filled && self->profile_all_tiles_filled_begin != 0)
+     {
+       g_autofree char *desc = g_strdup_printf ("Visible tiles filled (%d)", n_tiles);
+       SHUMATE_PROFILE_COLLECT (self->profile_all_tiles_filled_begin, desc, NULL);
+diff --git a/tests/map.c b/tests/map.c
+index 9d27cef7c2086a6f98a035cac993a7606d983f4c..57bc20f365f1e6ddf77130f592241bca64700c5f 100644
+--- a/tests/map.c
++++ b/tests/map.c
+@@ -88,6 +88,89 @@ test_map_zoom_on_double_click_switch (void)
+   g_assert_true (actual > initial);
+ }
+ 
++#define TEST_TYPE_MAP_SOURCE (test_map_source_get_type ())
++G_DECLARE_FINAL_TYPE (TestMapSource, test_map_source, TEST, MAP_SOURCE, ShumateMapSource)
++
++struct _TestMapSource
++{
++  ShumateMapSource parent_instance;
++};
++
++G_DEFINE_TYPE (TestMapSource, test_map_source, SHUMATE_TYPE_MAP_SOURCE)
++
++static void
++test_map_source_fill_tile_async (ShumateMapSource    *self,
++                                 ShumateTile         *tile,
++                                 GCancellable        *cancellable,
++                                 GAsyncReadyCallback  callback,
++                                 gpointer             user_data)
++{
++  g_autoptr(GTask) task = g_task_new (self, cancellable, callback, user_data);
++
++  shumate_tile_set_state (tile, SHUMATE_STATE_DONE);
++  g_task_return_boolean (task, TRUE);
++}
++
++static gboolean
++test_map_source_fill_tile_finish (ShumateMapSource  *self,
++                                  GAsyncResult      *result,
++                                  GError           **error)
++{
++  return g_task_propagate_boolean (G_TASK (result), error);
++}
++
++static void
++test_map_source_class_init (TestMapSourceClass *klass)
++{
++  ShumateMapSourceClass *map_source_class = SHUMATE_MAP_SOURCE_CLASS (klass);
++
++  map_source_class->fill_tile_async = test_map_source_fill_tile_async;
++  map_source_class->fill_tile_finish = test_map_source_fill_tile_finish;
++}
++
++static void
++test_map_source_init (TestMapSource *self)
++{
++}
++
++static void
++on_map_loaded (ShumateMapLayer *layer,
++               gboolean         errors,
++               int             *n_loaded)
++{
++  g_assert_false (errors);
++  (*n_loaded)++;
++}
++
++static void
++test_map_loaded (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  ShumateMap *map = shumate_map_new ();
++  g_autoptr(ShumateMapSource) source = g_object_new (TEST_TYPE_MAP_SOURCE,
++                                                     "id", "test",
++                                                     "tile-size", 256,
++                                                     "max-zoom-level", 5,
++                                                     NULL);
++  ShumateMapLayer *layer = shumate_map_layer_new (source, shumate_map_get_viewport (map));
++  gint64 start = g_get_monotonic_time ();
++  int n_loaded = 0;
++
++  shumate_viewport_set_reference_map_source (shumate_map_get_viewport (map), source);
++  g_signal_connect (layer, "map-loaded", G_CALLBACK (on_map_loaded), &n_loaded);
++  shumate_map_add_layer (map, SHUMATE_LAYER (layer));
++  gtk_window_set_default_size (GTK_WINDOW (window), 300, 300);
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (map));
++  gtk_window_present (GTK_WINDOW (window));
++
++  while (n_loaded == 0 && g_get_monotonic_time () - start < 5 * G_USEC_PER_SEC)
++    g_main_context_iteration (NULL, FALSE);
++
++  g_assert_cmpint (n_loaded, ==, 1);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -96,6 +179,7 @@ main (int argc, char *argv[])
+ 
+   g_test_add_func ("/map/add-layers", test_map_add_layers);
+   g_test_add_func ("/map/zoom_on_double_click_switch", test_map_zoom_on_double_click_switch);
++  g_test_add_func ("/map/loaded", test_map_loaded);
+ 
+   return g_test_run ();
+ }

@@ -28,7 +28,7 @@ index cfcbe70beceb77299f08c3f861df7c97260a204e..1ea47fdc4dc61c4ea2610705dbcbf104
  }
  
 diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
-index 3dd27fb63f94df1038863dbb7e6c8b09bb97ed5b..12a3559e467434e736cb27d6b9494ca98a83c976 100644
+index 343de72b0a751fd5ba79dd18ba927f78c5e74381..7b9408490f70363f709952bf047e13aa0087c52a 100644
 --- a/gtk/gtkpopovermenu.c
 +++ b/gtk/gtkpopovermenu.c
 @@ -272,6 +272,23 @@ gtk_popover_menu_set_active_item (GtkPopoverMenu *menu,
@@ -97,7 +97,7 @@ index af2ca91aee78849af11188c30b8ff4ec81884a79..8d54155d90462bd242cdb7d6e0b81841
  
  is_debug = get_option('buildtype').startswith('debug')
 diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
-index 5cc54e72c2e222d2030baa5531eeca865212367d..0c1f6d4adaa61c9afde6d460ecdf2ecc7174c951 100644
+index 8e215694441b92adddc49d6a54dcdf14d2df0cc5..8ec620da1085df3aafad93cad2638aeba504ee1c 100644
 --- a/testsuite/gtk/popovermenu.c
 +++ b/testsuite/gtk/popovermenu.c
 @@ -1,5 +1,7 @@
@@ -108,7 +108,7 @@ index 5cc54e72c2e222d2030baa5531eeca865212367d..0c1f6d4adaa61c9afde6d460ecdf2ecc
  static const char menu[] =
  "<interface>"
    "<menu id=\"menu1\">"
-@@ -806,6 +808,74 @@ test_grow (gconstpointer data)
+@@ -886,6 +888,74 @@ test_grow (gconstpointer data)
    gtk_window_destroy (GTK_WINDOW (window));
  }
  
@@ -183,8 +183,8 @@ index 5cc54e72c2e222d2030baa5531eeca865212367d..0c1f6d4adaa61c9afde6d460ecdf2ecc
  int
  main (int argc, char *argv[])
  {
-@@ -828,6 +898,7 @@ main (int argc, char *argv[])
-   g_test_add_data_func ("/popover/menu/remove-open-submenu/replaced-section", &replace_section, test_remove_open_submenu);
+@@ -916,6 +986,7 @@ main (int argc, char *argv[])
+                         &(LeaveTest) { GTK_POPOVER_MENU_SLIDING, gtk_widget_unparent }, test_contents_leave);
    g_test_add_data_func ("/popover/menu/nested-open-submenu/removed", GINT_TO_POINTER (FALSE), test_nested_open_submenu);
    g_test_add_data_func ("/popover/menu/nested-open-submenu/new-model", GINT_TO_POINTER (TRUE), test_nested_open_submenu);
 +  g_test_add_func ("/popover/menu/selected-with-open-submenu", test_selected_with_open_submenu);

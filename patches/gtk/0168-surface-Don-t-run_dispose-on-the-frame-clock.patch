@@ -16,7 +16,7 @@ Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10108
 Applied-Upstream: main, commit:a17bf4ae6fb863f51525f04449dda85325c307e9
 
 diff --git a/gdk/gdksurface.c b/gdk/gdksurface.c
-index ec6534dd9c76af8425a8799c60aaabc197b61c90..422dbd4bdd79b02c2d8ae956dadab832a5ee35be 100644
+index 3104cf53eba94af2c1d133d47348c9993cb7e94b..61d91300748beec780cd770aa17ddf7f6c629ea5 100644
 --- a/gdk/gdksurface.c
 +++ b/gdk/gdksurface.c
 @@ -1017,11 +1017,7 @@ _gdk_surface_destroy_hierarchy (GdkSurface *surface,
