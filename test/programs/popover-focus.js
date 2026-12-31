@@ -71,19 +71,20 @@ const closeWithoutKeyboard = async () => {
     const window = await openWindow(opener, { keyboard: false });
     const popover = new Gtk.Popover({ child: new Gtk.Button({ label: "inside" }) });
     popover.set_parent(opener);
+    const activeChanges = [];
+    const handler = window.connect("notify::is-active", () => activeChanges.push(window.is_active));
     popover.popup();
-    await until(() => window.is_active, "the popover makes the window active");
-    popover.popdown();
-    await until(() => !popover.get_mapped(), "the popover closes");
+    // Mutter closes the popover right away, because no event in the window came before it
+    await until(() => activeChanges.length > 0 && !popover.get_mapped(), "the popover opens and closes");
     await drawFrames(window);
-    const isActive = window.is_active;
+    window.disconnect(handler);
     popover.unparent();
     window.destroy();
-    return [isActive, false];
+    return [activeChanges, [true, false]];
 };
 
 run(async () => {
-    check("the window is active without the keyboard focus", ...(await closeWithoutKeyboard()));
+    check("a window without the keyboard focus, active while a popover is open", ...(await closeWithoutKeyboard()));
     for (const structure of Object.keys(STRUCTURES)) {
         for (const way of Object.keys(WAYS)) {
             check(`${structure}, closed with ${way}`, ...(await closePopover(structure, way)));
