@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:37:56 +0100
+Subject: [PATCH] overlay-split-view: Animate before the first allocation
+
+The velocity of the animation is divided by the width of the sidebar, which
+is 0 until the first allocation. A sidebar that opens or closes before it
+got a progress of NaN, and its content a negative width. Only divide by a
+width that is there.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3591
+Packet: adw-overlay-split-view-animate-before-allocate
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-overlay-split-view.c b/src/adw-overlay-split-view.c
+index aac29f94ac4c6db891d9a3f5577b195611be0870..b66c67ced717803ccef5d6e3fe79c367e193d485 100644
+--- a/src/adw-overlay-split-view.c
++++ b/src/adw-overlay-split-view.c
+@@ -274,13 +274,15 @@ animate_sidebar (AdwOverlaySplitView *self,
+                  double               to,
+                  double               velocity)
+ {
++  double distance = adw_swipeable_get_distance (ADW_SWIPEABLE (self));
++
+   adw_spring_animation_set_value_from (ADW_SPRING_ANIMATION (self->animation),
+                                        self->show_progress);
+   adw_spring_animation_set_value_to (ADW_SPRING_ANIMATION (self->animation), to);
+ 
+-  if (!G_APPROX_VALUE (self->show_progress, to, DBL_EPSILON))
++  if (!G_APPROX_VALUE (self->show_progress, to, DBL_EPSILON) && distance > 0)
+     adw_spring_animation_set_initial_velocity (ADW_SPRING_ANIMATION (self->animation),
+-                                               velocity / adw_swipeable_get_distance (ADW_SWIPEABLE (self)));
++                                               velocity / distance);
+   else
+     adw_spring_animation_set_initial_velocity (ADW_SPRING_ANIMATION (self->animation),
+                                                velocity);
+diff --git a/tests/test-overlay-split-view.c b/tests/test-overlay-split-view.c
+index 0a5400aca97d08cefb3faac2d1d8a3799967a161..565ad11dd5b28a51d2c4745a34366cfcdb4ddb93 100644
+--- a/tests/test-overlay-split-view.c
++++ b/tests/test-overlay-split-view.c
+@@ -383,6 +383,35 @@ test_adw_overlay_split_view_sidebar_width_unit (void)
+   g_assert_finalize_object (split_view);
+ }
+ 
++static void
++test_adw_overlay_split_view_animate_before_allocate (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  gboolean show_sidebar;
++
++  gtk_window_set_default_size (GTK_WINDOW (window), 600, 400);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  for (show_sidebar = FALSE; show_sidebar <= TRUE; show_sidebar++) {
++    AdwOverlaySplitView *split_view = ADW_OVERLAY_SPLIT_VIEW (adw_overlay_split_view_new ());
++    GtkWidget *content = gtk_button_new ();
++
++    adw_overlay_split_view_set_content (split_view, content);
++    adw_overlay_split_view_set_sidebar (split_view, gtk_button_new ());
++    adw_overlay_split_view_set_show_sidebar (split_view, !show_sidebar);
++    gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (split_view));
++
++    adw_overlay_split_view_set_show_sidebar (split_view, show_sidebar);
++    gtk_test_widget_wait_for_draw (window);
++
++    g_assert_false (isnan (adw_swipeable_get_progress (ADW_SWIPEABLE (split_view))));
++    g_assert_cmpint (gtk_widget_get_width (content), >, 0);
++  }
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -402,6 +431,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/OverlaySplitView/max_sidebar_width", test_adw_overlay_split_view_max_sidebar_width);
+   g_test_add_func ("/Adwaita/OverlaySplitView/sidebar_width_fraction", test_adw_overlay_split_view_sidebar_width_fraction);
+   g_test_add_func ("/Adwaita/OverlaySplitView/sidebar_width_unit", test_adw_overlay_split_view_sidebar_width_unit);
++  g_test_add_func ("/Adwaita/OverlaySplitView/animate_before_allocate", test_adw_overlay_split_view_animate_before_allocate);
+ 
+   return g_test_run ();
+ }

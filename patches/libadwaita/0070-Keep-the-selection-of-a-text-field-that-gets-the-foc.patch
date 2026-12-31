@@ -1,0 +1,430 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:41:59 +0100
+Subject: [PATCH] Keep the selection of a text field that gets the focus back
+
+GtkText selects all of its text when it grabs the focus. The dialogs, the
+bottom sheet, the split views and the multi-layout view give the focus back
+to the widget that had it before, and a user who types on replaces the whole
+text of the field. Grab the focus of a GtkText without selecting there.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3552
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3587
+Packet: adw-restore-focus-keep-selection
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-bottom-sheet.c b/src/adw-bottom-sheet.c
+index 36dedcc0430b89c68859ef94dbcc2e86d92368c7..f0954d5ca76cf98723eb9244149f3006ea749044 100644
+--- a/src/adw-bottom-sheet.c
++++ b/src/adw-bottom-sheet.c
+@@ -1748,7 +1748,7 @@ adw_bottom_sheet_set_open (AdwBottomSheet *self,
+   if (gtk_widget_get_mapped (GTK_WIDGET (self)) && self->handle_focus) {
+     if (open) {
+       if (self->last_sheet_focus) {
+-        gtk_widget_grab_focus (self->last_sheet_focus);
++        adw_widget_restore_focus (self->last_sheet_focus);
+       } else {
+         g_signal_emit_by_name (self->sheet_bin, "move-focus", GTK_DIR_TAB_FORWARD);
+ 
+@@ -1762,7 +1762,7 @@ adw_bottom_sheet_set_open (AdwBottomSheet *self,
+       g_clear_weak_pointer (&self->last_sheet_focus);
+     } else if (self->content) {
+       if (self->last_content_focus) {
+-        gtk_widget_grab_focus (self->last_content_focus);
++        adw_widget_restore_focus (self->last_content_focus);
+       } else {
+         g_signal_emit_by_name (self->content_bin, "move-focus", GTK_DIR_TAB_FORWARD);
+ 
+diff --git a/src/adw-dialog-host.c b/src/adw-dialog-host.c
+index ac7ef9fdee05b4d014f4d5792c27efb1fb0834a0..8486aa27be84962dd58d4bca7ea742b5980af57d 100644
+--- a/src/adw-dialog-host.c
++++ b/src/adw-dialog-host.c
+@@ -234,7 +234,7 @@ dialog_closing_cb (AdwDialog     *dialog,
+     gtk_widget_set_can_target (self->bin, TRUE);
+ 
+     if (root && self->last_focus)
+-      gtk_window_set_focus (GTK_WINDOW (root), self->last_focus);
++      adw_widget_restore_focus (self->last_focus);
+ 
+     g_clear_weak_pointer (&self->last_focus);
+   } else {
+diff --git a/src/adw-dialog.c b/src/adw-dialog.c
+index f22cad55a396d5c2dc3c3c5b86ad604a2c5b5d3d..db6f437bf1f3bd0e1db16e402c9059a976e4f255 100644
+--- a/src/adw-dialog.c
++++ b/src/adw-dialog.c
+@@ -571,7 +571,7 @@ update_presentation (AdwDialog *self)
+   }
+ 
+   if (focus) {
+-    gtk_widget_grab_focus (focus);
++    adw_widget_restore_focus (focus);
+     g_clear_weak_pointer (&focus);
+   }
+ 
+@@ -2333,7 +2333,7 @@ adw_dialog_set_shadowed (AdwDialog *self,
+ 
+   if (!shadowed) {
+     if (priv->last_focus)
+-      gtk_widget_grab_focus (priv->last_focus);
++      adw_widget_restore_focus (priv->last_focus);
+ 
+     g_clear_weak_pointer (&priv->last_focus);
+   }
+diff --git a/src/adw-multi-layout-view.c b/src/adw-multi-layout-view.c
+index 621b947a4ed1595e961e53e0d99ad6d7860da56b..12b58230041e43e54a42f3c8e10cc48d00ab27cb 100644
+--- a/src/adw-multi-layout-view.c
++++ b/src/adw-multi-layout-view.c
+@@ -284,7 +284,7 @@ rebuild_current_layout (AdwMultiLayoutView *self)
+   }
+ 
+   if (focus) {
+-    gtk_widget_grab_focus (focus);
++    adw_widget_restore_focus (focus);
+     g_clear_weak_pointer (&focus);
+   }
+ }
+diff --git a/src/adw-navigation-split-view.c b/src/adw-navigation-split-view.c
+index 1d04bf3ff43a0cae8da5a6d4d3363e41cae443a5..f99d8dfb9b6d1b0568d43e7fa378836a7403ee13 100644
+--- a/src/adw-navigation-split-view.c
++++ b/src/adw-navigation-split-view.c
+@@ -622,7 +622,7 @@ update_collapsed (AdwNavigationSplitView *self)
+     }
+ 
+     if (should_focus)
+-      gtk_widget_grab_focus (focus);
++      adw_widget_restore_focus (focus);
+ 
+     g_clear_weak_pointer (&focus);
+   }
+diff --git a/src/adw-overlay-split-view.c b/src/adw-overlay-split-view.c
+index 0332dfc361eae07f7ecb58987001606fadc90dea..786465a7ea2fd9df0c03df527900fe481d3da114 100644
+--- a/src/adw-overlay-split-view.c
++++ b/src/adw-overlay-split-view.c
+@@ -337,13 +337,13 @@ set_show_sidebar (AdwOverlaySplitView *self,
+ 
+     if (self->collapsed && focus_in_content) {
+       if (self->last_sidebar_focus)
+-        gtk_widget_grab_focus (self->last_sidebar_focus);
++        adw_widget_restore_focus (self->last_sidebar_focus);
+       else
+         gtk_widget_child_focus (self->sidebar_bin, GTK_DIR_TAB_FORWARD);
+     }
+   } else if (focus_in_sidebar) {
+     if (self->last_content_focus)
+-      gtk_widget_grab_focus (self->last_content_focus);
++      adw_widget_restore_focus (self->last_content_focus);
+     else
+       gtk_widget_child_focus (self->content_bin, GTK_DIR_TAB_FORWARD);
+   }
+diff --git a/src/adw-widget-utils-private.h b/src/adw-widget-utils-private.h
+index 18bc6ff53d2d0fca517390da9234672f3ec7c3b9..5dad4cea16e1038c738a44811a5d5033e1126253 100644
+--- a/src/adw-widget-utils-private.h
++++ b/src/adw-widget-utils-private.h
+@@ -41,6 +41,7 @@ gboolean adw_widget_focus_child (GtkWidget        *widget,
+ gboolean adw_widget_grab_focus_self          (GtkWidget *widget);
+ gboolean adw_widget_grab_focus_child         (GtkWidget *widget);
+ gboolean adw_widget_grab_focus_child_or_self (GtkWidget *widget);
++gboolean adw_widget_restore_focus            (GtkWidget *widget);
+ 
+ void adw_widget_compute_expand (GtkWidget *widget,
+                                 gboolean  *hexpand_p,
+diff --git a/src/adw-widget-utils.c b/src/adw-widget-utils.c
+index e43d09a1c44652d5770f1c048893a5d67021fd6d..774c72ba420b97bbcb4d94b0e7727a9589af6a33 100644
+--- a/src/adw-widget-utils.c
++++ b/src/adw-widget-utils.c
+@@ -497,6 +497,17 @@ adw_widget_grab_focus_child_or_self (GtkWidget *widget)
+   return adw_widget_grab_focus_self (widget);
+ }
+ 
++/* Unlike gtk_widget_grab_focus(), keeps the cursor and the selection of a text
++ * field */
++gboolean
++adw_widget_restore_focus (GtkWidget *widget)
++{
++  if (GTK_IS_TEXT (widget))
++    return gtk_text_grab_focus_without_selecting (GTK_TEXT (widget));
++
++  return gtk_widget_grab_focus (widget);
++}
++
+ void
+ adw_widget_compute_expand (GtkWidget *widget,
+                            gboolean  *hexpand_p,
+diff --git a/tests/test-bottom-sheet.c b/tests/test-bottom-sheet.c
+index f8517ab6d087f975e3aa4c14abedddc887c40375..8bb33caaf0523f2e26919a3bea7e5f9ba98767d4 100644
+--- a/tests/test-bottom-sheet.c
++++ b/tests/test-bottom-sheet.c
+@@ -362,6 +362,36 @@ test_adw_bottom_sheet_focus (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_adw_bottom_sheet_keep_selection (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  AdwBottomSheet *sheet = ADW_BOTTOM_SHEET (adw_bottom_sheet_new ());
++  GtkWidget *entry = gtk_entry_new ();
++  int start, end;
++
++  gtk_editable_set_text (GTK_EDITABLE (entry), "Hello world");
++
++  adw_bottom_sheet_set_content (sheet, entry);
++  adw_bottom_sheet_set_sheet (sheet, gtk_button_new ());
++
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (sheet));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_widget_grab_focus (entry);
++  gtk_editable_select_region (GTK_EDITABLE (entry), 2, 5);
++
++  adw_bottom_sheet_set_open (sheet, TRUE);
++  g_assert_false (gtk_widget_is_ancestor (gtk_window_get_focus (GTK_WINDOW (window)), entry));
++
++  adw_bottom_sheet_set_open (sheet, FALSE);
++  g_assert_true (gtk_widget_is_ancestor (gtk_window_get_focus (GTK_WINDOW (window)), entry));
++  g_assert_true (gtk_editable_get_selection_bounds (GTK_EDITABLE (entry), &start, &end));
++  g_assert_cmpint (start, ==, 2);
++  g_assert_cmpint (end, ==, 5);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -382,6 +412,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/BottomSheet/reveal_bottom_bar", test_adw_bottom_sheet_reveal_bottom_bar);
+   g_test_add_func ("/Adwaita/BottomSheet/bottom_bar_dispose", test_adw_bottom_sheet_bottom_bar_dispose);
+   g_test_add_func ("/Adwaita/BottomSheet/focus", test_adw_bottom_sheet_focus);
++  g_test_add_func ("/Adwaita/BottomSheet/keep_selection", test_adw_bottom_sheet_keep_selection);
+ 
+   return g_test_run ();
+ }
+diff --git a/tests/test-dialog.c b/tests/test-dialog.c
+index 6ea2f04d25e347fb0403b1042ec911e6060a4bbe..7547559b44994554c15548665475687e581a209f 100644
+--- a/tests/test-dialog.c
++++ b/tests/test-dialog.c
+@@ -623,6 +623,62 @@ test_adw_dialog_set_focus_when_closed (void)
+   }
+ }
+ 
++static void
++assert_selection_kept (GtkWidget *window,
++                       GtkWidget *entry)
++{
++  int start, end;
++
++  g_assert_true (gtk_widget_is_ancestor (gtk_window_get_focus (GTK_WINDOW (window)), entry));
++  g_assert_true (gtk_editable_get_selection_bounds (GTK_EDITABLE (entry), &start, &end));
++  g_assert_cmpint (start, ==, 2);
++  g_assert_cmpint (end, ==, 5);
++}
++
++static void
++test_adw_dialog_keep_selection (void)
++{
++  GtkWidget *window = adw_window_new ();
++  GtkWidget *entry = gtk_entry_new ();
++  GtkWidget *dialog_entry = gtk_entry_new ();
++  AdwDialog *dialog = g_object_ref_sink (adw_dialog_new ());
++  AdwDialog *nested = g_object_ref_sink (adw_dialog_new ());
++
++  gtk_editable_set_text (GTK_EDITABLE (entry), "Hello world");
++  gtk_editable_set_text (GTK_EDITABLE (dialog_entry), "Hello world");
++
++  adw_window_set_content (ADW_WINDOW (window), entry);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_widget_grab_focus (entry);
++  gtk_editable_select_region (GTK_EDITABLE (entry), 2, 5);
++
++  adw_dialog_set_child (dialog, dialog_entry);
++  adw_dialog_set_presentation_mode (dialog, ADW_DIALOG_FLOATING);
++  adw_dialog_present (dialog, window);
++  assert_shown (dialog, window);
++  gtk_widget_grab_focus (dialog_entry);
++  gtk_editable_select_region (GTK_EDITABLE (dialog_entry), 2, 5);
++
++  adw_dialog_set_presentation_mode (dialog, ADW_DIALOG_BOTTOM_SHEET);
++  assert_shown (dialog, window);
++  assert_selection_kept (window, dialog_entry);
++
++  adw_dialog_set_child (nested, gtk_button_new ());
++  adw_dialog_present (nested, window);
++  assert_shown (nested, window);
++  adw_dialog_force_close (nested);
++  wait_for_closed (nested);
++  assert_selection_kept (window, dialog_entry);
++
++  adw_dialog_force_close (dialog);
++  wait_for_closed (dialog);
++  assert_selection_kept (window, entry);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_assert_finalize_object (nested);
++  g_assert_finalize_object (dialog);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -647,6 +703,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/Dialog/present_again/other_kind", test_adw_dialog_present_again_other_kind);
+   g_test_add_func ("/Adwaita/Dialog/present_again/other_kind_at_once", test_adw_dialog_present_again_other_kind_at_once);
+   g_test_add_func ("/Adwaita/Dialog/set_focus_when_closed", test_adw_dialog_set_focus_when_closed);
++  g_test_add_func ("/Adwaita/Dialog/keep_selection", test_adw_dialog_keep_selection);
+ 
+   return g_test_run ();
+ }
+diff --git a/tests/test-multi-layout-view.c b/tests/test-multi-layout-view.c
+index 184037df509cd6e83cf2c4706289a3a869d67965..20939ca37000a9a897a920b1059643403277ac1a 100644
+--- a/tests/test-multi-layout-view.c
++++ b/tests/test-multi-layout-view.c
+@@ -281,6 +281,40 @@ test_adw_multi_layout_view_remove_child (void)
+   g_assert_null (view);
+ }
+ 
++static void
++test_adw_multi_layout_view_keep_selection (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  AdwMultiLayoutView *view = ADW_MULTI_LAYOUT_VIEW (adw_multi_layout_view_new ());
++  GtkWidget *entry = gtk_entry_new ();
++  const char *names[] = { "wide", "narrow" };
++  int start, end, i;
++
++  gtk_editable_set_text (GTK_EDITABLE (entry), "Hello world");
++
++  for (i = 0; i < G_N_ELEMENTS (names); i++) {
++    AdwLayout *layout = adw_layout_new (adw_layout_slot_new ("main"));
++
++    adw_layout_set_name (layout, names[i]);
++    adw_multi_layout_view_add_layout (view, layout);
++  }
++
++  adw_multi_layout_view_set_child (view, "main", entry);
++
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (view));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_widget_grab_focus (entry);
++  gtk_editable_select_region (GTK_EDITABLE (entry), 2, 5);
++
++  adw_multi_layout_view_set_layout_name (view, "narrow");
++  g_assert_true (gtk_widget_is_ancestor (gtk_window_get_focus (GTK_WINDOW (window)), entry));
++  g_assert_true (gtk_editable_get_selection_bounds (GTK_EDITABLE (entry), &start, &end));
++  g_assert_cmpint (start, ==, 2);
++  g_assert_cmpint (end, ==, 5);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -293,6 +327,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/MultiLayoutView/layout-name", test_adw_multi_layout_view_layout_name);
+   g_test_add_func ("/Adwaita/MultiLayoutView/children", test_adw_multi_layout_view_children);
+   g_test_add_func ("/Adwaita/MultiLayoutView/remove-child", test_adw_multi_layout_view_remove_child);
++  g_test_add_func ("/Adwaita/MultiLayoutView/keep_selection", test_adw_multi_layout_view_keep_selection);
+ 
+   return g_test_run ();
+ }
+diff --git a/tests/test-navigation-split-view.c b/tests/test-navigation-split-view.c
+index 2affe0a8f5a396789237949ec9f28b7a724241d1..26cce55b52e43d6108318319a5b3e004e5eafe48 100644
+--- a/tests/test-navigation-split-view.c
++++ b/tests/test-navigation-split-view.c
+@@ -510,6 +510,34 @@ test_adw_navigation_split_view_actions (void)
+   g_assert_finalize_object (split_view);
+ }
+ 
++static void
++test_adw_navigation_split_view_keep_selection (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  AdwNavigationSplitView *split_view = ADW_NAVIGATION_SPLIT_VIEW (adw_navigation_split_view_new ());
++  GtkWidget *entry = gtk_entry_new ();
++  int start, end;
++
++  gtk_editable_set_text (GTK_EDITABLE (entry), "Hello world");
++
++  adw_navigation_split_view_set_sidebar (split_view, adw_navigation_page_new (gtk_button_new (), "Sidebar"));
++  adw_navigation_split_view_set_content (split_view, adw_navigation_page_new (entry, "Content"));
++  adw_navigation_split_view_set_show_content (split_view, TRUE);
++
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (split_view));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_widget_grab_focus (entry);
++  gtk_editable_select_region (GTK_EDITABLE (entry), 2, 5);
++
++  adw_navigation_split_view_set_collapsed (split_view, TRUE);
++  g_assert_true (gtk_widget_is_ancestor (gtk_window_get_focus (GTK_WINDOW (window)), entry));
++  g_assert_true (gtk_editable_get_selection_bounds (GTK_EDITABLE (entry), &start, &end));
++  g_assert_cmpint (start, ==, 2);
++  g_assert_cmpint (end, ==, 5);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -528,6 +556,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/NavigationSplitView/sidebar_width_unit", test_adw_navigation_split_view_sidebar_width_unit);
+   g_test_add_func ("/Adwaita/NavigationSplitView/page_tags", test_adw_navigation_split_view_page_tags);
+   g_test_add_func ("/Adwaita/NavigationSplitView/actions", test_adw_navigation_split_view_actions);
++  g_test_add_func ("/Adwaita/NavigationSplitView/keep_selection", test_adw_navigation_split_view_keep_selection);
+ 
+   return g_test_run ();
+ }
+diff --git a/tests/test-overlay-split-view.c b/tests/test-overlay-split-view.c
+index 410c4ed0038c8e0f7a8bb79d934467eb72c95dd3..a2dc7417a26e3f0a0557650ff82d4c65658db438 100644
+--- a/tests/test-overlay-split-view.c
++++ b/tests/test-overlay-split-view.c
+@@ -441,6 +441,38 @@ test_adw_overlay_split_view_narrow_hidden_sidebar (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_adw_overlay_split_view_keep_selection (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  AdwOverlaySplitView *split_view = ADW_OVERLAY_SPLIT_VIEW (adw_overlay_split_view_new ());
++  GtkWidget *entry = gtk_entry_new ();
++  int start, end;
++
++  gtk_editable_set_text (GTK_EDITABLE (entry), "Hello world");
++
++  adw_overlay_split_view_set_content (split_view, entry);
++  adw_overlay_split_view_set_sidebar (split_view, gtk_button_new ());
++  adw_overlay_split_view_set_collapsed (split_view, TRUE);
++  adw_overlay_split_view_set_show_sidebar (split_view, FALSE);
++
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (split_view));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_widget_grab_focus (entry);
++  gtk_editable_select_region (GTK_EDITABLE (entry), 2, 5);
++
++  adw_overlay_split_view_set_show_sidebar (split_view, TRUE);
++  g_assert_false (gtk_widget_is_ancestor (gtk_window_get_focus (GTK_WINDOW (window)), entry));
++
++  adw_overlay_split_view_set_show_sidebar (split_view, FALSE);
++  g_assert_true (gtk_widget_is_ancestor (gtk_window_get_focus (GTK_WINDOW (window)), entry));
++  g_assert_true (gtk_editable_get_selection_bounds (GTK_EDITABLE (entry), &start, &end));
++  g_assert_cmpint (start, ==, 2);
++  g_assert_cmpint (end, ==, 5);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -462,6 +494,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/OverlaySplitView/sidebar_width_unit", test_adw_overlay_split_view_sidebar_width_unit);
+   g_test_add_func ("/Adwaita/OverlaySplitView/animate_before_allocate", test_adw_overlay_split_view_animate_before_allocate);
+   g_test_add_func ("/Adwaita/OverlaySplitView/narrow_hidden_sidebar", test_adw_overlay_split_view_narrow_hidden_sidebar);
++  g_test_add_func ("/Adwaita/OverlaySplitView/keep_selection", test_adw_overlay_split_view_keep_selection);
+ 
+   return g_test_run ();
+ }

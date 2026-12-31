@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: grorp <grorp@posteo.de>
+Date: Tue, 8 Dec 2026 22:38:08 +0100
+Subject: [PATCH] navigation-view: Use separate controllers for back and
+ forward clicks
+
+This means there is no reason to reset the event controller, so we
+avoid hitting the code path where GTK incorrectly(?) consumes the
+GDK_TOUCH_BEGIN event.
+
+This fixes the back swipe gesture in nested navigation views.
+
+Fixes: https://gitlab.gnome.org/GNOME/libadwaita/-/work_items/1060
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3808
+Packet: adw-navigation-view-nested-swipe
+Bug: https://gitlab.gnome.org/GNOME/libadwaita/-/issues/1060
+Forwarded: https://gitlab.gnome.org/GNOME/libadwaita/-/merge_requests/1855
+Applied-Upstream: no
+
+diff --git a/src/adw-navigation-view.c b/src/adw-navigation-view.c
+index ac5e379abb583ea692273b2d6c3489ab0ba82244..c84a3fbf4244d146269d6e26a1c94a562e528258 100644
+--- a/src/adw-navigation-view.c
++++ b/src/adw-navigation-view.c
+@@ -1209,17 +1209,7 @@ back_forward_button_pressed_cb (GtkGesture        *gesture,
+   guint button;
+ 
+   button = gtk_gesture_single_get_current_button (GTK_GESTURE_SINGLE (gesture));
+-
+-  /* Unfortunately, there are no constants for these buttons */
+-  if (button == 8) {
+-    is_pop = TRUE;
+-  } else if (button == 9) {
+-    is_pop = FALSE;
+-  } else {
+-    gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_DENIED);
+-    gtk_event_controller_reset (GTK_EVENT_CONTROLLER (gesture));
+-    return;
+-  }
++  is_pop = button == 8;
+ 
+   if (gtk_widget_get_direction (GTK_WIDGET (self)) == GTK_TEXT_DIR_RTL)
+     is_pop = !is_pop;
+@@ -2160,11 +2150,14 @@ adw_navigation_view_init (AdwNavigationView *self)
+ 
+   gtk_widget_set_overflow (GTK_WIDGET (self), GTK_OVERFLOW_HIDDEN);
+ 
+-  gesture = gtk_gesture_click_new ();
+-  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (gesture), 0);
+-  g_signal_connect (gesture, "pressed",
+-                    G_CALLBACK (back_forward_button_pressed_cb), self);
+-  gtk_widget_add_controller (GTK_WIDGET (self), GTK_EVENT_CONTROLLER (gesture));
++  /* Unfortunately, there are no constants for these buttons */
++  for (guint button = 8; button <= 9; button++) {
++    gesture = gtk_gesture_click_new ();
++    gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (gesture), button);
++    g_signal_connect (gesture, "pressed",
++                      G_CALLBACK (back_forward_button_pressed_cb), self);
++    gtk_widget_add_controller (GTK_WIDGET (self), GTK_EVENT_CONTROLLER (gesture));
++  }
+ 
+   self->swipe_tracker = adw_swipe_tracker_new (ADW_SWIPEABLE (self));
+   adw_swipe_tracker_set_reversed (self->swipe_tracker, is_rtl);

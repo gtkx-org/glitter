@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:40:00 +0100
+Subject: [PATCH] scrolledwindow: End an overshoot when the content is moved
+
+When rows were added above a list that was pulled past its start, the
+list kept the rows on screen in place, and the bounce then took it to
+the new start. If the finger was still down, its next move scrolled the
+list by the size of the overshoot.
+
+End the overshoot when something else moves the content, because it is no
+longer at its edge.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3576
+Packet: gtk-scrolled-window-overshoot-moved
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkkineticscrolling.c b/gtk/gtkkineticscrolling.c
+index 88e7e0604214b0c7fe65521665d25c62ba922db5..1ea6de263b6cb76b5213718372e5047ce87b6123 100644
+--- a/gtk/gtkkineticscrolling.c
++++ b/gtk/gtkkineticscrolling.c
+@@ -179,16 +179,18 @@ gtk_kinetic_scrolling_init_overshoot (GtkKineticScrolling *data,
+ 
+ /* Shifts the rest of the scroll by @delta, e.g. because the content moved.
+  * Only applies while decelerating; when overshooting, the scroll is bound
+- * to the edge instead. */
+-void
++ * to the edge instead, and has to end. Returns whether the scroll goes on. */
++gboolean
+ gtk_kinetic_scrolling_shift (GtkKineticScrolling *data,
+                              double               delta)
+ {
+   if (data->phase != GTK_KINETIC_SCROLLING_PHASE_DECELERATING)
+-    return;
++    return FALSE;
+ 
+   data->c1 += delta;
+   data->position += delta;
++
++  return TRUE;
+ }
+ 
+ gboolean
+diff --git a/gtk/gtkkineticscrollingprivate.h b/gtk/gtkkineticscrollingprivate.h
+index 80a8f2b3f28deed86c522c1c1d65a80b03fc8356..9eb84bbd8dc2855a8b0df57478918fab8a1525bc 100644
+--- a/gtk/gtkkineticscrollingprivate.h
++++ b/gtk/gtkkineticscrollingprivate.h
+@@ -52,7 +52,7 @@ gboolean                 gtk_kinetic_scrolling_tick (GtkKineticScrolling  *data,
+ 
+ void                     gtk_kinetic_scrolling_stop (GtkKineticScrolling  *data);
+ 
+-void                     gtk_kinetic_scrolling_shift (GtkKineticScrolling *data,
++gboolean                 gtk_kinetic_scrolling_shift (GtkKineticScrolling *data,
+                                                       double               delta);
+ 
+ G_END_DECLS
+diff --git a/gtk/gtkscrolledwindow.c b/gtk/gtkscrolledwindow.c
+index c7e476746fb85c9b44b7e43cd321231abfae4a07..cd74797b4ecb476259dfa7b5d312579032a8745d 100644
+--- a/gtk/gtkscrolledwindow.c
++++ b/gtk/gtkscrolledwindow.c
+@@ -3735,12 +3735,12 @@ maybe_emit_edge_reached (GtkScrolledWindow *scrolled_window,
+  * jump. Shift our own state by the same amount instead.
+  */
+ static void
+-gtk_scrolled_window_track_external_change (GtkScrolledWindow   *scrolled_window,
+-                                           GtkAdjustment       *adjustment,
+-                                           double              *last_value,
+-                                           double              *unclamped_value,
+-                                           double              *drag_start,
+-                                           GtkKineticScrolling *kinetic)
++gtk_scrolled_window_track_external_change (GtkScrolledWindow    *scrolled_window,
++                                           GtkAdjustment        *adjustment,
++                                           double               *last_value,
++                                           double               *unclamped_value,
++                                           double               *drag_start,
++                                           GtkKineticScrolling **kinetic)
+ {
+   GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
+   double value = gtk_adjustment_get_value (adjustment);
+@@ -3752,15 +3752,17 @@ gtk_scrolled_window_track_external_change (GtkScrolledWindow   *scrolled_window,
+ 
+       if (delta != 0)
+         {
+-          /* Touch drag: Shift the drag's starting point.
++          /* Touch drag: Shift the drag's starting point. An overshoot ends,
++           * because the content is no longer at its edge.
+            * Harmless without an active drag: drag-begin resets it */
+-          *drag_start += delta;
++          *drag_start += value - *unclamped_value;
+ 
+           /* Kinetic scrolling: Shift it, if one is running */
+-          if (priv->deceleration_id && kinetic)
++          if (priv->deceleration_id && *kinetic)
+             {
+-              *unclamped_value += delta;
+-              gtk_kinetic_scrolling_shift (kinetic, delta);
++              *unclamped_value = value;
++              if (!gtk_kinetic_scrolling_shift (*kinetic, delta))
++                g_clear_pointer (kinetic, gtk_kinetic_scrolling_free);
+             }
+         }
+     }
+@@ -3782,13 +3784,13 @@ gtk_scrolled_window_adjustment_value_changed (GtkAdjustment *adjustment,
+                                                &priv->last_hadj_value,
+                                                &priv->unclamped_hadj_value,
+                                                &priv->drag_start_x,
+-                                               priv->hscrolling);
++                                               &priv->hscrolling);
+   else if (adjustment == gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->vscrollbar)))
+     gtk_scrolled_window_track_external_change (scrolled_window, adjustment,
+                                                &priv->last_vadj_value,
+                                                &priv->unclamped_vadj_value,
+                                                &priv->drag_start_y,
+-                                               priv->vscrolling);
++                                               &priv->vscrolling);
+ 
+   /* Allow overshooting for kinetic scrolling operations */
+   if (priv->deceleration_id)
+diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
+index fa45c4044448e6cc3fea08622f521f7edc24c091..ae5591fbfaec150f33108b1499225f6e85bfa6ed 100644
+--- a/testsuite/gtk/listscrolling.c
++++ b/testsuite/gtk/listscrolling.c
+@@ -640,6 +640,46 @@ test_glide (gconstpointer type)
+   g_object_unref (list);
+ }
+ 
++static void
++test_overshoot (gconstpointer type)
++{
++  Fixture fixture;
++  GtkStringList *list = create_rows (50, 60);
++  double top;
++
++  open_view (&fixture, type, G_LIST_MODEL (list));
++
++  /* Pull the list past its start */
++  send_event (fixture.scrolled_window, GDK_TOUCH_BEGIN, 100, 50, 1000);
++  send_event (fixture.scrolled_window, GDK_TOUCH_UPDATE, 100, 80, 1100);
++  send_event (fixture.scrolled_window, GDK_TOUCH_UPDATE, 100, 110, 1200);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  assert_scrolled_to (&fixture, 0);
++  top = get_row_top (&fixture, G_LIST_MODEL (list), 0);
++
++  /* The rows on screen stay where they are when others are added above */
++  add_rows_above (&fixture, list);
++  send_event (fixture.scrolled_window, GDK_TOUCH_UPDATE, 100, 111, 1300);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  g_assert_cmpfloat_with_epsilon (get_row_top (&fixture, G_LIST_MODEL (list), 10), top + 1, 1.5);
++  send_event (fixture.scrolled_window, GDK_TOUCH_END, 100, 111, 3000);
++
++  /* also after the finger is lifted */
++  scroll (&fixture, 0);
++  flick (&fixture);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  assert_scrolled_to (&fixture, 0);
++  top = get_row_top (&fixture, G_LIST_MODEL (list), 0);
++  add_rows_above (&fixture, list);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  g_assert_cmpfloat_with_epsilon (get_row_top (&fixture, G_LIST_MODEL (list), 10), top, 1.5);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++  g_object_unref (list);
++}
++
+ static void
+ test_scroll_info (gconstpointer type)
+ {
+@@ -710,6 +750,7 @@ add_tests (const char *name,
+     { "filter-top-row", test_filter_top_row },
+     { "drag", test_drag },
+     { "glide", test_glide },
++    { "overshoot", test_overshoot },
+     { "press-cut-row", test_press_cut_row },
+     { "press-widget", test_press_widget },
+   };

@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:46:27 +0100
+Subject: [PATCH] dialog: Leave the focus alone while another dialog is on top
+
+A dialog grabs the focus shortly after it opens. When another dialog is
+already on top of it by then, it can't take the focus, and the attempt moves
+the focus of the dialog on top to the next widget.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4059
+Packet: adw-dialog-covered-focus
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-dialog.c b/src/adw-dialog.c
+index f440a811946bad27e0994ddfec5cc743c7acaed2..33a924ec875746360e3114141eaffdf1e0c1d352 100644
+--- a/src/adw-dialog.c
++++ b/src/adw-dialog.c
+@@ -213,7 +213,9 @@ map_tick_cb (AdwDialog *self)
+     else if (priv->floating_sheet)
+       adw_floating_sheet_set_open (priv->floating_sheet, TRUE);
+ 
+-    gtk_widget_grab_focus (GTK_WIDGET (self));
++    /* Another dialog can already be on top */
++    if (gtk_widget_get_can_focus (priv->bin))
++      gtk_widget_grab_focus (GTK_WIDGET (self));
+ 
+     priv->first_map = FALSE;
+     priv->tick_cb_id = 0;
+diff --git a/tests/test-dialog.c b/tests/test-dialog.c
+index e8605d212bbd55aaa247ae8d65d6e691ac3e1029..e53241a512d8ccdadba6a8a981872264549242cc 100644
+--- a/tests/test-dialog.c
++++ b/tests/test-dialog.c
+@@ -730,6 +730,47 @@ test_adw_dialog_insensitive_focus (void)
+   }
+ }
+ 
++static void
++test_adw_dialog_covered_focus (void)
++{
++  AdwDialogPresentationMode modes[] = { ADW_DIALOG_FLOATING, ADW_DIALOG_BOTTOM_SHEET };
++  int i;
++
++  for (i = 0; i < G_N_ELEMENTS (modes); i++) {
++    GtkWidget *window = adw_window_new ();
++    GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++    GtkWidget *button = gtk_button_new ();
++    GtkWidget *lower_button = gtk_button_new ();
++    AdwDialog *lower = adw_dialog_new ();
++    AdwDialog *upper = g_object_ref_sink (adw_dialog_new ());
++
++    gtk_box_append (GTK_BOX (box), gtk_button_new ());
++    gtk_box_append (GTK_BOX (box), button);
++
++    adw_dialog_set_presentation_mode (lower, modes[i]);
++    adw_dialog_set_child (lower, lower_button);
++    adw_dialog_set_presentation_mode (upper, modes[i]);
++    adw_dialog_set_child (upper, box);
++
++    gtk_window_present (GTK_WINDOW (window));
++    adw_dialog_present (lower, window);
++    adw_dialog_present (upper, window);
++    gtk_widget_grab_focus (button);
++    wait_for_frames (window, 5);
++
++    g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == button);
++
++    adw_dialog_force_close (upper);
++    wait_for_closed (upper);
++    wait_for_frames (window, 5);
++
++    g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == lower_button);
++
++    gtk_window_destroy (GTK_WINDOW (window));
++    g_assert_finalize_object (upper);
++  }
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -756,6 +797,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/Dialog/set_focus_when_closed", test_adw_dialog_set_focus_when_closed);
+   g_test_add_func ("/Adwaita/Dialog/keep_selection", test_adw_dialog_keep_selection);
+   g_test_add_func ("/Adwaita/Dialog/insensitive_focus", test_adw_dialog_insensitive_focus);
++  g_test_add_func ("/Adwaita/Dialog/covered_focus", test_adw_dialog_covered_focus);
+ 
+   return g_test_run ();
+ }

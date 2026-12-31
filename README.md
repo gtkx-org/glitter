@@ -68,7 +68,7 @@ npm drops links from a package, so `scripts/pack-npm` fails when an archive has 
 ```sh
 test/package                      # a deb and an rpm of a small application, in build/test/
 test/loader                       # the loader's choices and the system's libraries that link GTK, on Debian 13
-test/pointer                      # lists and menus with a pointer and a keyboard, in a headless Mutter or Sway on Debian 13
+test/pointer                      # lists, menus and swipes with a pointer, a keyboard and a touchscreen, in a headless Mutter or Sway on Debian 13
 test/install build/test           # install and run the package on every supported distribution
 test/install build/test debian12  # or only on some
 test/flatpak                      # build the modules for a Flatpak on the GNOME runtime and run a program on them

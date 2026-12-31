@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonathan Blandford <jrb@gnome.org>
+Date: Thu, 8 Oct 2026 10:27:20 -0700
+Subject: [PATCH] overlay-split-view: Fix horiz sizing when show-sidebar is
+ FALSE
+
+The test is Glitter's.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3554
+Packet: adw-overlay-split-view-hidden-sidebar-width
+Forwarded: not-needed
+Applied-Upstream: main, commit:6f337f9cf1249be9dc23a76835521224cc84cd06
+
+diff --git a/src/adw-overlay-split-view.c b/src/adw-overlay-split-view.c
+index b66c67ced717803ccef5d6e3fe79c367e193d485..0332dfc361eae07f7ecb58987001606fadc90dea 100644
+--- a/src/adw-overlay-split-view.c
++++ b/src/adw-overlay-split-view.c
+@@ -446,7 +446,7 @@ get_sidebar_width (AdwOverlaySplitView *self,
+                    gboolean             collapsed)
+ {
+   GtkSettings *settings = gtk_widget_get_settings (GTK_WIDGET (self));
+-  int sidebar_min, sidebar_max;
++  int sidebar_min, sidebar_max, content_min, sidebar_width;
+ 
+   gtk_widget_measure (self->sidebar_bin, GTK_ORIENTATION_HORIZONTAL, -1,
+                       &sidebar_min, NULL, NULL, NULL);
+@@ -464,7 +464,12 @@ get_sidebar_width (AdwOverlaySplitView *self,
+   if (collapsed)
+     return CLAMP (width, sidebar_min, sidebar_max);
+ 
+-  return CLAMP ((int) (width * self->sidebar_width_fraction), sidebar_min, sidebar_max);
++  gtk_widget_measure (self->content_bin, GTK_ORIENTATION_HORIZONTAL, -1,
++                      &content_min, NULL, NULL, NULL);
++  sidebar_width = MIN ((int) (width * self->sidebar_width_fraction),
++                       width - content_min);
++
++  return CLAMP (sidebar_width, sidebar_min, sidebar_max);
+ }
+ 
+ static void
+@@ -578,13 +583,10 @@ allocate_uncollapsed (GtkWidget *widget,
+                       int        baseline)
+ {
+   AdwOverlaySplitView *self = ADW_OVERLAY_SPLIT_VIEW (widget);
+-  int content_min, sidebar_width, sidebar_offset;
++  int sidebar_width, sidebar_offset;
+   GskTransform *transform;
+ 
+-  gtk_widget_measure (self->content_bin, GTK_ORIENTATION_HORIZONTAL, -1,
+-                      &content_min, NULL, NULL, NULL);
+-
+-  sidebar_width = MIN (get_sidebar_width (self, width, FALSE), width - content_min);
++  sidebar_width = get_sidebar_width (self, width, FALSE);
+   sidebar_offset = (int) (sidebar_width * self->show_progress);
+ 
+   self->sidebar_width = sidebar_width;
+diff --git a/tests/test-overlay-split-view.c b/tests/test-overlay-split-view.c
+index 565ad11dd5b28a51d2c4745a34366cfcdb4ddb93..410c4ed0038c8e0f7a8bb79d934467eb72c95dd3 100644
+--- a/tests/test-overlay-split-view.c
++++ b/tests/test-overlay-split-view.c
+@@ -412,6 +412,35 @@ test_adw_overlay_split_view_animate_before_allocate (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_adw_overlay_split_view_narrow_hidden_sidebar (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  AdwOverlaySplitView *split_view = ADW_OVERLAY_SPLIT_VIEW (adw_overlay_split_view_new ());
++  GtkWidget *content = adw_bin_new ();
++  GtkWidget *sidebar = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  GtkWidget *label = gtk_label_new ("A label that wraps");
++
++  gtk_widget_set_size_request (content, 400, -1);
++  gtk_label_set_wrap (GTK_LABEL (label), TRUE);
++  gtk_label_set_width_chars (GTK_LABEL (label), 20);
++  gtk_box_append (GTK_BOX (sidebar), label);
++
++  adw_overlay_split_view_set_content (split_view, content);
++  adw_overlay_split_view_set_sidebar (split_view, sidebar);
++  adw_overlay_split_view_set_show_sidebar (split_view, FALSE);
++  gtk_widget_set_size_request (GTK_WIDGET (split_view), 440, -1);
++  gtk_widget_set_halign (GTK_WIDGET (split_view), GTK_ALIGN_CENTER);
++
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (split_view));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  g_assert_cmpint (gtk_widget_get_width (content), ==, 440);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -432,6 +461,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/OverlaySplitView/sidebar_width_fraction", test_adw_overlay_split_view_sidebar_width_fraction);
+   g_test_add_func ("/Adwaita/OverlaySplitView/sidebar_width_unit", test_adw_overlay_split_view_sidebar_width_unit);
+   g_test_add_func ("/Adwaita/OverlaySplitView/animate_before_allocate", test_adw_overlay_split_view_animate_before_allocate);
++  g_test_add_func ("/Adwaita/OverlaySplitView/narrow_hidden_sidebar", test_adw_overlay_split_view_narrow_hidden_sidebar);
+ 
+   return g_test_run ();
+ }

@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:05:37 +0100
+Subject: [PATCH] listitemmanager: Update the accessible position of rows that
+ moved
+
+When items were added or removed, the rows after them kept the position
+in the set that they had before, so a screen reader read the wrong
+position for them, and the same one for two rows. Update it when the
+position of a row changes.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3454
+Packet: gtk-list-accessible-position
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index c0ab65b18fa09ad9ebd7a9ea018b703c57b8836f..3919f215e2af279425563e8f7e8aa8eb67f55189 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -1444,6 +1444,9 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+                                                  position + i,
+                                                  gtk_list_item_base_get_item (GTK_LIST_ITEM_BASE (tile->widget)),
+                                                  gtk_selection_model_is_selected (self->model, position + i));
++                      gtk_accessible_update_relation (GTK_ACCESSIBLE (tile->widget),
++                                                      GTK_ACCESSIBLE_RELATION_POS_IN_SET, position + i + 1,
++                                                      -1);
+                     }
+                 }
+               insert_after = tile->widget;
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index 060f20a7da70a8283ed3f812d68326aed085a647..9143d92131ab695435b482cd85781413e8a5a9a7 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -987,6 +987,50 @@ test_select_range (gconstpointer type)
+   g_object_unref (model);
+ }
+ 
++static void
++assert_positions (Fixture *fixture,
++                  guint    n_items)
++{
++  GtkWidget *view = fixture->view;
++  GtkWidget *row;
++  guint position = 1;
++
++  if (GTK_IS_COLUMN_VIEW (view))
++    view = gtk_widget_get_last_child (view);
++
++  for (row = gtk_widget_get_first_child (view); row; row = gtk_widget_get_next_sibling (row))
++    {
++      gtk_test_accessible_assert_relation (GTK_ACCESSIBLE (row), GTK_ACCESSIBLE_RELATION_POS_IN_SET, position);
++      gtk_test_accessible_assert_relation (GTK_ACCESSIBLE (row), GTK_ACCESSIBLE_RELATION_SET_SIZE, n_items);
++      position++;
++    }
++
++  g_assert_cmpuint (position, ==, n_items + 1);
++}
++
++static void
++test_accessible_positions (gconstpointer type)
++{
++  const char *added[] = { "a", "b", NULL };
++  Fixture fixture;
++  GtkSelectionModel *model = create_multi_selection (5);
++  GtkStringList *list = GTK_STRING_LIST (gtk_multi_selection_get_model (GTK_MULTI_SELECTION (model)));
++
++  open_view (&fixture, type, model, GTK_LIST_TAB_ALL);
++  assert_positions (&fixture, 5);
++
++  gtk_string_list_splice (list, 1, 0, added);
++  assert_positions (&fixture, 7);
++
++  gtk_string_list_remove (list, 0);
++  assert_positions (&fixture, 6);
++
++  gtk_string_list_splice (list, 1, 1, added);
++  assert_positions (&fixture, 7);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
+ static void
+ bind_button (GtkSignalListItemFactory *factory,
+              GtkColumnViewCell        *cell,
+@@ -1476,6 +1520,7 @@ add_tests (const char *name,
+     { "scroll-in-items-changed", test_scroll_in_items_changed },
+     { "use-in-items-changed", test_use_in_items_changed },
+     { "select-range", test_select_range },
++    { "accessible-positions", test_accessible_positions },
+     { "before-size/grab", test_grab_before_size },
+     { "before-size/scroll-to", test_scroll_to_before_size },
+     { "multi-selection", test_multi_selection },

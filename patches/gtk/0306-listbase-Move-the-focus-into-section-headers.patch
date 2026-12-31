@@ -1,0 +1,534 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:01:37 +0100
+Subject: [PATCH] listbase: Move the focus into section headers
+
+Tab and Shift+Tab went from item to item, and never into the header of a
+section, so the controls in a header could not be reached with the
+keyboard.
+
+Go to the header before the first item of its section, as GtkListBox does
+with the header of a row, and scroll until it is visible. From a header,
+Tab and the arrow keys continue with the items around it.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3792
+Packet: gtk-list-focus-headers
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 964c4d7535acb9c435dacf2f19f7c0956c3665e2..3a4600bdaada2ba9e6fa05279ba208f22f06609b 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -30,6 +30,7 @@
+ #include "gtkdropcontrollermotion.h"
+ #include "gtkgesturedrag.h"
+ #include "gtkgizmoprivate.h"
++#include "gtklistheaderbaseprivate.h"
+ #include "gtklistitemwidgetprivate.h"
+ #include "gtkmultiselection.h"
+ #include "gtkorientable.h"
+@@ -762,6 +763,44 @@ gtk_list_base_child_focus_tile (GtkListTile      *tile,
+   return FALSE;
+ }
+ 
++static gboolean
++gtk_list_base_has_header_focus (GtkListBase *self)
++{
++  GtkWidget *focus_child = gtk_widget_get_focus_child (GTK_WIDGET (self));
++
++  return focus_child != NULL && GTK_IS_LIST_HEADER_BASE (focus_child);
++}
++
++/* The tile of the header above the item, if the item starts a section */
++static GtkListTile *
++gtk_list_base_get_header (GtkListBase *self,
++                          guint        pos)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  GtkListTile *tile;
++  guint offset;
++
++  tile = gtk_list_item_manager_get_nth (priv->item_manager, pos, &offset);
++  if (tile == NULL || offset > 0)
++    return NULL;
++
++  do
++    tile = gtk_rb_tree_node_get_previous (tile);
++  while (tile != NULL && tile->type == GTK_LIST_TILE_REMOVED);
++
++  return tile != NULL && gtk_list_tile_is_header (tile) ? tile : NULL;
++}
++
++static gboolean
++gtk_list_base_child_focus_header (GtkListBase      *self,
++                                  guint             pos,
++                                  GtkDirectionType  direction)
++{
++  GtkListTile *header = gtk_list_base_get_header (self, pos);
++
++  return gtk_list_base_child_focus_tile (header, direction);
++}
++
+ /*
+  * gtk_list_base_child_focus_from_item:
+  * @self: a `GtkListBase`
+@@ -770,9 +809,9 @@ gtk_list_base_child_focus_tile (GtkListTile      *tile,
+  * @direction: the direction in which the focus enters an item
+  *
+  * Like gtk_list_base_grab_focus_from_item(), but moves the focus into the
+- * item with gtk_widget_child_focus().
++ * item with gtk_widget_child_focus(). Tab also goes to section headers.
+  *
+- * Returns: %TRUE if focusing an item succeeded
++ * Returns: %TRUE if focusing an item or a header succeeded
+  **/
+ static gboolean
+ gtk_list_base_child_focus_from_item (GtkListBase      *self,
+@@ -782,6 +821,7 @@ gtk_list_base_child_focus_from_item (GtkListBase      *self,
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+   GtkListItemTracker *tracker;
++  gboolean is_tab = direction == GTK_DIR_TAB_FORWARD || direction == GTK_DIR_TAB_BACKWARD;
+   gboolean success = FALSE;
+ 
+   if (pos == GTK_INVALID_LIST_POSITION)
+@@ -795,7 +835,9 @@ gtk_list_base_child_focus_from_item (GtkListBase      *self,
+ 
+       gtk_list_item_tracker_set_position (priv->item_manager, tracker, pos, 0, 0);
+       tile = gtk_list_item_manager_get_nth (priv->item_manager, pos, NULL);
+-      success = gtk_list_base_child_focus_tile (tile, direction);
++      success = (is_tab && next_direction == GTK_DIR_TAB_FORWARD && gtk_list_base_child_focus_header (self, pos, direction)) ||
++                gtk_list_base_child_focus_tile (tile, direction) ||
++                (is_tab && next_direction == GTK_DIR_TAB_BACKWARD && gtk_list_base_child_focus_header (self, pos, direction));
+       pos = gtk_list_base_get_next_focus_position (self, pos, next_direction);
+     }
+ 
+@@ -851,8 +893,10 @@ gtk_list_base_focus (GtkWidget        *widget,
+   GtkDirectionType next_direction, other_direction;
+   guint pos, n_items;
+   GtkWidget *focus_child;
++  gboolean from_header;
+ 
+   focus_child = gtk_widget_get_focus_child (widget);
++  from_header = gtk_list_base_has_header_focus (self);
+   /* focus is moving around fine inside the focus child, don't disturb it */
+   if (focus_child && gtk_widget_child_focus (focus_child, direction))
+     return TRUE;
+@@ -867,9 +911,22 @@ gtk_list_base_focus (GtkWidget        *widget,
+     {
+       gboolean is_tab = direction == GTK_DIR_TAB_FORWARD || direction == GTK_DIR_TAB_BACKWARD;
+ 
++      if (from_header &&
++          (direction == GTK_DIR_TAB_FORWARD ||
++           direction == (gtk_list_base_get_orientation (self) == GTK_ORIENTATION_VERTICAL ? GTK_DIR_DOWN : GTK_DIR_RIGHT)))
++        {
++          /* go to the first item of the section */
++          if (gtk_list_base_child_focus_tile (gtk_list_item_manager_get_nth (priv->item_manager, pos, NULL), direction))
++            return TRUE;
++        }
++
+       if (is_tab && priv->tab_behavior != GTK_LIST_TAB_ALL)
+         return FALSE;
+ 
++      if (direction == GTK_DIR_TAB_BACKWARD && !from_header &&
++          gtk_list_base_child_focus_header (self, pos, direction))
++        return TRUE;
++
+       pos = gtk_list_base_get_next_focus_position (self, pos, direction);
+       if (gtk_list_base_child_focus_from_item (self, pos, direction, direction))
+         return TRUE;
+@@ -1230,6 +1287,37 @@ gtk_list_base_scroll_to_item_action (GtkWidget  *widget,
+   gtk_list_base_scroll_to (self, pos, GTK_LIST_SCROLL_NONE, NULL);
+ }
+ 
++/* Scrolls until the header of the section that starts at pos is visible */
++static void
++gtk_list_base_scroll_to_header (GtkListBase *self,
++                                guint        pos)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  GtkListTile *header = gtk_list_base_get_header (self, pos);
++  GdkRectangle area;
++  int start, size;
++
++  if (header == NULL || !gtk_list_base_get_allocation (self, pos, &area))
++    return;
++
++  gtk_list_base_get_adjustment_values (self,
++                                       gtk_list_base_get_orientation (self),
++                                       &start, NULL, &size);
++
++  if (size <= 0 || (header->area.y >= start && header->area.y + header->area.height <= start + size))
++    return;
++
++  if (header->area.y < start)
++    start = header->area.y;
++  else
++    start = header->area.y + header->area.height - size;
++
++  gtk_list_base_set_anchor (self,
++                            pos,
++                            priv->anchor_align_across, priv->anchor_side_across,
++                            (double) (area.y - start) / size, GTK_PACK_START);
++}
++
+ static void
+ gtk_list_base_set_focus_child (GtkWidget *widget,
+                                GtkWidget *child)
+@@ -1240,6 +1328,14 @@ gtk_list_base_set_focus_child (GtkWidget *widget,
+ 
+   GTK_WIDGET_CLASS (gtk_list_base_parent_class)->set_focus_child (widget, child);
+ 
++  if (child != NULL && GTK_IS_LIST_HEADER_BASE (child))
++    {
++      pos = gtk_list_header_base_get_start (GTK_LIST_HEADER_BASE (child));
++      gtk_list_base_scroll_to_header (self, pos);
++      gtk_list_item_tracker_set_position (priv->item_manager, priv->focus, pos, 0, 0);
++      return;
++    }
++
+   if (!GTK_IS_LIST_ITEM_BASE (child))
+     return;
+ 
+@@ -1468,17 +1564,19 @@ gtk_list_base_move_cursor (GtkWidget *widget,
+   int amount;
+   guint orientation;
+   guint old_pos, new_pos;
+-  gboolean select, modify, extend;
++  gboolean select, modify, extend, from_header;
+   GtkDirectionType direction;
+ 
+   g_variant_get (args, "(ubbbi)", &orientation, &select, &modify, &extend, &amount);
+ 
+   old_pos = gtk_list_base_get_focus_position (self);
++  from_header = gtk_list_base_has_header_focus (self);
+ 
+   /* When the focus is on an unselected item while we're selecting, we want to
+    * not move focus but select the focused item instead if we can.
+    */
+-  if (handle_selecting_unselected_cursor (self, old_pos, select, modify, extend))
++  if (!from_header &&
++      handle_selecting_unselected_cursor (self, old_pos, select, modify, extend))
+     return TRUE;
+ 
+   new_pos = gtk_list_base_move_focus (self, old_pos, orientation, amount);
+@@ -1488,6 +1586,11 @@ gtk_list_base_move_cursor (GtkWidget *widget,
+   else
+     direction = amount < 0 ? GTK_DIR_UP : GTK_DIR_DOWN;
+ 
++  /* From a header, moving forward goes to the first item of its section */
++  if (from_header && amount > 0 && orientation == gtk_list_base_get_orientation (self) &&
++      gtk_list_base_grab_focus_on_item (self, old_pos, select, modify, extend))
++    return TRUE;
++
+   if (old_pos != new_pos &&
+       gtk_list_base_grab_focus_from_item (self, new_pos, direction, select, modify, extend))
+     return TRUE;
+diff --git a/testsuite/gtk/focus-chain/listview-headers.tab b/testsuite/gtk/focus-chain/listview-headers.tab
+new file mode 100644
+index 0000000000000000000000000000000000000000..d61703ee6a079b414329d4f7b4b36c4c68f091eb
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/listview-headers.tab
+@@ -0,0 +1,9 @@
++before
++a
++GtkListItemWidget
++a GtkText
++b
++GtkListItemWidget
++b GtkText
++after
++WRAP
+diff --git a/testsuite/gtk/focus-chain/listview-headers.tab-backward b/testsuite/gtk/focus-chain/listview-headers.tab-backward
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6ff380e3238502fab07e0adef1cf7d42e30f852
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/listview-headers.tab-backward
+@@ -0,0 +1,9 @@
++after
++b GtkText
++GtkListItemWidget
++b
++a GtkText
++GtkListItemWidget
++a
++before
++WRAP
+diff --git a/testsuite/gtk/focus-chain/listview-headers.ui b/testsuite/gtk/focus-chain/listview-headers.ui
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f4c7d2a97ebd54b6603e859370ed1d05a9b6dab
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/listview-headers.ui
+@@ -0,0 +1,88 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<interface>
++  <object class="GtkWindow" id="window">
++    <property name="child">
++      <object class="GtkBox">
++        <property name="orientation">vertical</property>
++        <child>
++          <object class="GtkButton" id="before">
++            <property name="name">before</property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkListView">
++            <property name="factory">
++              <object class="GtkBuilderListItemFactory">
++                <property name="bytes"><![CDATA[
++<?xml version="1.0" encoding="UTF-8"?>
++<interface>
++  <template class="GtkListItem">
++    <property name="child">
++      <object class="GtkEntry">
++        <binding name="name">
++          <lookup name="string" type="GtkStringObject">
++            <lookup name="item">GtkListItem</lookup>
++          </lookup>
++        </binding>
++      </object>
++    </property>
++  </template>
++</interface>
++                ]]></property>
++              </object>
++            </property>
++            <property name="header-factory">
++              <object class="GtkBuilderListItemFactory">
++                <property name="bytes"><![CDATA[
++<?xml version="1.0" encoding="UTF-8"?>
++<interface>
++  <template class="GtkListHeader">
++    <property name="child">
++      <object class="GtkButton">
++        <property name="label">header</property>
++        <binding name="name">
++          <lookup name="string" type="GtkStringObject">
++            <lookup name="item">GtkListHeader</lookup>
++          </lookup>
++        </binding>
++      </object>
++    </property>
++  </template>
++</interface>
++                ]]></property>
++              </object>
++            </property>
++            <property name="model">
++              <object class="GtkNoSelection">
++                <property name="model">
++                  <object class="GtkSortListModel">
++                    <property name="section-sorter">
++                      <object class="GtkStringSorter">
++                        <property name="expression">
++                          <lookup name="string" type="GtkStringObject"/>
++                        </property>
++                      </object>
++                    </property>
++                    <property name="model">
++                      <object class="GtkStringList">
++                        <items>
++                          <item>a</item>
++                          <item>b</item>
++                        </items>
++                      </object>
++                    </property>
++                  </object>
++                </property>
++              </object>
++            </property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkButton" id="after">
++            <property name="name">after</property>
++          </object>
++        </child>
++      </object>
++    </property>
++  </object>
++</interface>
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index 893634b3c6417fbb78dce6f93ee1426bb7b3428b..2e4128da7a6e62c22998068de363661a5302654c 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -1032,7 +1032,7 @@ test_header (gconstpointer tab_behavior)
+   gtk_list_view_set_header_factory (GTK_LIST_VIEW (fixture.view), factory);
+   g_object_unref (factory);
+ 
+-  /* The focus moves from the header to the selected item, not past it */
++  /* The focus moves from the header to its first item, not past it */
+   header = gtk_widget_get_first_child (fixture.view);
+   g_assert_true (gtk_widget_grab_focus (gtk_widget_get_first_child (header)));
+   move_focus (&fixture, GTK_DIR_TAB_FORWARD);
+@@ -1041,6 +1041,144 @@ test_header (gconstpointer tab_behavior)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++static int
++compare_tens (gconstpointer a,
++              gconstpointer b,
++              gpointer      data)
++{
++  int section_a = atoi (gtk_string_object_get_string (GTK_STRING_OBJECT ((gpointer) a))) / 10;
++  int section_b = atoi (gtk_string_object_get_string (GTK_STRING_OBJECT ((gpointer) b))) / 10;
++
++  return section_a - section_b;
++}
++
++static void
++bind_header (GtkSignalListItemFactory *factory,
++             GtkListHeader            *header)
++{
++  char *label = g_strdup_printf ("%u", gtk_list_header_get_start (header));
++
++  gtk_button_set_label (GTK_BUTTON (gtk_list_header_get_child (header)), label);
++  g_free (label);
++}
++
++/* A list with a header that has a button above every 10 items */
++static void
++open_sections (Fixture            *fixture,
++               GtkListTabBehavior  tab_behavior,
++               const char         *unfocusable)
++{
++  GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++  GtkWidget *view = create_unfocusable_view (GTK_TYPE_LIST_VIEW, 100, unfocusable);
++  GtkNoSelection *model = GTK_NO_SELECTION (gtk_list_view_get_model (GTK_LIST_VIEW (view)));
++  GtkSortListModel *sections;
++
++  sections = gtk_sort_list_model_new (g_object_ref (gtk_no_selection_get_model (model)), NULL);
++  gtk_sort_list_model_set_section_sorter (sections, GTK_SORTER (gtk_custom_sorter_new (compare_tens, NULL, NULL)));
++  gtk_no_selection_set_model (model, G_LIST_MODEL (sections));
++  g_object_unref (sections);
++
++  g_signal_connect (factory, "setup", G_CALLBACK (setup_header), NULL);
++  g_signal_connect (factory, "bind", G_CALLBACK (bind_header), NULL);
++  gtk_list_view_set_header_factory (GTK_LIST_VIEW (view), factory);
++  g_object_unref (factory);
++
++  open_window (fixture, view, tab_behavior);
++}
++
++static void
++assert_focus_header (Fixture    *fixture,
++                     const char *start)
++{
++  GtkWidget *focus = gtk_root_get_focus (GTK_ROOT (fixture->window));
++  GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (fixture->view));
++  graphene_rect_t bounds;
++
++  assert_focus_button (fixture, start);
++
++  gtk_test_widget_wait_for_draw (fixture->window);
++  g_assert_true (gtk_widget_compute_bounds (gtk_widget_get_parent (focus), fixture->view, &bounds));
++  g_assert_cmpfloat (bounds.origin.y, >=, 0);
++  g_assert_cmpfloat (bounds.origin.y + bounds.size.height, <=, gtk_adjustment_get_page_size (adjustment));
++}
++
++static void
++test_header_tab_all (void)
++{
++  Fixture fixture;
++
++  open_sections (&fixture, GTK_LIST_TAB_ALL, "");
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_header (&fixture, "0");
++  for (guint i = 0; i < 10; i++)
++    move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "9");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_header (&fixture, "10");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "10");
++
++  move_focus (&fixture, GTK_DIR_TAB_BACKWARD);
++  assert_focus_header (&fixture, "10");
++  move_focus (&fixture, GTK_DIR_TAB_BACKWARD);
++  assert_focus_item (&fixture, "9");
++
++  /* A header that is not visible gets scrolled to */
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (fixture.view), 50, GTK_LIST_SCROLL_FOCUS, NULL);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  move_focus (&fixture, GTK_DIR_TAB_BACKWARD);
++  assert_focus_header (&fixture, "50");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_header_tab_item (void)
++{
++  Fixture fixture;
++
++  open_sections (&fixture, GTK_LIST_TAB_ITEM, "");
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_header (&fixture, "0");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "0");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  g_assert_true (gtk_root_get_focus (GTK_ROOT (fixture.window)) == fixture.button);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_header_keys (void)
++{
++  Fixture fixture;
++
++  open_sections (&fixture, GTK_LIST_TAB_ALL, "0");
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_header (&fixture, "0");
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (fixture.view), 10, GTK_LIST_SCROLL_FOCUS, NULL);
++  move_focus (&fixture, GTK_DIR_TAB_BACKWARD);
++  assert_focus_header (&fixture, "10");
++  press_key (&fixture, "Down");
++  assert_focus_item (&fixture, "10");
++  move_focus (&fixture, GTK_DIR_TAB_BACKWARD);
++  assert_focus_header (&fixture, "10");
++  press_key (&fixture, "Up");
++  assert_focus_item (&fixture, "9");
++
++  /* The first item can't take the focus */
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (fixture.view), 1, GTK_LIST_SCROLL_FOCUS, NULL);
++  move_focus (&fixture, GTK_DIR_TAB_BACKWARD);
++  assert_focus_header (&fixture, "0");
++  press_key (&fixture, "Down");
++  assert_focus_item (&fixture, "1");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
+ static void
+ test_header_at_start (gconstpointer filled_later)
+ {
+@@ -1298,6 +1436,9 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/listview/focus/header/tab-all", GINT_TO_POINTER (GTK_LIST_TAB_ALL), test_header);
+   g_test_add_data_func ("/listview/focus/header/tab-item", GINT_TO_POINTER (GTK_LIST_TAB_ITEM), test_header);
+ 
++  g_test_add_func ("/listview/header/focus/tab-all", test_header_tab_all);
++  g_test_add_func ("/listview/header/focus/tab-item", test_header_tab_item);
++  g_test_add_func ("/listview/header/focus/keys", test_header_keys);
+   g_test_add_data_func ("/listview/header/at-start", GINT_TO_POINTER (FALSE), test_header_at_start);
+   g_test_add_data_func ("/listview/header/at-start-filled-later", GINT_TO_POINTER (TRUE), test_header_at_start);
+ 
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index d94eae279d4d0b39f631c6fe3e440528f312f76e..f8089aa694a9f5464b59b4e9069febcbae242b4c 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -264,6 +264,8 @@ focus_chain_tests = [
+   [ 'basic', 'tab-backward' ],
+   [ 'basic', 'left' ],
+   [ 'basic', 'right' ],
++  [ 'listview-headers', 'tab' ],
++  [ 'listview-headers', 'tab-backward' ],
+   [ 'widget-factory', 'tab' ],
+   [ 'widget-factory', 'tab-backward' ],
+   # flaky

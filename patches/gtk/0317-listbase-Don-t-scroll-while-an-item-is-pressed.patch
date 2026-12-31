@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:33:44 +0100
+Subject: [PATCH] listbase: Don't scroll while an item is pressed
+
+A press moves the focus to the item or to a widget in it, and the list
+scrolled until the item was fully visible. When a button in an item that
+is partly out of view was pressed, it was no longer under the pointer at
+the release, so it was not clicked. A second click on the item also hit
+another one, so a double click did not activate it. A column view
+scrolled sideways to the column of the button in the same way.
+
+Leave the list where it is when the focus moves because of a press. The
+list still scrolls when the focus moves in any other way.
+
+Test included.
+
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/work_items/5979
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3685
+Packet: gtk-list-press-scrolls
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnviewrowwidget.c b/gtk/gtkcolumnviewrowwidget.c
+index 66790bbe86a8dd710a7e297ff0408590846256a3..26a867eb304ce5928258efb485ac2a87fe993445 100644
+--- a/gtk/gtkcolumnviewrowwidget.c
++++ b/gtk/gtkcolumnviewrowwidget.c
+@@ -379,9 +379,12 @@ gtk_column_view_row_widget_set_focus_child (GtkWidget *widget,
+ 
+   if (child)
+     {
++      gboolean pressed = (gtk_widget_get_state_flags (child) & GTK_STATE_FLAG_ACTIVE) != 0;
++
++      /* A press moves the focus, but the release has to find the same widget under the pointer */
+       gtk_column_view_set_focus_column (gtk_column_view_row_widget_get_column_view (self),
+                                         gtk_column_view_row_child_get_column (child),
+-                                        TRUE);
++                                        !pressed);
+     }
+ }
+ 
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index ff6e7bc316771ad92f598b039433c93e0bb1ea73..5ab7fce4e350a0585ad90338f062e8285ab2b365 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -1377,6 +1377,23 @@ gtk_list_base_set_anchor_in_view (GtkListBase        *self,
+   gtk_list_base_set_anchor_view (self, priv->orientation, y);
+ }
+ 
++/* Makes the item the anchor without scrolling the list */
++static void
++gtk_list_base_set_anchor_in_place (GtkListBase *self,
++                                   guint        pos)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  GdkRectangle area;
++  int x, y;
++
++  if (!gtk_list_base_get_allocation (self, pos, &area))
++    return;
++
++  gtk_list_base_get_adjustment_values (self, OPPOSITE_ORIENTATION (priv->orientation), &x, NULL, NULL);
++  gtk_list_base_get_adjustment_values (self, priv->orientation, &y, NULL, NULL);
++  gtk_list_base_set_anchor_in_view (self, pos, &area, x, y);
++}
++
+ static void
+ gtk_list_base_scroll_to_item (GtkListBase   *self,
+                               guint          pos,
+@@ -1479,14 +1496,19 @@ gtk_list_base_set_focus_child (GtkWidget *widget,
+ {
+   GtkListBase *self = GTK_LIST_BASE (widget);
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  gboolean pressed;
+   guint pos;
+ 
+   GTK_WIDGET_CLASS (gtk_list_base_parent_class)->set_focus_child (widget, child);
+ 
++  /* A press moves the focus, but the release has to find the same widget under the pointer */
++  pressed = child != NULL && (gtk_widget_get_state_flags (child) & GTK_STATE_FLAG_ACTIVE) != 0;
++
+   if (child != NULL && GTK_IS_LIST_HEADER_BASE (child))
+     {
+       pos = gtk_list_header_base_get_start (GTK_LIST_HEADER_BASE (child));
+-      gtk_list_base_scroll_to_header (self, pos);
++      if (!pressed)
++        gtk_list_base_scroll_to_header (self, pos);
+       gtk_list_item_tracker_set_position (priv->item_manager, priv->focus, pos, 0, 0);
+       return;
+     }
+@@ -1499,7 +1521,10 @@ gtk_list_base_set_focus_child (GtkWidget *widget,
+   if (!gtk_list_item_tracker_is_set (priv->item_manager, priv->focus) ||
+       pos != gtk_list_item_tracker_get_position (priv->item_manager, priv->focus))
+     {
+-      gtk_list_base_scroll_to_item (self, pos, NULL);
++      if (pressed)
++        gtk_list_base_set_anchor_in_place (self, pos);
++      else
++        gtk_list_base_scroll_to_item (self, pos, NULL);
+       gtk_list_item_tracker_set_position (priv->item_manager,
+                                           priv->focus,
+                                           pos,
+diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
+index 2b598dbae4c254a82428a929442ddbc378de8bc4..7dcbe103cac4e2b350b2c5f21738b33b6d6192e5 100644
+--- a/testsuite/gtk/listscrolling.c
++++ b/testsuite/gtk/listscrolling.c
+@@ -15,6 +15,9 @@
+ 
+ #include <gtk/gtk.h>
+ 
++#define GTK_COMPILATION
++#include "gdk/gdkeventsprivate.h"
++
+ #define VIEW_HEIGHT 400
+ 
+ typedef struct
+@@ -289,6 +292,168 @@ test_view_height (gconstpointer type)
+   g_object_unref (list);
+ }
+ 
++static void
++send_event (GtkWidget    *widget,
++            GdkEventType  type,
++            double        x,
++            double        y,
++            guint32       time)
++{
++  GtkNative *native = gtk_widget_get_native (widget);
++  GdkSurface *surface = gtk_native_get_surface (native);
++  GdkDevice *pointer = gdk_seat_get_pointer (gdk_display_get_default_seat (gtk_widget_get_display (widget)));
++  graphene_point_t point;
++  double native_x, native_y;
++  GdkEvent *event;
++  gboolean handled;
++
++  g_assert_true (gtk_widget_compute_point (widget, GTK_WIDGET (native), &GRAPHENE_POINT_INIT (x, y), &point));
++  gtk_native_get_surface_transform (native, &native_x, &native_y);
++  x = point.x + native_x;
++  y = point.y + native_y;
++
++  if (type == GDK_MOTION_NOTIFY)
++    {
++      GdkMotionEvent *motion = (GdkMotionEvent *) g_type_create_instance (GDK_TYPE_MOTION_EVENT);
++
++      motion->x = x;
++      motion->y = y;
++      event = (GdkEvent *) motion;
++    }
++  else if (type == GDK_BUTTON_PRESS || type == GDK_BUTTON_RELEASE)
++    {
++      GdkButtonEvent *button = (GdkButtonEvent *) g_type_create_instance (GDK_TYPE_BUTTON_EVENT);
++
++      button->x = x;
++      button->y = y;
++      button->button = GDK_BUTTON_PRIMARY;
++      button->state = type == GDK_BUTTON_RELEASE ? GDK_BUTTON1_MASK : 0;
++      event = (GdkEvent *) button;
++    }
++  else
++    {
++      GdkTouchEvent *touch = (GdkTouchEvent *) g_type_create_instance (GDK_TYPE_TOUCH_EVENT);
++
++      touch->x = x;
++      touch->y = y;
++      touch->sequence = GUINT_TO_POINTER (1);
++      touch->touch_emulating = TRUE;
++      event = (GdkEvent *) touch;
++    }
++
++  event->event_type = type;
++  event->surface = g_object_ref (surface);
++  event->device = g_object_ref (pointer);
++  event->time = time;
++  g_signal_emit_by_name (surface, "event", event, &handled);
++  gdk_event_unref (event);
++}
++
++/* Presses and releases the primary button at a point of the scrolled window */
++static void
++click (Fixture *fixture,
++       double   x,
++       double   y)
++{
++  send_event (fixture->scrolled_window, GDK_MOTION_NOTIFY, x, y, GDK_CURRENT_TIME);
++  send_event (fixture->scrolled_window, GDK_BUTTON_PRESS, x, y, GDK_CURRENT_TIME);
++  gtk_test_widget_wait_for_draw (fixture->window);
++  send_event (fixture->scrolled_window, GDK_BUTTON_RELEASE, x, y, GDK_CURRENT_TIME);
++  gtk_test_widget_wait_for_draw (fixture->window);
++}
++
++/* Clicks the middle of a widget */
++static void
++click_widget (Fixture   *fixture,
++              GtkWidget *widget)
++{
++  graphene_rect_t bounds;
++
++  g_assert_true (gtk_widget_compute_bounds (widget, fixture->scrolled_window, &bounds));
++  click (fixture,
++         bounds.origin.x + bounds.size.width / 2,
++         bounds.origin.y + bounds.size.height / 2);
++}
++
++static void
++count (guint *counter)
++{
++  (*counter)++;
++}
++
++static void
++test_press_cut_row (gconstpointer type)
++{
++  Fixture fixture;
++  GtkStringList *list = create_rows (20, 100);
++
++  open_view (&fixture, type, G_LIST_MODEL (list));
++
++  for (guint position = 8; position < 10; position++)
++    {
++      GtkWidget *button, *focus;
++      guint clicked = 0;
++      double value;
++
++      /* The end of the view cuts the row off */
++      scroll_to (&fixture, position, GTK_LIST_SCROLL_NONE);
++      gtk_test_widget_wait_for_draw (fixture.window);
++      value = gtk_adjustment_get_value (fixture.adjustment) - 50;
++      scroll (&fixture, value);
++
++      button = get_button (G_LIST_MODEL (list), position);
++      gtk_widget_set_focus_on_click (button, position == 8);
++      g_signal_connect_swapped (button, "clicked", G_CALLBACK (count), &clicked);
++      click_widget (&fixture, button);
++      g_assert_cmpuint (clicked, ==, 1);
++      assert_scrolled_to (&fixture, value);
++      focus = gtk_root_get_focus (GTK_ROOT (fixture.window));
++      g_assert_true (focus == button || gtk_widget_is_ancestor (button, focus));
++
++      /* Without a press, the list scrolls to the row that gets the focus */
++      gtk_widget_grab_focus (get_button (G_LIST_MODEL (list), position - 1));
++      assert_scrolled_to (&fixture, value);
++      gtk_widget_grab_focus (button);
++      gtk_test_widget_wait_for_draw (fixture.window);
++      assert_row_visible (&fixture, G_LIST_MODEL (list), position);
++    }
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++  g_object_unref (list);
++}
++
++static void
++test_press_cut_column (void)
++{
++  Fixture fixture;
++  GtkStringList *list = create_rows (3, 60);
++  GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++  GtkColumnViewColumn *column = gtk_column_view_column_new (NULL, factory);
++  GtkAdjustment *adjustment;
++  GtkWidget *button;
++  guint clicked = 0;
++
++  open_view (&fixture, GSIZE_TO_POINTER (GTK_TYPE_COLUMN_VIEW), G_LIST_MODEL (list));
++  g_signal_connect (factory, "bind", G_CALLBACK (bind_row), NULL);
++  gtk_column_view_column_set_fixed_width (column, 500);
++  gtk_column_view_insert_column (GTK_COLUMN_VIEW (fixture.view), 0, column);
++  g_object_unref (column);
++  gtk_test_widget_wait_for_draw (fixture.window);
++
++  /* The start of the view cuts the first column off */
++  adjustment = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (fixture.scrolled_window));
++  gtk_adjustment_set_value (adjustment, 100);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  button = get_button (G_LIST_MODEL (list), 1);
++  g_signal_connect_swapped (button, "clicked", G_CALLBACK (count), &clicked);
++  click_widget (&fixture, button);
++  g_assert_cmpuint (clicked, ==, 1);
++  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), ==, 100);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++  g_object_unref (list);
++}
++
+ static void
+ test_scroll_info (gconstpointer type)
+ {
+@@ -356,6 +521,7 @@ add_tests (const char *name,
+     { "large-row", test_large_row },
+     { "scroll-info", test_scroll_info },
+     { "view-height", test_view_height },
++    { "press-cut-row", test_press_cut_row },
+   };
+ 
+   for (guint i = 0; i < G_N_ELEMENTS (tests); i++)
+@@ -376,6 +542,7 @@ main (int argc, char *argv[])
+   add_tests ("gridview", GTK_TYPE_GRID_VIEW);
+   add_tests ("columnview", GTK_TYPE_COLUMN_VIEW);
+ 
++  g_test_add_func ("/columnview/scrolling/press-cut-column", test_press_cut_column);
+   g_test_add_func ("/listview/scrolling/scroll-info-horizontal", test_scroll_info_horizontal);
+ 
+   return g_test_run ();

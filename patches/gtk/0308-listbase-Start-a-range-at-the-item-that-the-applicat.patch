@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:03:57 +0100
+Subject: [PATCH] listbase: Start a range at the item that the application
+ selected
+
+Shift+click selects a range from the item that was last clicked. When the
+application had selected another item since, or a rubberband had, the
+range still started at the old one, so it selected items that nobody
+picked and could leave out the selected one.
+
+Start at the first selected item then, unless the old one is selected
+too. A range still starts at an item that was unselected with Ctrl+click.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3824
+Packet: gtk-list-range-from-selection
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/5485
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 3a4600bdaada2ba9e6fa05279ba208f22f06609b..7cc2416cd0325b9b6b270118d8d2ba0887a3d958 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -94,6 +94,8 @@ struct _GtkListBasePrivate
+   guint above_below_widgets;
+   /* the last item that was selected - basically the location to extend selections from */
+   GtkListItemTracker *selected;
++  /* TRUE if the selection was changed by other means than gtk_list_base_select_item() since */
++  gboolean selection_changed;
+   /* the item that has input focus */
+   GtkListItemTracker *focus;
+ 
+@@ -213,6 +215,14 @@ gtk_list_base_model_items_changed_cb (GtkListBase *self)
+     gtk_list_base_clear_delayed_scroll (self);
+ }
+ 
++static void
++gtk_list_base_model_selection_changed_cb (GtkListBase *self)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++
++  priv->selection_changed = TRUE;
++}
++
+ static void
+ gtk_list_base_clear_model (GtkListBase *self)
+ {
+@@ -223,6 +233,7 @@ gtk_list_base_clear_model (GtkListBase *self)
+ 
+   gtk_list_base_clear_delayed_scroll (self);
+   g_signal_handlers_disconnect_by_func (priv->model, gtk_list_base_model_items_changed_cb, self);
++  g_signal_handlers_disconnect_by_func (priv->model, gtk_list_base_model_selection_changed_cb, self);
+   g_clear_object (&priv->model);
+ }
+ 
+@@ -484,6 +495,30 @@ gtk_list_base_get_allocation (GtkListBase  *self,
+   return GTK_LIST_BASE_GET_CLASS (self)->get_allocation (self, pos, area);
+ }
+ 
++/* If the application or a rubberband selected other items, a range starts at the first of them */
++static guint
++gtk_list_base_get_range_start (GtkListBase *self)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  guint start = gtk_list_item_tracker_get_position (priv->item_manager, priv->selected);
++
++  if (priv->selection_changed && !gtk_selection_model_is_selected (priv->model, start))
++    {
++      GtkBitset *selection = gtk_selection_model_get_selection (priv->model);
++
++      if (!gtk_bitset_is_empty (selection))
++        {
++          start = gtk_bitset_get_minimum (selection);
++          if (!gtk_list_item_manager_is_outdated (priv->item_manager))
++            gtk_list_item_tracker_set_position (priv->item_manager, priv->selected, start, 0, 0);
++        }
++
++      gtk_bitset_unref (selection);
++    }
++
++  return start;
++}
++
+ /*
+  * gtk_list_base_select_item:
+  * @self: a `GtkListBase`
+@@ -520,7 +555,7 @@ gtk_list_base_select_item (GtkListBase *self,
+ 
+   if (extend)
+     {
+-      guint extend_pos = gtk_list_item_tracker_get_position (priv->item_manager, priv->selected);
++      guint extend_pos = gtk_list_base_get_range_start (self);
+ 
+       if (extend_pos < n_items)
+         {
+@@ -557,7 +592,10 @@ gtk_list_base_select_item (GtkListBase *self,
+     }
+ 
+   if (success)
+-    return;
++    {
++      priv->selection_changed = FALSE;
++      return;
++    }
+ 
+   if (modify)
+     {
+@@ -571,6 +609,7 @@ gtk_list_base_select_item (GtkListBase *self,
+       gtk_selection_model_select_item (model, pos, TRUE);
+     }
+ 
++  priv->selection_changed = FALSE;
+   if (!gtk_list_item_manager_is_outdated (priv->item_manager))
+     gtk_list_item_tracker_set_position (priv->item_manager,
+                                         priv->selected,
+@@ -2820,6 +2859,8 @@ gtk_list_base_set_model (GtkListBase       *self,
+       gtk_list_item_manager_set_model (priv->item_manager, model);
+       /* This has to run after the handler of the item manager */
+       g_signal_connect_swapped (model, "items-changed", G_CALLBACK (gtk_list_base_model_items_changed_cb), self);
++      g_signal_connect_swapped (model, "selection-changed", G_CALLBACK (gtk_list_base_model_selection_changed_cb), self);
++      priv->selection_changed = TRUE;
+       gtk_list_base_set_anchor (self, 0, 0.0, GTK_PACK_START, 0.0, GTK_PACK_START);
+       priv->anchor_at_start = TRUE;
+     }
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index 2e4128da7a6e62c22998068de363661a5302654c..060f20a7da70a8283ed3f812d68326aed085a647 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -911,6 +911,82 @@ test_last_row (void)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++static void
++click (Fixture *fixture,
++       guint    position,
++       gboolean ctrl,
++       gboolean shift)
++{
++  GtkWidget *view = fixture->view;
++
++  gtk_widget_activate_action (GTK_IS_COLUMN_VIEW (view) ? gtk_widget_get_last_child (view) : view,
++                              "list.select-item", "(ubb)", position, ctrl, shift);
++}
++
++static void
++assert_selection (GtkSelectionModel *model,
++                  const char        *expected)
++{
++  GString *selection = g_string_new (NULL);
++
++  for (guint i = 0; i < g_list_model_get_n_items (G_LIST_MODEL (model)); i++)
++    {
++      if (gtk_selection_model_is_selected (model, i))
++        g_string_append_printf (selection, selection->len > 0 ? " %u" : "%u", i);
++    }
++
++  g_assert_cmpstr (selection->str, ==, expected);
++  g_string_free (selection, TRUE);
++}
++
++static GtkSelectionModel *
++create_multi_selection (guint n_items)
++{
++  GtkStringList *list = gtk_string_list_new (NULL);
++
++  fill_list (list, n_items);
++
++  return GTK_SELECTION_MODEL (gtk_multi_selection_new (G_LIST_MODEL (list)));
++}
++
++static void
++test_select_range (gconstpointer type)
++{
++  Fixture fixture;
++  GtkSelectionModel *model = create_multi_selection (10);
++
++  /* A range starts at the selected item of a new model */
++  gtk_selection_model_select_item (model, 6, TRUE);
++  open_view (&fixture, type, g_object_ref (model), GTK_LIST_TAB_ALL);
++  click (&fixture, 8, FALSE, TRUE);
++  assert_selection (model, "6 7 8");
++
++  /* And at the item that the application selected last */
++  click (&fixture, 1, FALSE, FALSE);
++  gtk_selection_model_select_item (model, 5, TRUE);
++  click (&fixture, 4, FALSE, TRUE);
++  assert_selection (model, "4 5");
++  click (&fixture, 7, FALSE, TRUE);
++  assert_selection (model, "5 6 7");
++
++  /* But the start stays when the application selects more items */
++  click (&fixture, 3, FALSE, FALSE);
++  gtk_selection_model_select_item (model, 1, FALSE);
++  click (&fixture, 4, FALSE, TRUE);
++  assert_selection (model, "3 4");
++
++  /* And when the user unselects its item */
++  gtk_selection_model_select_all (model);
++  click (&fixture, 4, TRUE, FALSE);
++  click (&fixture, 6, TRUE, TRUE);
++  assert_selection (model, "0 1 2 3 7 8 9");
++  click (&fixture, 2, TRUE, TRUE);
++  assert_selection (model, "0 1 7 8 9");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++  g_object_unref (model);
++}
++
+ static void
+ bind_button (GtkSignalListItemFactory *factory,
+              GtkColumnViewCell        *cell,
+@@ -1399,6 +1475,7 @@ add_tests (const char *name,
+     { "scroll-to", test_scroll_to },
+     { "scroll-in-items-changed", test_scroll_in_items_changed },
+     { "use-in-items-changed", test_use_in_items_changed },
++    { "select-range", test_select_range },
+     { "before-size/grab", test_grab_before_size },
+     { "before-size/scroll-to", test_scroll_to_before_size },
+     { "multi-selection", test_multi_selection },

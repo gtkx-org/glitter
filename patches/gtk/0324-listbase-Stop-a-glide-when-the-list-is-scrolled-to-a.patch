@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:42:47 +0100
+Subject: [PATCH] listbase: Stop a glide when the list is scrolled to an item
+
+gtk_list_view_scroll_to() and the arrow keys had no effect while the
+list still moved after a flick. The kinetic scrolling set its own
+position on the next frame.
+
+Stop the kinetic scrolling of the scrolled window first.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4058
+Packet: gtk-list-scroll-to-glide
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index cab740c6b50d10e18e588556afe804177c9a67fb..ef03330c81857469e0a8457eb0b7e5a67299b0b0 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -35,6 +35,7 @@
+ #include "gtkmultiselection.h"
+ #include "gtkorientable.h"
+ #include "gtkscrollable.h"
++#include "gtkscrolledwindowprivate.h"
+ #include "gtkscrollinfoprivate.h"
+ #include "gtksingleselection.h"
+ #include "gtksnapshot.h"
+@@ -1427,6 +1428,8 @@ gtk_list_base_scroll_to_item (GtkListBase   *self,
+       return;
+     }
+ 
++  gtk_scrolled_window_stop_kinetic_scrolling (GTK_WIDGET (self), priv->adjustment[priv->orientation]);
++
+   x = gtk_scroll_info_compute_for_orientation (scroll, OPPOSITE_ORIENTATION (priv->orientation),
+                                                area.x, area.width, viewport.x, viewport.width);
+   y = gtk_scroll_info_compute_for_orientation (scroll, priv->orientation,
+diff --git a/gtk/gtkscrolledwindow.c b/gtk/gtkscrolledwindow.c
+index c1c32a1c1059c31b7c0a89a26d88319b1fdac481..f1c92949963a70a409edf392cda9cbf5853fe2c0 100644
+--- a/gtk/gtkscrolledwindow.c
++++ b/gtk/gtkscrolledwindow.c
+@@ -24,7 +24,7 @@
+ 
+ #include "config.h"
+ 
+-#include "gtkscrolledwindow.h"
++#include "gtkscrolledwindowprivate.h"
+ 
+ #include "gtkadjustment.h"
+ #include "gtkadjustmentprivate.h"
+@@ -3501,6 +3501,40 @@ gtk_scrolled_window_cancel_deceleration (GtkScrolledWindow *scrolled_window)
+     }
+ }
+ 
++/*
++ * gtk_scrolled_window_stop_kinetic_scrolling:
++ * @widget: a widget
++ * @adjustment: the adjustment that the widget is about to scroll
++ *
++ * Stops the kinetic scrolling of the scrolled window that uses @adjustment to
++ * scroll @widget. Otherwise, it would go on from its own position.
++ **/
++void
++gtk_scrolled_window_stop_kinetic_scrolling (GtkWidget     *widget,
++                                            GtkAdjustment *adjustment)
++{
++  GtkWidget *scrolled_window = gtk_widget_get_ancestor (widget, GTK_TYPE_SCROLLED_WINDOW);
++  GtkScrolledWindowPrivate *priv;
++  GtkAdjustment *hadjustment, *vadjustment;
++
++  if (scrolled_window == NULL)
++    return;
++
++  priv = gtk_scrolled_window_get_instance_private (GTK_SCROLLED_WINDOW (scrolled_window));
++  hadjustment = gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->hscrollbar));
++  vadjustment = gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->vscrollbar));
++
++  if (priv->deceleration_id == 0 || (adjustment != hadjustment && adjustment != vadjustment))
++    return;
++
++  gtk_scrolled_window_invalidate_overshoot (GTK_SCROLLED_WINDOW (scrolled_window));
++  gtk_scrolled_window_cancel_deceleration (GTK_SCROLLED_WINDOW (scrolled_window));
++  g_clear_pointer (&priv->hscrolling, gtk_kinetic_scrolling_free);
++  g_clear_pointer (&priv->vscrolling, gtk_kinetic_scrolling_free);
++  priv->unclamped_hadj_value = gtk_adjustment_get_value (hadjustment);
++  priv->unclamped_vadj_value = gtk_adjustment_get_value (vadjustment);
++}
++
+ static void
+ kinetic_scroll_stop_notify (GtkScrolledWindow *scrolled_window)
+ {
+diff --git a/gtk/gtkscrolledwindowprivate.h b/gtk/gtkscrolledwindowprivate.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a1585b8acb78d5bab904278013abaf50e5da82c
+--- /dev/null
++++ b/gtk/gtkscrolledwindowprivate.h
+@@ -0,0 +1,25 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include "gtkscrolledwindow.h"
++
++G_BEGIN_DECLS
++
++void    gtk_scrolled_window_stop_kinetic_scrolling      (GtkWidget      *widget,
++                                                         GtkAdjustment  *adjustment);
++
++G_END_DECLS
+diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
+index 84de1af05ea55baa52ab48e03a7a07ee1afac1d6..b639a2899855e2142f558830e56cb813e26ae5e1 100644
+--- a/testsuite/gtk/listscrolling.c
++++ b/testsuite/gtk/listscrolling.c
+@@ -257,6 +257,7 @@ assert_row_visible (Fixture    *fixture,
+   GtkWidget *row = gtk_widget_get_parent (get_button (model, position));
+   graphene_rect_t bounds;
+ 
++  g_assert_true (gtk_widget_get_mapped (row));
+   g_assert_true (gtk_widget_compute_bounds (row, fixture->scrolled_window, &bounds));
+   g_assert_cmpfloat (bounds.origin.y, >=, 0);
+   g_assert_cmpfloat (bounds.origin.y + bounds.size.height, <=, gtk_widget_get_height (fixture->scrolled_window));
+@@ -731,6 +732,38 @@ test_glide_tap (gconstpointer type)
+   g_object_unref (list);
+ }
+ 
++static void
++test_glide_scroll_to (gconstpointer type)
++{
++  Fixture fixture;
++  GtkStringList *list = create_rows (200, 60);
++  double value;
++
++  open_view (&fixture, type, G_LIST_MODEL (list));
++
++  for (guint i = 0; i < 2; i++)
++    {
++      guint position = i == 0 ? 180 : 0;
++
++      scroll (&fixture, round (get_end (&fixture) / 2));
++      flick (&fixture);
++      gtk_test_widget_wait_for_draw (fixture.window);
++      gtk_test_widget_wait_for_draw (fixture.window);
++
++      /* The glide ends there */
++      scroll_to (&fixture, position, GTK_LIST_SCROLL_NONE);
++      gtk_test_widget_wait_for_draw (fixture.window);
++      assert_row_visible (&fixture, G_LIST_MODEL (list), position);
++      value = gtk_adjustment_get_value (fixture.adjustment);
++      gtk_test_widget_wait_for_draw (fixture.window);
++      gtk_test_widget_wait_for_draw (fixture.window);
++      assert_scrolled_to (&fixture, value);
++    }
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++  g_object_unref (list);
++}
++
+ static void
+ test_overshoot (gconstpointer type)
+ {
+@@ -841,6 +874,7 @@ add_tests (const char *name,
+     { "filter-top-row", test_filter_top_row },
+     { "drag", test_drag },
+     { "glide", test_glide },
++    { "glide-scroll-to", test_glide_scroll_to },
+     { "glide-tap", test_glide_tap },
+     { "overshoot", test_overshoot },
+     { "press-cut-row", test_press_cut_row },

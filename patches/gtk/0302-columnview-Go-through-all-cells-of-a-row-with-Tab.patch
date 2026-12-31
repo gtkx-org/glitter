@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:47:45 +0100
+Subject: [PATCH] columnview: Go through all cells of a row with Tab
+
+Tab entered a row at the column that had the focus last, as the arrow
+keys do. It skipped the cells before that column, and left the view at a
+row that had nothing to focus from there on.
+
+With GTK_LIST_TAB_ALL, start at the first cell, or at the last one for
+Shift+Tab, and focus the row when none of its cells can take the focus.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3829
+Packet: gtk-column-view-tab-all-cells
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/5827
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnviewrowwidget.c b/gtk/gtkcolumnviewrowwidget.c
+index 95200a505ac6796b7e2a6c5b73bd48ac4f96df9d..421b0df689c1e2dec1d2185fcfed4f9de1e83add 100644
+--- a/gtk/gtkcolumnviewrowwidget.c
++++ b/gtk/gtkcolumnviewrowwidget.c
+@@ -277,7 +277,24 @@ gtk_column_view_row_widget_focus (GtkWidget        *widget,
+   if (current == NULL)
+     {
+       GtkColumnViewColumn *focus_column = gtk_column_view_get_focus_column (view);
+-      if (focus_column)
++
++      if (gtk_column_view_get_tab_behavior (view) == GTK_LIST_TAB_ALL &&
++          (direction == GTK_DIR_TAB_FORWARD || direction == GTK_DIR_TAB_BACKWARD))
++        {
++          /* Tab goes through all cells, so when it comes from a cell
++           * it goes to the first one and not to the row */
++          if (focus_column && direction == GTK_DIR_TAB_FORWARD)
++            {
++              for (child = gtk_widget_get_first_child (widget);
++                   child;
++                   child = gtk_widget_get_next_sibling (child))
++                {
++                  if (gtk_widget_child_focus (child, direction))
++                    return TRUE;
++                }
++            }
++        }
++      else if (focus_column)
+         {
+           current = gtk_column_view_row_widget_find_child (self, focus_column);
+           if (current && gtk_widget_child_focus (current, direction))
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index 2573920ea750092dd159bda9fadd97d4f566fe79..b17f15ac5e0f69b0a7383aadaf498cf18d71f173 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -795,6 +795,100 @@ test_last_row (void)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++static void
++bind_button (GtkSignalListItemFactory *factory,
++             GtkColumnViewCell        *cell,
++             const char               *column)
++{
++  guint row = gtk_column_view_cell_get_position (cell);
++  char *label = g_strdup_printf ("%u%s", row, column);
++
++  /* The second row has nothing to focus */
++  gtk_column_view_cell_set_child (cell, row == 1 ? gtk_label_new (label) : gtk_button_new_with_label (label));
++  g_free (label);
++}
++
++static void
++open_button_view (Fixture    *fixture,
++                  const char *unfocusable)
++{
++  const char *columns[] = { "a", "b" };
++  GtkWidget *view = create_unfocusable_view (GTK_TYPE_COLUMN_VIEW, 3, unfocusable);
++
++  for (guint i = 0; i < G_N_ELEMENTS (columns); i++)
++    {
++      GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++      GtkColumnViewColumn *column = gtk_column_view_column_new (NULL, factory);
++
++      g_signal_connect (factory, "bind", G_CALLBACK (bind_button), (gpointer) columns[i]);
++      gtk_column_view_append_column (GTK_COLUMN_VIEW (view), column);
++      g_object_unref (column);
++    }
++
++  open_window (fixture, view, GTK_LIST_TAB_ALL);
++}
++
++static void
++test_cells_tab (void)
++{
++  Fixture fixture;
++
++  open_button_view (&fixture, "");
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "0");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_button (&fixture, "0a");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_button (&fixture, "0b");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "1");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "2");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_button (&fixture, "2a");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_button (&fixture, "2b");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  g_assert_true (gtk_root_get_focus (GTK_ROOT (fixture.window)) == fixture.button);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_cells_tab_unfocusable_rows (void)
++{
++  Fixture fixture;
++
++  open_button_view (&fixture, "0 1 2");
++
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_button (&fixture, "0a");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_button (&fixture, "0b");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_button (&fixture, "2a");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_button (&fixture, "2b");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  g_assert_true (gtk_root_get_focus (GTK_ROOT (fixture.window)) == fixture.button);
++
++  move_focus (&fixture, GTK_DIR_TAB_BACKWARD);
++  assert_focus_button (&fixture, "2b");
++  move_focus (&fixture, GTK_DIR_TAB_BACKWARD);
++  assert_focus_button (&fixture, "2a");
++  move_focus (&fixture, GTK_DIR_TAB_BACKWARD);
++  assert_focus_button (&fixture, "0b");
++
++  /* The arrow keys stay in the column */
++  press_key (&fixture, "Down");
++  assert_focus_button (&fixture, "2b");
++  press_key (&fixture, "Up");
++  assert_focus_button (&fixture, "0b");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
+ static void
+ setup_header (GtkSignalListItemFactory *factory,
+               GtkListHeader            *header)
+@@ -1089,6 +1183,9 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/listview/header/at-start", GINT_TO_POINTER (FALSE), test_header_at_start);
+   g_test_add_data_func ("/listview/header/at-start-filled-later", GINT_TO_POINTER (TRUE), test_header_at_start);
+ 
++  g_test_add_func ("/columnview/focus/cells/tab", test_cells_tab);
++  g_test_add_func ("/columnview/focus/cells/tab-unfocusable-rows", test_cells_tab_unfocusable_rows);
++
+   g_test_add_func ("/columnview/empty-cell/fixed-width", test_empty_cell_fixed_width);
+   g_test_add_func ("/columnview/column-order", test_column_order);
+   g_test_add_func ("/columnview/column-order/removed-row", test_column_order_removed_row);

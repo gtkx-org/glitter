@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:47:22 +0100
+Subject: [PATCH] carousel: Keep scrolling from the same place when pages come
+ or go
+
+When pages are added or removed before the page that a scroll goes to, the
+position and the end of the scroll follow the pages. The start did not, so
+the carousel jumped past its page and came back. Move the start too.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3754
+Packet: adw-carousel-insert-while-scrolling
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-carousel.c b/src/adw-carousel.c
+index ea13f7deda1615c19221c27cc4d8429f61297a11..802e15aa5335ccab14194ad167e1a70bcb98e1f8 100644
+--- a/src/adw-carousel.c
++++ b/src/adw-carousel.c
+@@ -339,6 +339,13 @@ apply_position_shift (AdwCarousel *self)
+   self->position_shift = 0;
+   set_position (self, self->position + shift);
+   adw_swipe_tracker_shift_position (self->tracker, shift);
++
++  /* The page a scroll goes to has moved, so where it started moves too */
++  if (self->animation_target_child) {
++    self->animation_source_position += shift;
++    adw_spring_animation_set_value_from (ADW_SPRING_ANIMATION (self->animation),
++                                         self->animation_source_position);
++  }
+ }
+ 
+ static void
+diff --git a/tests/test-carousel.c b/tests/test-carousel.c
+index 83598f3956c97c563c6948c170ac4aaeb7a20efd..8f8e9f64a27a4ac836f89975a514de6daaf1565d 100644
+--- a/tests/test-carousel.c
++++ b/tests/test-carousel.c
+@@ -280,6 +280,57 @@ test_adw_carousel_add_while_scrolling (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++check_position_cb (AdwCarousel *carousel,
++                   GParamSpec  *pspec,
++                   GtkWidget   *target)
++{
++  int i, n_pages = adw_carousel_get_n_pages (carousel);
++
++  for (i = 0; i < n_pages; i++) {
++    if (adw_carousel_get_nth_page (carousel, i) == target)
++      break;
++  }
++
++  /* The scroll goes back by one page and never passes its page */
++  g_assert_cmpfloat (adw_carousel_get_position (carousel), >=, i - 0.01);
++  g_assert_cmpfloat (adw_carousel_get_position (carousel), <=, i + 1.01);
++}
++
++static void
++test_adw_carousel_insert_while_scrolling (void)
++{
++  AdwCarousel *carousel = ADW_CAROUSEL (adw_carousel_new ());
++  GtkWidget *child1, *child2, *child3, *window;
++  int i;
++
++  child1 = gtk_label_new ("");
++  child2 = gtk_label_new ("");
++  child3 = gtk_label_new ("");
++
++  adw_carousel_append (carousel, child1);
++  adw_carousel_append (carousel, child2);
++  adw_carousel_append (carousel, child3);
++  window = present_carousel (carousel);
++
++  adw_carousel_scroll_to (carousel, child3, FALSE);
++  adw_carousel_scroll_to (carousel, child2, TRUE);
++  wait_ms (50);
++
++  for (i = 0; i < 7; i++)
++    adw_carousel_prepend (carousel, gtk_label_new (""));
++
++  /* The position follows the pages at the next layout */
++  gtk_test_widget_wait_for_draw (GTK_WIDGET (carousel));
++  g_signal_connect (carousel, "notify::position", G_CALLBACK (check_position_cb), child2);
++
++  wait_ms (1000);
++  g_assert_true (adw_carousel_get_nth_page (carousel, 8) == child2);
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 8, DBL_EPSILON));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_adw_carousel_reorder (void)
+ {
+@@ -646,6 +697,7 @@ main (int   argc,
+   g_test_add_func("/Adwaita/Carousel/insert_while_adding", test_adw_carousel_insert_while_adding);
+   g_test_add_func("/Adwaita/Carousel/scroll_while_adding", test_adw_carousel_scroll_while_adding);
+   g_test_add_func("/Adwaita/Carousel/add_while_scrolling", test_adw_carousel_add_while_scrolling);
++  g_test_add_func("/Adwaita/Carousel/insert_while_scrolling", test_adw_carousel_insert_while_scrolling);
+   g_test_add_func("/Adwaita/Carousel/reorder", test_adw_carousel_reorder);
+   g_test_add_func("/Adwaita/Carousel/reorder_before_allocate", test_adw_carousel_reorder_before_allocate);
+   g_test_add_func("/Adwaita/Carousel/reorder_while_removing", test_adw_carousel_reorder_while_removing);

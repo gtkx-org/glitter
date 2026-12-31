@@ -6,15 +6,19 @@ import Gtk from "gi://Gtk?version=4.0";
 import System from "system";
 
 const REMOTE = "org.gnome.Mutter.RemoteDesktop";
+const SCREEN_CAST = "org.gnome.Mutter.ScreenCast";
 const SHIFT = 42;
 
 // Kept here, because the connection closes when it is collected, and Mutter's session ends with it
 const bus = Gio.DBus.session;
 
-const call = (path, name, method, type, ...args) =>
-    bus.call_sync(REMOTE, path, name, method, type ? new GLib.Variant(type, args) : null, null, 0, -1, null);
+const callOn = (service, path, name, method, type, ...args) =>
+    bus.call_sync(service, path, name, method, type ? new GLib.Variant(type, args) : null, null, 0, -1, null);
+
+const call = (...args) => callOn(REMOTE, ...args);
 
 let session = null;
+let touchscreen = null;
 let pointer = [0, 0];
 let failed = false;
 
@@ -64,9 +68,18 @@ export const runProgram = (program) => {
     System.exit(failed ? 1 : 0);
 };
 
-/** Runs an async program with the pointer and the keyboard of Mutter. */
-export const run = (program) => {
+/** Records the screen, because Mutter places touches on a recorded monitor only. Needs PipeWire. */
+const addTouchscreen = () => {
+    const [id] = call(session, "org.freedesktop.DBus.Properties", "Get", "(ss)", `${REMOTE}.Session`, "SessionId").recursiveUnpack();
+    const options = { "remote-desktop-session-id": new GLib.Variant("s", id) };
+    const [cast] = callOn(SCREEN_CAST, "/org/gnome/Mutter/ScreenCast", SCREEN_CAST, "CreateSession", "(a{sv})", options).deepUnpack();
+    [touchscreen] = callOn(SCREEN_CAST, cast, `${SCREEN_CAST}.Session`, "RecordMonitor", "(sa{sv})", "", {}).deepUnpack();
+};
+
+/** Runs an async program with the pointer, the keyboard and, if it asks for one, a touchscreen of Mutter. */
+export const run = (program, { touch = false } = {}) => {
     [session] = call("/org/gnome/Mutter/RemoteDesktop", REMOTE, "CreateSession").deepUnpack();
+    if (touch) addTouchscreen();
     notify("Start");
     notify("NotifyPointerMotionRelative", "(dd)", -5000, -5000);
     runProgram(program);
@@ -92,6 +105,22 @@ export const openWindow = async (child, { keyboard = true, titlebar = null } = {
 export const pressKey = (code) => {
     notify("NotifyKeyboardKeycode", "(ub)", code, true);
     notify("NotifyKeyboardKeycode", "(ub)", code, false);
+};
+
+/** Moves a finger over the screen from one point to another and lifts it while it moves. */
+export const swipe = async ([startX, startY], [endX, endY], steps = 25) => {
+    notify("NotifyTouchDown", "(sudd)", touchscreen, 0, startX, startY);
+    for (let step = 1; step <= steps; step++) {
+        await wait(8);
+        const at = step / steps;
+        notify("NotifyTouchMotion", "(sudd)", touchscreen, 0, startX + (endX - startX) * at, startY + (endY - startY) * at);
+    }
+    notify("NotifyTouchUp", "(u)", 0);
+};
+
+export const pressBackButton = () => {
+    notify("NotifyPointerButton", "(ib)", 0x113, true);
+    notify("NotifyPointerButton", "(ib)", 0x113, false);
 };
 
 export const holdButton = (held) => notify("NotifyPointerButton", "(ib)", 0x110, held);

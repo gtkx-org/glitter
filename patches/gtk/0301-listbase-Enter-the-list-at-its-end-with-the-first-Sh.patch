@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:47:32 +0100
+Subject: [PATCH] listbase: Enter the list at its end with the first Shift+Tab
+
+A list that never had the focus took it on its first item with Shift+Tab
+too, and on its last item from then on. Start at the last item the first
+time as well.
+
+Test included.
+
+Packet: gtk-list-first-shift-tab
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 725ed86fc9d81a48a65dd12f49f3b1b42d925bca..1145c7e9464521aa54e6c23eb1a06bad89e3b9c4 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -817,28 +817,10 @@ gtk_list_base_focus (GtkWidget        *widget,
+   pos = gtk_list_base_get_focus_position (self);
+   n_items = gtk_list_base_get_n_items (self);
+ 
+-  if (pos >= n_items)
+-    {
+-      if (n_items == 0)
+-        return FALSE;
++  if (n_items == 0)
++    return FALSE;
+ 
+-      pos = 0;
+-    }
+-  else if (focus_child == NULL)
+-    {
+-      /* Focus was outside the list, just grab the old focus item
+-       * while keeping the selection intact.
+-       */
+-      if (priv->tab_behavior == GTK_LIST_TAB_ALL &&
+-          gtk_list_base_get_initial_focus_position (self) == GTK_INVALID_LIST_POSITION)
+-        {
+-          if (direction == GTK_DIR_TAB_FORWARD)
+-            pos = 0;
+-          else if (direction == GTK_DIR_TAB_BACKWARD)
+-            pos = n_items - 1;
+-        }
+-    }
+-  else
++  if (focus_child != NULL && pos < n_items)
+     {
+       gboolean is_tab = direction == GTK_DIR_TAB_FORWARD || direction == GTK_DIR_TAB_BACKWARD;
+ 
+@@ -852,6 +834,22 @@ gtk_list_base_focus (GtkWidget        *widget,
+       return !is_tab && gtk_widget_keynav_failed (widget, direction);
+     }
+ 
++  if (pos >= n_items)
++    pos = 0;
++
++  /* Focus was outside the list, just grab the old focus item
++   * while keeping the selection intact.
++   */
++  if (focus_child == NULL &&
++      priv->tab_behavior == GTK_LIST_TAB_ALL &&
++      gtk_list_base_get_initial_focus_position (self) == GTK_INVALID_LIST_POSITION)
++    {
++      if (direction == GTK_DIR_TAB_FORWARD)
++        pos = 0;
++      else if (direction == GTK_DIR_TAB_BACKWARD)
++        pos = n_items - 1;
++    }
++
+   if (direction == GTK_DIR_TAB_BACKWARD || direction == GTK_DIR_UP || direction == GTK_DIR_LEFT)
+     {
+       next_direction = GTK_DIR_TAB_BACKWARD;
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index 078912d24a2b823751b0b001aa5ad4de06642dcd..2573920ea750092dd159bda9fadd97d4f566fe79 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -319,6 +319,19 @@ test_unselected_tab_all (gconstpointer type)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++static void
++test_unselected_tab_all_backward (gconstpointer type)
++{
++  Fixture fixture;
++
++  open_view (&fixture, type, create_selection (10, GTK_INVALID_LIST_POSITION), GTK_LIST_TAB_ALL);
++
++  move_focus (&fixture, GTK_DIR_TAB_BACKWARD);
++  assert_focus_item (&fixture, "9");
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
+ static void
+ test_selected_arrow (gconstpointer type)
+ {
+@@ -1033,6 +1046,7 @@ add_tests (const char *name,
+     { "selected/scrolls", test_selected_scrolls },
+     { "selected/filled-later", test_selected_filled_later },
+     { "unselected/tab-all", test_unselected_tab_all },
++    { "unselected/tab-all-backward", test_unselected_tab_all_backward },
+     { "last-focused", test_last_focused },
+     { "scroll-to", test_scroll_to },
+     { "before-size/grab", test_grab_before_size },

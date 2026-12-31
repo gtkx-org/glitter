@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:49:50 +0100
+Subject: [PATCH] listitemmanager: Allow changing the selection before the list
+ sees the items
+
+A handler of items-changed that runs before the one of the list can
+select an item that was just added, and a handler of selection-changed
+can remove one. The list then got a selection-changed for items that it
+has no tiles for, and read a NULL tile.
+
+Leave those items out. They get their state with their tile.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3838
+Packet: gtk-list-select-added-item
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8453
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index cccf8c65f3be4aad682e0b37b8833a26e50c2ad5..6605cb31da98fc7c4494f57293436be48c0a6264 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -1751,7 +1751,9 @@ gtk_list_item_manager_model_selection_changed_cb (GListModel         *model,
+       tile = gtk_rb_tree_node_get_next (tile);
+     }
+ 
+-  while (n_items > 0)
++  /* The selection can change before we have seen the items change. An item
++   * gets its state with its tile then. */
++  while (tile != NULL && n_items > 0)
+     {
+       if (tile->widget && tile->type == GTK_LIST_TILE_ITEM)
+         {
+diff --git a/testsuite/gtk/listitemmanager.c b/testsuite/gtk/listitemmanager.c
+index 03d87baaf722d0f5a0aa11d8a37ce6a3afca51a4..4260fe80a4c114c03c6a3061bb30ee917336cd48 100644
+--- a/testsuite/gtk/listitemmanager.c
++++ b/testsuite/gtk/listitemmanager.c
+@@ -874,6 +874,92 @@ test_scroll_to_smaller_items (void)
+   g_object_unref (model);
+ }
+ 
++static void
++select_added_cb (GtkSelectionModel *selection,
++                 guint              position,
++                 guint              removed,
++                 guint              added,
++                 gpointer           n_before)
++{
++  guint n = GPOINTER_TO_UINT (n_before);
++
++  gtk_selection_model_select_range (selection, position - n, added + n, TRUE);
++}
++
++static void
++assert_selected_row (GtkWidget *view,
++                     guint      position)
++{
++  GtkWidget *row;
++
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (view), position, GTK_LIST_SCROLL_NONE, NULL);
++  allocate_list_view (view);
++
++  for (row = gtk_widget_get_first_child (view);
++       gtk_list_item_base_get_position (GTK_LIST_ITEM_BASE (row)) != position;
++       row = gtk_widget_get_next_sibling (row))
++    { }
++
++  g_assert_true (gtk_widget_get_state_flags (row) & GTK_STATE_FLAG_SELECTED);
++}
++
++/* The handler runs before the one of the list, which has no tile for the item yet */
++static void
++test_select_in_items_changed (gconstpointer n_before)
++{
++  GtkStringList *model = create_heights (100, "40");
++  GtkSelectionModel *selection;
++  GtkAdjustment *adjustment;
++  GtkWidget *view;
++
++  view = create_list_view (model, &adjustment);
++  selection = GTK_SELECTION_MODEL (gtk_multi_selection_new (g_object_ref (G_LIST_MODEL (model))));
++  g_signal_connect (selection, "items-changed", G_CALLBACK (select_added_cb), (gpointer) n_before);
++  gtk_list_view_set_model (GTK_LIST_VIEW (view), selection);
++  allocate_list_view (view);
++
++  gtk_string_list_append (model, "40");
++  g_assert_true (gtk_selection_model_is_selected (selection, 100));
++  assert_selected_row (view, 100);
++
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (view)));
++  g_object_unref (selection);
++  g_object_unref (model);
++}
++
++static void
++remove_last_cb (GtkSelectionModel *selection,
++                guint              position,
++                guint              n_items,
++                GtkStringList     *model)
++{
++  g_signal_handlers_disconnect_by_func (selection, remove_last_cb, model);
++  gtk_string_list_remove (model, g_list_model_get_n_items (G_LIST_MODEL (model)) - 1);
++}
++
++static void
++test_remove_in_selection_changed (void)
++{
++  GtkStringList *model = create_heights (100, "40");
++  GtkSelectionModel *selection;
++  GtkAdjustment *adjustment;
++  GtkWidget *view;
++
++  view = create_list_view (model, &adjustment);
++  selection = GTK_SELECTION_MODEL (gtk_multi_selection_new (g_object_ref (G_LIST_MODEL (model))));
++  g_signal_connect (selection, "selection-changed", G_CALLBACK (remove_last_cb), model);
++  gtk_list_view_set_model (GTK_LIST_VIEW (view), selection);
++  allocate_list_view (view);
++
++  gtk_selection_model_select_range (selection, 98, 2, TRUE);
++  g_assert_cmpuint (g_list_model_get_n_items (G_LIST_MODEL (selection)), ==, 99);
++  assert_selected_row (view, 98);
++
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (view)));
++  g_object_unref (selection);
++  g_object_unref (model);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -889,6 +975,9 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listitemmanager/replace-focused-item", test_replace_focused_item);
+   g_test_add_func ("/listitemmanager/scroll-binds", test_scroll_binds);
+   g_test_add_func ("/listitemmanager/scroll-to-smaller-items", test_scroll_to_smaller_items);
++  g_test_add_data_func ("/listitemmanager/select-in-items-changed/added", GUINT_TO_POINTER (0), test_select_in_items_changed);
++  g_test_add_data_func ("/listitemmanager/select-in-items-changed/around-added", GUINT_TO_POINTER (1), test_select_in_items_changed);
++  g_test_add_func ("/listitemmanager/remove-in-selection-changed", test_remove_in_selection_changed);
+ 
+   return g_test_run ();
+ }

@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:54:05 +0100
+Subject: [PATCH] a11y: Use the displayed text of an entry in names
+
+When an accessible name takes its text from an entry, the name holds the
+text as the entry displays it.
+
+Test included.
+
+Packet: gtk-accessible-name-entry-text
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkatcontext.c b/gtk/gtkatcontext.c
+index a681b32a47c12ebaab94dea9d47834aee1db7b05..95aa0bc6ab92a74736a907b9604a96abcdcc0247 100644
+--- a/gtk/gtkatcontext.c
++++ b/gtk/gtkatcontext.c
+@@ -47,6 +47,7 @@
+ #include "gtkcolordialogbutton.h"
+ #include "gtkfontdialogbutton.h"
+ #include "gtkscalebutton.h"
++#include "gtktextprivate.h"
+ #include "print/gtkprinteroptionwidgetprivate.h"
+ 
+ #ifdef HAVE_ACCESSKIT
+@@ -1477,6 +1478,21 @@ gtk_at_context_prefers_label (GtkATContext *self)
+          gtk_widget_is_ancestor (GTK_WIDGET (list->data), GTK_WIDGET (self->accessible));
+ }
+ 
++/* Returns the text as the entry displays it */
++static char *
++get_editable_text (GtkEditable *editable)
++{
++  GtkEditable *delegate = editable;
++
++  while (delegate && !GTK_IS_TEXT (delegate))
++    delegate = gtk_editable_get_delegate (delegate);
++
++  if (delegate)
++    return gtk_text_get_display_text (GTK_TEXT (delegate), 0, -1);
++
++  return g_strdup (gtk_editable_get_text (editable));
++}
++
+ /* See the WAI-ARIA § 4.3, "Accessible Name and Description Computation",
+  * and https://www.w3.org/TR/accname-1.2/
+  */
+@@ -1563,12 +1579,16 @@ gtk_at_context_get_text_accumulate (GtkATContext          *self,
+         {
+           if (GTK_IS_EDITABLE (self->accessible))
+             {
+-              const char *text = gtk_editable_get_text (GTK_EDITABLE (self->accessible));
+-            if (text && not_just_space (text))
+-              append_with_space (res, text);
+-          }
+-        return;
+-      }
++              char *text = get_editable_text (GTK_EDITABLE (self->accessible));
++
++              if (not_just_space (text))
++                append_with_space (res, text);
++
++              g_free (text);
++            }
++
++          return;
++        }
+       else if (gtk_accessible_role_is_range_subclass (self->accessible_role))
+         {
+           if (gtk_accessible_attribute_set_contains (self->properties, GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT))
+diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
+index 4b81c2cb5827c9f948ac3361fda344f72bb13a97..d4bc282c6470a8aafd0f78c16d6d6a002b78550f 100644
+--- a/testsuite/a11y/names.c
++++ b/testsuite/a11y/names.c
+@@ -628,6 +628,56 @@ test_name_columnview_cell (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_name_hidden_text (void)
++{
++  GtkWidget *window, *box, *cell, *entry, *button;
++  char *name;
++
++  entry = gtk_entry_new ();
++  gtk_editable_set_text (GTK_EDITABLE (entry), "text");
++  gtk_entry_set_invisible_char (GTK_ENTRY (entry), '*');
++  gtk_entry_set_visibility (GTK_ENTRY (entry), FALSE);
++
++  cell = g_object_new (GTK_TYPE_BOX,
++                       "accessible-role", GTK_ACCESSIBLE_ROLE_GRID_CELL,
++                       NULL);
++  gtk_box_append (GTK_BOX (cell), entry);
++
++  button = gtk_button_new_from_icon_name ("edit-copy-symbolic");
++  gtk_accessible_update_relation (GTK_ACCESSIBLE (button),
++                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY, entry, NULL,
++                                  -1);
++
++  box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_box_append (GTK_BOX (box), cell);
++  gtk_box_append (GTK_BOX (box), button);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++
++  name = get_name (cell);
++  g_assert_cmpstr (name, ==, "****");
++  g_free (name);
++
++  name = get_name (button);
++  g_assert_cmpstr (name, ==, "****");
++  g_free (name);
++
++  gtk_entry_set_visibility (GTK_ENTRY (entry), TRUE);
++
++  name = get_name (cell);
++  g_assert_cmpstr (name, ==, "text");
++  g_free (name);
++
++  name = get_name (button);
++  g_assert_cmpstr (name, ==, "text");
++  g_free (name);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -648,6 +698,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/description/described-twice", test_description_described_twice);
+   g_test_add_func ("/a11y/name/dropdown-selected", test_name_dropdown_selected);
+   g_test_add_func ("/a11y/name/columnview-cell", test_name_columnview_cell);
++  g_test_add_func ("/a11y/name/hidden-text", test_name_hidden_text);
+ 
+   return g_test_run ();
+ }

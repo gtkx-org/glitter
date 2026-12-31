@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:41:35 +0100
+Subject: [PATCH] bottom-sheet: Move the focus into the sheet when it opens
+
+adw_bottom_sheet_set_open() only moves the focus while handle_focus is set.
+AdwDialog unsets it for its own sheet, but a new sheet never had it set, so
+the focus stayed in the content behind an open sheet.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3719
+Packet: adw-bottom-sheet-focus-on-open
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-bottom-sheet.c b/src/adw-bottom-sheet.c
+index f0cd368d516e4c6c53e050dabfa3c40266bc18f4..36dedcc0430b89c68859ef94dbcc2e86d92368c7 100644
+--- a/src/adw-bottom-sheet.c
++++ b/src/adw-bottom-sheet.c
+@@ -1142,6 +1142,7 @@ adw_bottom_sheet_init (AdwBottomSheet *self)
+   self->full_width = TRUE;
+   self->show_drag_handle = TRUE;
+   self->modal = TRUE;
++  self->handle_focus = TRUE;
+   self->can_open = TRUE;
+   self->can_close = TRUE;
+   self->showing_bottom_bar = TRUE;
+diff --git a/tests/test-bottom-sheet.c b/tests/test-bottom-sheet.c
+index 08cf02a24bdcd70db99b4d9ea04ad9f669fea2e2..f8517ab6d087f975e3aa4c14abedddc887c40375 100644
+--- a/tests/test-bottom-sheet.c
++++ b/tests/test-bottom-sheet.c
+@@ -338,6 +338,30 @@ test_adw_bottom_sheet_bottom_bar_dispose (void)
+   g_assert_finalize_object (sheet);
+ }
+ 
++static void
++test_adw_bottom_sheet_focus (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  AdwBottomSheet *sheet = ADW_BOTTOM_SHEET (adw_bottom_sheet_new ());
++  GtkWidget *content = gtk_button_new ();
++  GtkWidget *button = gtk_button_new ();
++
++  adw_bottom_sheet_set_content (sheet, content);
++  adw_bottom_sheet_set_sheet (sheet, button);
++
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (sheet));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_widget_grab_focus (content);
++
++  adw_bottom_sheet_set_open (sheet, TRUE);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == button);
++
++  adw_bottom_sheet_set_open (sheet, FALSE);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == content);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -357,6 +381,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/BottomSheet/can_close", test_adw_bottom_sheet_can_close);
+   g_test_add_func ("/Adwaita/BottomSheet/reveal_bottom_bar", test_adw_bottom_sheet_reveal_bottom_bar);
+   g_test_add_func ("/Adwaita/BottomSheet/bottom_bar_dispose", test_adw_bottom_sheet_bottom_bar_dispose);
++  g_test_add_func ("/Adwaita/BottomSheet/focus", test_adw_bottom_sheet_focus);
+ 
+   return g_test_run ();
+ }

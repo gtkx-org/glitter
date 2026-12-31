@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:06:20 +0100
+Subject: [PATCH] listitemmanager: Keep a header before its rows among the
+ children
+
+When a list scrolled up to more rows of a section whose header it
+already had, the new rows went before the header among the children of
+the list. A screen reader reads the children in that order, so it found
+the header after rows that belong to it.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4057
+Packet: gtk-list-header-order
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index 95c03ddd0ad27151425bdfbee17c37331e0ea101..789b714bfb51a5eb7d7cea51b47bb418e9086bf3 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -1487,6 +1487,9 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+               break;
+ 
+             case GTK_LIST_TILE_HEADER:
++              insert_after = tile->widget;
++              break;
++
+             case GTK_LIST_TILE_FOOTER:
+               break;
+ 
+diff --git a/testsuite/gtk/listitemmanager.c b/testsuite/gtk/listitemmanager.c
+index cedf957b7168db2c1392cbd98b35b47051ca115a..b104c5f23068bf8dbbbc283fbcca646634017af8 100644
+--- a/testsuite/gtk/listitemmanager.c
++++ b/testsuite/gtk/listitemmanager.c
+@@ -108,6 +108,7 @@ check_list_item_manager (GtkListItemManager  *items,
+ {
+   GListModel *model = G_LIST_MODEL (gtk_list_item_manager_get_model (items));
+   GtkListTile *tile;
++  GtkWidget *child;
+   guint n_items, n_tile_widgets;
+   guint i;
+   gboolean has_sections;
+@@ -122,6 +123,7 @@ check_list_item_manager (GtkListItemManager  *items,
+ 
+   n_items = 0;
+   n_tile_widgets = 0;
++  child = gtk_widget_get_first_child (widget);
+ 
+   for (tile = gtk_list_item_manager_get_first (items);
+        tile != NULL;
+@@ -197,7 +199,11 @@ check_list_item_manager (GtkListItemManager  *items,
+         }
+ 
+       if (tile->widget)
+-        n_tile_widgets++;
++        {
++          g_assert_true (tile->widget == child);
++          child = gtk_widget_get_next_sibling (child);
++          n_tile_widgets++;
++        }
+     }
+ 
+   g_assert_cmpint (section_state, ==, NO_SECTION);
+@@ -423,6 +429,47 @@ test_append_to_section (void)
+   gtk_window_destroy (GTK_WINDOW (widget));
+ }
+ 
++static void
++test_header_order (void)
++{
++  GListStore *store;
++  GtkNoSelection *selection;
++  GtkListItemManager *items;
++  GtkListItemTracker *tracker;
++  GtkWidget *widget;
++
++  widget = gtk_window_new ();
++  items = gtk_list_item_manager_new (widget,
++                                     split_simple,
++                                     create_simple_item,
++                                     prepare_simple,
++                                     create_simple_header);
++  g_object_set_data_full (G_OBJECT (widget), "the-items", items, g_object_unref);
++  tracker = gtk_list_item_tracker_new (items);
++
++  store = g_list_store_new (G_TYPE_LIST_MODEL);
++  for (guint i = 0; i < 3; i++)
++    {
++      GListModel *source = create_source_model (10, 10);
++      g_list_store_append (store, source);
++      g_object_unref (source);
++    }
++  selection = gtk_no_selection_new (G_LIST_MODEL (gtk_flatten_list_model_new (G_LIST_MODEL (store))));
++  gtk_list_item_manager_set_model (items, GTK_SELECTION_MODEL (selection));
++  gtk_list_item_manager_set_has_sections (items, TRUE);
++
++  /* Move up from the second section into the first one while the header
++   * between them stays */
++  gtk_list_item_tracker_set_position (items, tracker, 15, 0, 8);
++  check_list_item_manager (items, widget, &tracker, 1);
++  gtk_list_item_tracker_set_position (items, tracker, 8, 0, 15);
++  check_list_item_manager (items, widget, &tracker, 1);
++
++  gtk_list_item_tracker_free (items, tracker);
++  g_object_unref (selection);
++  gtk_window_destroy (GTK_WINDOW (widget));
++}
++
+ static void
+ test_replace_to_unseen_section (void)
+ {
+@@ -1054,6 +1101,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listitemmanager/create", test_create);
+   g_test_add_func ("/listitemmanager/create_with_items", test_create_with_items);
+   g_test_add_func ("/listitemmanager/append-to-section", test_append_to_section);
++  g_test_add_func ("/listitemmanager/header-order", test_header_order);
+   g_test_add_func ("/listitemmanager/replace-to-unseen-section", test_replace_to_unseen_section);
+   g_test_add_func ("/listitemmanager/exhaustive", test_exhaustive);
+   g_test_add_func ("/listitemmanager/scroll-in-notify-upper", test_scroll_in_notify_upper);
