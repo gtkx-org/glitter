@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 16:41:32 +0100
+Subject: [PATCH] filechooserwidget: Stop pasting when disposed
+
+The widget cancels its other operations when it is unmapped or disposed.
+Let it cancel the read of the clipboard as well. A second paste replaces
+the first one.
+
+Test included.
+
+Packet: gtk-file-chooser-pending-paste
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilechooserwidget.c b/gtk/gtkfilechooserwidget.c
+index 15d7cec9a974b168c7786e7c771e2bfb257396d7..c5f7fd3d6ea07617f2b1fa736b5b0317032ffdec 100644
+--- a/gtk/gtkfilechooserwidget.c
++++ b/gtk/gtkfilechooserwidget.c
+@@ -301,6 +301,7 @@ struct _GtkFileChooserWidget
+   GCancellable *update_current_folder_cancellable;
+   GCancellable *should_respond_get_info_cancellable;
+   GCancellable *file_exists_get_info_cancellable;
++  GCancellable *paste_cancellable;
+ 
+   LoadState load_state;
+   ReloadState reload_state;
+@@ -3099,6 +3100,9 @@ cancel_all_operations (GtkFileChooserWidget *impl)
+   if (impl->file_exists_get_info_cancellable)
+     g_cancellable_cancel (impl->file_exists_get_info_cancellable);
+   g_clear_object (&impl->file_exists_get_info_cancellable);
++  if (impl->paste_cancellable)
++    g_cancellable_cancel (impl->paste_cancellable);
++  g_clear_object (&impl->paste_cancellable);
+ 
+   search_stop_searching (impl, TRUE);
+   search_clear_engine (impl);
+@@ -5366,8 +5370,13 @@ location_popup_on_paste_handler (GtkFileChooserWidget *impl)
+ {
+   GdkClipboard *clipboard = gtk_widget_get_clipboard (GTK_WIDGET (impl));
+ 
++  if (impl->paste_cancellable)
++    g_cancellable_cancel (impl->paste_cancellable);
++  g_clear_object (&impl->paste_cancellable);
++
++  impl->paste_cancellable = g_cancellable_new ();
+   gdk_clipboard_read_text_async (clipboard,
+-                                 NULL,
++                                 impl->paste_cancellable,
+                                  paste_text_received,
+                                  impl);
+ }
+diff --git a/testsuite/gtk/filechooserwidget.c b/testsuite/gtk/filechooserwidget.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..83a62752a028de84888976265fec754f74561005
+--- /dev/null
++++ b/testsuite/gtk/filechooserwidget.c
+@@ -0,0 +1,43 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <gtk/gtk.h>
++
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++
++static void
++test_drop_while_pasting (void)
++{
++  GtkWidget *chooser = g_object_ref_sink (gtk_file_chooser_widget_new (GTK_FILE_CHOOSER_ACTION_OPEN));
++
++  gdk_clipboard_set_text (gtk_widget_get_clipboard (chooser), "file:///");
++  g_signal_emit_by_name (chooser, "location-popup-on-paste");
++
++  g_object_add_weak_pointer (G_OBJECT (chooser), (gpointer *) &chooser);
++  g_object_unref (chooser);
++  g_assert_null (chooser);
++
++  while (g_main_context_iteration (NULL, FALSE));
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_func ("/filechooserwidget/drop-while-pasting", test_drop_while_pasting);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 102f96083b11a7eaed237970322b539363234770..f0d0342f65b24bbe6100ee24749bd563d52be20c 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -42,6 +42,7 @@ tests = [
+   { 'name': 'dropdown' },
+   { 'name': 'entry' },
+   { 'name': 'expression' },
++  { 'name': 'filechooserwidget' },
+   { 'name': 'filefilter' },
+   { 'name': 'filter' },
+   { 'name': 'filterlistmodel' },

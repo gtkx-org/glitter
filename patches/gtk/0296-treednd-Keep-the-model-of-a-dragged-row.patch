@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 16:41:38 +0100
+Subject: [PATCH] treednd: Keep the model of a dragged row
+
+The view that a row is dragged from can go away with its model before
+the row is dropped.
+
+Test included.
+
+Packet: gtk-tree-drag-row-model
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtktreednd.c b/gtk/deprecated/gtktreednd.c
+index 2e99323d212ef9b8b5f82454f6ae4348b18cb14f..ace25d0697c9953d912617c1abc169054edb9685 100644
+--- a/gtk/deprecated/gtktreednd.c
++++ b/gtk/deprecated/gtktreednd.c
+@@ -275,13 +275,22 @@ struct _GtkTreeRowData
+ static GtkTreeRowData *
+ gtk_tree_row_data_copy (GtkTreeRowData *src)
+ {
++  g_object_ref (src->model);
++
+   return g_memdup2 (src, sizeof (GtkTreeRowData) + strlen (src->path) + 1 -
+     (sizeof (GtkTreeRowData) - G_STRUCT_OFFSET (GtkTreeRowData, path)));
+ }
+ 
++static void
++gtk_tree_row_data_free (GtkTreeRowData *data)
++{
++  g_object_unref (data->model);
++  g_free (data);
++}
++
+ G_DEFINE_BOXED_TYPE (GtkTreeRowData, gtk_tree_row_data,
+                      gtk_tree_row_data_copy,
+-                     g_free)
++                     gtk_tree_row_data_free)
+ 
+ /**
+  * gtk_tree_create_row_drag_content:
+diff --git a/testsuite/gtk/dnd.c b/testsuite/gtk/dnd.c
+index 57e60eea16d682ffdc6ddcd81f240c3565f04508..84a698074119f47c73e9427cf7eb0c1d73194428 100644
+--- a/testsuite/gtk/dnd.c
++++ b/testsuite/gtk/dnd.c
+@@ -330,6 +330,39 @@ test_remove_widget_while_dragging (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++/* The content of a drag keeps the model of its row */
++static void
++test_row_content_keeps_model (void)
++{
++  GtkTreeModel *model = create_model ();
++  GtkTreePath *path = gtk_tree_path_new_from_indices (3, -1);
++  GdkContentProvider *content = gtk_tree_create_row_drag_content (model, path);
++  GValue value = G_VALUE_INIT;
++  GtkTreeModel *row_model;
++  GtkTreePath *row_path;
++  GError *error = NULL;
++
++  g_object_add_weak_pointer (G_OBJECT (model), (gpointer *) &model);
++  g_object_unref (model);
++  g_assert_nonnull (model);
++
++  g_value_init (&value, GTK_TYPE_TREE_ROW_DATA);
++  gdk_content_provider_get_value (content, &value, &error);
++  g_assert_no_error (error);
++  g_object_unref (content);
++  g_assert_nonnull (model);
++
++  g_assert_true (gtk_tree_get_row_drag_data (&value, &row_model, &row_path));
++  g_assert_true (row_model == model);
++  g_assert_cmpint (gtk_tree_path_compare (row_path, path), ==, 0);
++
++  g_value_unset (&value);
++  g_assert_null (model);
++
++  gtk_tree_path_free (row_path);
++  gtk_tree_path_free (path);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -351,6 +384,7 @@ main (int argc, char *argv[])
+                         GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_remove_widget_while_dragging);
+   g_test_add_data_func ("/dnd/remove-widget-while-dragging/textview",
+                         GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_remove_widget_while_dragging);
++  g_test_add_func ("/dnd/row-content-keeps-model", test_row_content_keeps_model);
+ 
+   return g_test_run ();
+ }

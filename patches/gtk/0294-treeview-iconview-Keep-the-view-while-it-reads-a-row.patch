@@ -1,0 +1,400 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 16:41:37 +0100
+Subject: [PATCH] treeview, iconview: Keep the view while it reads a row
+
+A view reads the row that is dragged over it or dropped on it, and can
+be removed before it gets the row.
+
+Test included.
+
+Packet: gtk-tree-drag-removed-view
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkiconview.c b/gtk/deprecated/gtkiconview.c
+index 240b07649e641668b9bb8d4fa64e44af70034267..cad3e0c12fd4b9be1e14d6e88704b205890984dc 100644
+--- a/gtk/deprecated/gtkiconview.c
++++ b/gtk/deprecated/gtkiconview.c
+@@ -6209,7 +6209,7 @@ gtk_icon_view_drag_motion (GtkDropTargetAsync *dest,
+            * determining whether to accept the drop
+            */
+           set_status_pending (drop, suggested_action);
+-          gdk_drop_read_value_async (drop, target, G_PRIORITY_DEFAULT, NULL, gtk_icon_view_drag_data_received, icon_view);
++          gdk_drop_read_value_async (drop, target, G_PRIORITY_DEFAULT, NULL, gtk_icon_view_drag_data_received, g_object_ref (icon_view));
+         }
+       else
+         {
+@@ -6270,7 +6270,7 @@ gtk_icon_view_drag_drop (GtkDropTargetAsync *dest,
+ 
+   if (target != G_TYPE_INVALID)
+     {
+-      gdk_drop_read_value_async (drop, target, G_PRIORITY_DEFAULT, NULL, gtk_icon_view_drag_data_received, icon_view);
++      gdk_drop_read_value_async (drop, target, G_PRIORITY_DEFAULT, NULL, gtk_icon_view_drag_data_received, g_object_ref (icon_view));
+       return TRUE;
+     }
+   else
+@@ -6293,15 +6293,15 @@ gtk_icon_view_drag_data_received (GObject *source,
+ 
+   value = gdk_drop_read_value_finish (drop, result, NULL);
+   if (!value)
+-    return;
++    goto out;
+ 
+   model = gtk_icon_view_get_model (icon_view);
+ 
+   if (!check_model_dnd (model, GTK_TYPE_TREE_DRAG_DEST, "drag-data-received"))
+-    return;
++    goto out;
+ 
+   if (!icon_view->priv->dest_set)
+-    return;
++    goto out;
+ 
+   suggested_action = get_status_pending (drop);
+ 
+@@ -6333,14 +6333,14 @@ gtk_icon_view_drag_data_received (GObject *source,
+         gtk_icon_view_set_drag_dest_item (icon_view,
+ 					  NULL,
+ 					  GTK_ICON_VIEW_DROP_LEFT);
+-      return;
++      goto out;
+     }
+ 
+ 
+   dest_row = get_dest_row (drop);
+ 
+   if (dest_row == NULL)
+-    return;
++    goto out;
+ 
+   suggested_action = gtk_icon_view_get_action (GTK_WIDGET (icon_view), drop);
+ 
+@@ -6356,6 +6356,9 @@ gtk_icon_view_drag_data_received (GObject *source,
+ 
+   /* drop dest_row */
+   set_dest_row (drop, NULL, NULL, FALSE, FALSE);
++
++ out:
++  g_object_unref (icon_view);
+ }
+ 
+ /* Drag-and-Drop support */
+diff --git a/gtk/deprecated/gtktreeview.c b/gtk/deprecated/gtktreeview.c
+index 22849cd9ff6a88c61c1d77a6ef6a76ecac63fed4..09485cb57979a1da8d13b2c214b2a7d6421e1c91 100644
+--- a/gtk/deprecated/gtktreeview.c
++++ b/gtk/deprecated/gtktreeview.c
+@@ -7302,7 +7302,7 @@ gtk_tree_view_drag_motion (GtkDropTargetAsync *dest,
+            * determining whether to accept the drop
+            */
+           set_status_pending (drop, suggested_action);
+-          gdk_drop_read_value_async (drop, GTK_TYPE_TREE_ROW_DATA, G_PRIORITY_DEFAULT, NULL, gtk_tree_view_drag_data_received, tree_view);
++          gdk_drop_read_value_async (drop, GTK_TYPE_TREE_ROW_DATA, G_PRIORITY_DEFAULT, NULL, gtk_tree_view_drag_data_received, g_object_ref (tree_view));
+         }
+       else
+         {
+@@ -7372,7 +7372,7 @@ gtk_tree_view_drag_drop (GtkDropTargetAsync *dest,
+ 
+   if (target != G_TYPE_INVALID)
+     {
+-      gdk_drop_read_value_async (drop, GTK_TYPE_TREE_ROW_DATA, G_PRIORITY_DEFAULT, NULL, gtk_tree_view_drag_data_received, tree_view);
++      gdk_drop_read_value_async (drop, GTK_TYPE_TREE_ROW_DATA, G_PRIORITY_DEFAULT, NULL, gtk_tree_view_drag_data_received, g_object_ref (tree_view));
+       return TRUE;
+     }
+   else
+@@ -7398,17 +7398,17 @@ gtk_tree_view_drag_data_received (GObject      *source,
+ 
+   value = gdk_drop_read_value_finish (drop, result, NULL);
+   if (value == NULL)
+-    return;
++    goto out;
+ 
+   model = gtk_tree_view_get_model (tree_view);
+ 
+   if (!check_model_dnd (model, GTK_TYPE_TREE_DRAG_DEST, "drag_data_received"))
+-    return;
++    goto out;
+ 
+   di = get_info (tree_view);
+ 
+   if (di == NULL)
+-    return;
++    goto out;
+ 
+   suggested_action = get_status_pending (drop);
+ 
+@@ -7457,13 +7457,13 @@ gtk_tree_view_drag_data_received (GObject      *source,
+                                          NULL,
+                                          GTK_TREE_VIEW_DROP_BEFORE);
+ 
+-      return;
++      goto out;
+     }
+ 
+   dest_row = get_dest_row (drop, &path_down_mode);
+ 
+   if (dest_row == NULL)
+-    return;
++    goto out;
+ 
+   if (path_down_mode)
+     {
+@@ -7496,6 +7496,9 @@ gtk_tree_view_drag_data_received (GObject      *source,
+ 
+   /* drop dest_row */
+   set_dest_row (drop, NULL, NULL, FALSE, FALSE, FALSE);
++
++ out:
++  g_object_unref (tree_view);
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/dnd.c b/testsuite/gtk/dnd.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..bda3129043d1acd537fa8409637ace9d43342745
+--- /dev/null
++++ b/testsuite/gtk/dnd.c
+@@ -0,0 +1,231 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <gtk/gtk.h>
++#include "gdk/gdkdragprivate.h"
++#include "gdk/gdkdropprivate.h"
++
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++
++typedef GdkDrag TestDrag;
++typedef GdkDragClass TestDragClass;
++
++static GType test_drag_get_type (void);
++G_DEFINE_TYPE (TestDrag, test_drag, GDK_TYPE_DRAG)
++
++static void
++test_drag_class_init (TestDragClass *class)
++{
++}
++
++static void
++test_drag_init (TestDrag *drag)
++{
++}
++
++typedef GdkDrop TestDrop;
++typedef GdkDropClass TestDropClass;
++
++static GType test_drop_get_type (void);
++G_DEFINE_TYPE (TestDrop, test_drop, GDK_TYPE_DROP)
++
++static void
++test_drop_status (GdkDrop       *drop,
++                  GdkDragAction  actions,
++                  GdkDragAction  preferred)
++{
++}
++
++static void
++test_drop_finish (GdkDrop       *drop,
++                  GdkDragAction  action)
++{
++}
++
++static void
++test_drop_class_init (TestDropClass *class)
++{
++  class->status = test_drop_status;
++  class->finish = test_drop_finish;
++}
++
++static void
++test_drop_init (TestDrop *drop)
++{
++}
++
++static GtkTreeModel *
++create_model (void)
++{
++  GtkListStore *store = gtk_list_store_new (1, G_TYPE_STRING);
++
++  for (int i = 0; i < 10; i++)
++    gtk_list_store_insert_with_values (store, NULL, -1, 0, "A row", -1);
++
++  return GTK_TREE_MODEL (store);
++}
++
++static GtkWidget *
++create_view (GType type)
++{
++  GtkTreeModel *model = create_model ();
++  GdkContentFormats *formats = gdk_content_formats_new_for_gtype (GTK_TYPE_TREE_ROW_DATA);
++  GtkWidget *view;
++
++  if (type == GTK_TYPE_TREE_VIEW)
++    {
++      view = gtk_tree_view_new_with_model (model);
++      gtk_tree_view_set_headers_visible (GTK_TREE_VIEW (view), FALSE);
++      gtk_tree_view_insert_column_with_attributes (GTK_TREE_VIEW (view), -1, NULL,
++                                                   gtk_cell_renderer_text_new (),
++                                                   "text", 0,
++                                                   NULL);
++      gtk_tree_view_enable_model_drag_source (GTK_TREE_VIEW (view), GDK_BUTTON1_MASK, formats, GDK_ACTION_MOVE);
++      gtk_tree_view_enable_model_drag_dest (GTK_TREE_VIEW (view), formats, GDK_ACTION_MOVE);
++    }
++  else
++    {
++      view = gtk_icon_view_new_with_model (model);
++      gtk_icon_view_set_text_column (GTK_ICON_VIEW (view), 0);
++      gtk_icon_view_enable_model_drag_source (GTK_ICON_VIEW (view), GDK_BUTTON1_MASK, formats, GDK_ACTION_MOVE);
++      gtk_icon_view_enable_model_drag_dest (GTK_ICON_VIEW (view), formats, GDK_ACTION_MOVE);
++    }
++
++  gdk_content_formats_unref (formats);
++  g_object_unref (model);
++
++  return view;
++}
++
++static GtkWidget *
++show_widget (GtkWidget *widget)
++{
++  GtkWidget *window = gtk_window_new ();
++
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 400);
++  gtk_window_set_child (GTK_WINDOW (window), widget);
++  gtk_window_present (GTK_WINDOW (window));
++  while (gtk_widget_get_width (widget) == 0)
++    g_main_context_iteration (NULL, TRUE);
++
++  return window;
++}
++
++static GdkDevice *
++get_pointer (GtkWidget *widget)
++{
++  return gdk_seat_get_pointer (gdk_display_get_default_seat (gtk_widget_get_display (widget)));
++}
++
++static void
++get_surface_point (GtkWidget *widget,
++                   double     x,
++                   double     y,
++                   double    *surface_x,
++                   double    *surface_y)
++{
++  GtkNative *native = gtk_widget_get_native (widget);
++  graphene_point_t point;
++
++  g_assert_true (gtk_widget_compute_point (widget, GTK_WIDGET (native), &GRAPHENE_POINT_INIT (x, y), &point));
++  gtk_native_get_surface_transform (native, surface_x, surface_y);
++  *surface_x += point.x;
++  *surface_y += point.y;
++}
++
++/* Removes a view right after it asked for the row that is dragged over it or dropped on it */
++static void
++remove_view_while_reading (GType    type,
++                           gboolean dropped)
++{
++  GtkWidget *view = create_view (type);
++  GtkWidget *window = show_widget (view);
++  GdkSurface *surface = gtk_native_get_surface (GTK_NATIVE (window));
++  GtkTreeModel *model = create_model ();
++  GtkTreePath *path = gtk_tree_path_new_first ();
++  GdkContentProvider *content = gtk_tree_create_row_drag_content (model, path);
++  GdkContentFormats *formats = gdk_content_provider_ref_formats (content);
++  GdkDrag *drag;
++  GdkDrop *drop;
++  double x, y;
++
++  drag = g_object_new (test_drag_get_type (),
++                       "surface", surface,
++                       "device", get_pointer (view),
++                       "content", content,
++                       "actions", GDK_ACTION_MOVE,
++                       NULL);
++  drop = g_object_new (test_drop_get_type (),
++                       "surface", surface,
++                       "device", get_pointer (view),
++                       "drag", drag,
++                       "formats", formats,
++                       "actions", GDK_ACTION_MOVE,
++                       NULL);
++
++  get_surface_point (view, 20, 20, &x, &y);
++  gdk_drop_emit_enter_event (drop, TRUE, x, y, GDK_CURRENT_TIME);
++  gdk_drop_emit_motion_event (drop, TRUE, x, y, GDK_CURRENT_TIME);
++  if (dropped)
++    {
++      while (g_main_context_iteration (NULL, FALSE));
++      gdk_drop_emit_drop_event (drop, TRUE, x, y, GDK_CURRENT_TIME);
++    }
++
++  g_object_add_weak_pointer (G_OBJECT (view), (gpointer *) &view);
++  gtk_window_set_focus (GTK_WINDOW (window), NULL);
++  gtk_window_set_child (GTK_WINDOW (window), NULL);
++  while (g_main_context_iteration (NULL, FALSE));
++  g_assert_null (view);
++
++  gdk_drop_emit_leave_event (drop, TRUE, GDK_CURRENT_TIME);
++
++  g_object_unref (drop);
++  g_object_unref (drag);
++  gdk_content_formats_unref (formats);
++  g_object_unref (content);
++  gtk_tree_path_free (path);
++  g_object_unref (model);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_remove_view_while_dragging_over (gconstpointer data)
++{
++  remove_view_while_reading (GPOINTER_TO_SIZE (data), FALSE);
++}
++
++static void
++test_remove_view_while_dropping (gconstpointer data)
++{
++  remove_view_while_reading (GPOINTER_TO_SIZE (data), TRUE);
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_data_func ("/dnd/remove-view-while-dragging-over/treeview",
++                        GSIZE_TO_POINTER (GTK_TYPE_TREE_VIEW), test_remove_view_while_dragging_over);
++  g_test_add_data_func ("/dnd/remove-view-while-dropping/treeview",
++                        GSIZE_TO_POINTER (GTK_TYPE_TREE_VIEW), test_remove_view_while_dropping);
++  g_test_add_data_func ("/dnd/remove-view-while-dragging-over/iconview",
++                        GSIZE_TO_POINTER (GTK_TYPE_ICON_VIEW), test_remove_view_while_dragging_over);
++  g_test_add_data_func ("/dnd/remove-view-while-dropping/iconview",
++                        GSIZE_TO_POINTER (GTK_TYPE_ICON_VIEW), test_remove_view_while_dropping);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index f0d0342f65b24bbe6100ee24749bd563d52be20c..d94eae279d4d0b39f631c6fe3e440528f312f76e 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -136,6 +136,7 @@ internal_tests = [
+   { 'name': 'imcontext' },
+   { 'name': 'notebook' },
+   { 'name': 'constraint-solver' },
++  { 'name': 'dnd' },
+   { 'name': 'rbtree-crash' },
+   { 'name': 'propertylookuplistmodel' },
+   { 'name': 'rbtree' },
