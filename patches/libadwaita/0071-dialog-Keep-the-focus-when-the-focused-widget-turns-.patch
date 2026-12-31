@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:45:25 +0100
+Subject: [PATCH] dialog: Keep the focus when the focused widget turns
+ insensitive
+
+GTK unsets the focus of a widget that turns insensitive. The shortcuts of a
+dialog, including Escape, are inside the dialog and get no keys while the
+window has no focus. Focus the sheet in the next frame, unless the
+application has moved the focus itself by then.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3739
+Packet: adw-dialog-insensitive-focus
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-dialog.c b/src/adw-dialog.c
+index db6f437bf1f3bd0e1db16e402c9059a976e4f255..f440a811946bad27e0994ddfec5cc743c7acaed2 100644
+--- a/src/adw-dialog.c
++++ b/src/adw-dialog.c
+@@ -347,6 +347,26 @@ set_focus (AdwDialog *self,
+   g_object_notify_by_pspec (G_OBJECT (self), props[PROP_FOCUS_WIDGET]);
+ }
+ 
++static gboolean
++restore_focus_cb (AdwDialog *self)
++{
++  AdwDialogPrivate *priv = adw_dialog_get_instance_private (self);
++
++  if (priv->closing || gtk_root_get_focus (gtk_widget_get_root (GTK_WIDGET (self))))
++    return G_SOURCE_REMOVE;
++
++  if (priv->window)
++    adw_widget_grab_focus_self (GTK_WIDGET (self));
++  else if (!gtk_widget_get_can_focus (priv->bin))
++    return G_SOURCE_REMOVE;
++  else if (priv->floating_sheet)
++    adw_widget_grab_focus_self (adw_floating_sheet_get_sheet_bin (priv->floating_sheet));
++  else
++    adw_widget_grab_focus_self (adw_bottom_sheet_get_sheet_bin (priv->bottom_sheet));
++
++  return G_SOURCE_REMOVE;
++}
++
+ static void
+ window_notify_focus_cb (AdwDialog  *self,
+                         GParamSpec *pspec,
+@@ -361,6 +381,13 @@ window_notify_focus_cb (AdwDialog  *self,
+ 
+   focus = gtk_root_get_focus (root);
+ 
++  /* GTK unsets the focus of a widget that turns insensitive. Without a focus in
++   * the dialog, its shortcuts don't work, including Escape */
++  if (!focus && priv->focus_widget && !gtk_widget_is_sensitive (priv->focus_widget))
++    gtk_widget_add_tick_callback (GTK_WIDGET (self),
++                                  (GtkTickCallback) restore_focus_cb,
++                                  NULL, NULL);
++
+   if (focus && !gtk_widget_is_ancestor (focus, GTK_WIDGET (self)))
+     focus = NULL;
+ 
+diff --git a/tests/test-dialog.c b/tests/test-dialog.c
+index 7547559b44994554c15548665475687e581a209f..e8605d212bbd55aaa247ae8d65d6e691ac3e1029 100644
+--- a/tests/test-dialog.c
++++ b/tests/test-dialog.c
+@@ -679,6 +679,57 @@ test_adw_dialog_keep_selection (void)
+   g_assert_finalize_object (dialog);
+ }
+ 
++static void
++test_adw_dialog_insensitive_focus (void)
++{
++  AdwDialogPresentationMode modes[] = { ADW_DIALOG_FLOATING, ADW_DIALOG_BOTTOM_SHEET };
++  int i, j;
++
++  for (i = 0; i < G_N_ELEMENTS (modes); i++) {
++    GtkWidget *parents[] = { adw_window_new (), gtk_window_new () };
++
++    for (j = 0; j < G_N_ELEMENTS (parents); j++) {
++      GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++      GtkWidget *entry = gtk_entry_new ();
++      GtkWidget *button = gtk_button_new ();
++      AdwDialog *dialog = g_object_ref_sink (adw_dialog_new ());
++      GtkWidget *window;
++
++      gtk_box_append (GTK_BOX (box), entry);
++      gtk_box_append (GTK_BOX (box), button);
++
++      gtk_window_present (GTK_WINDOW (parents[j]));
++
++      adw_dialog_set_presentation_mode (dialog, modes[i]);
++      adw_dialog_set_child (dialog, box);
++      adw_dialog_present (dialog, parents[j]);
++      window = GTK_WIDGET (gtk_widget_get_root (GTK_WIDGET (dialog)));
++      assert_shown (dialog, window);
++
++      gtk_widget_grab_focus (button);
++      gtk_widget_set_sensitive (button, FALSE);
++      wait_for_frames (window, 5);
++
++      /* The dialog has the focus, and none of the widgets in it */
++      g_assert_nonnull (gtk_window_get_focus (GTK_WINDOW (window)));
++      g_assert_null (adw_dialog_get_focus (dialog));
++
++      gtk_widget_set_sensitive (button, TRUE);
++      gtk_widget_grab_focus (button);
++      gtk_box_remove (GTK_BOX (box), button);
++      wait_for_frames (window, 5);
++
++      /* GTK moves the focus of a widget that is removed */
++      g_assert_true (gtk_widget_is_ancestor (gtk_window_get_focus (GTK_WINDOW (window)), entry));
++
++      adw_dialog_force_close (dialog);
++      wait_for_closed (dialog);
++      gtk_window_destroy (GTK_WINDOW (parents[j]));
++      g_assert_finalize_object (dialog);
++    }
++  }
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -704,6 +755,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/Dialog/present_again/other_kind_at_once", test_adw_dialog_present_again_other_kind_at_once);
+   g_test_add_func ("/Adwaita/Dialog/set_focus_when_closed", test_adw_dialog_set_focus_when_closed);
+   g_test_add_func ("/Adwaita/Dialog/keep_selection", test_adw_dialog_keep_selection);
++  g_test_add_func ("/Adwaita/Dialog/insensitive_focus", test_adw_dialog_insensitive_focus);
+ 
+   return g_test_run ();
+ }

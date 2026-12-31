@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:50:22 +0100
+Subject: [PATCH] sidebar: Don't poll for a height while hidden
+
+To scroll to the selected item, the sidebar tried again in an idle function
+until it had a height. A sidebar that is hidden before its first layout never
+gets one, and kept the main loop busy until it was shown. Wait for the size
+of the scrolled area to change instead.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3707
+Packet: adw-sidebar-hidden-busy-loop
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-sidebar.c b/src/adw-sidebar.c
+index 8ca173415071bf6001a22952389159d38f1f728c..346bc29a59983d09750fc5c8df69d7c2cbdbf0cc 100644
+--- a/src/adw-sidebar.c
++++ b/src/adw-sidebar.c
+@@ -1853,6 +1853,37 @@ foreach_row (AdwSidebar     *self,
+   }
+ }
+ 
++static gboolean list_mapped_idle_cb (AdwSidebar *self);
++static gboolean page_mapped_idle_cb (AdwSidebar *self);
++
++static void
++restore_scroll_cb (AdwSidebar    *self,
++                   GParamSpec    *pspec,
++                   GtkAdjustment *vadj)
++{
++  if (gtk_adjustment_get_page_size (vadj) < 0.5)
++    return;
++
++  g_signal_handlers_disconnect_by_func (vadj, restore_scroll_cb, self);
++
++  g_clear_handle_id (&self->restore_scroll_idle_id, g_source_remove);
++  self->restore_scroll_idle_id =
++    g_idle_add (G_SOURCE_FUNC (self->page ? page_mapped_idle_cb : list_mapped_idle_cb), self);
++}
++
++/* We can be mapped without being able to scroll yet, and stay so for as long as
++ * we're hidden */
++static void
++wait_for_page_size (AdwSidebar *self,
++                    GtkWidget  *viewport)
++{
++  GtkAdjustment *vadj = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (viewport));
++
++  g_signal_connect_object (vadj, "notify::page-size",
++                           G_CALLBACK (restore_scroll_cb), self,
++                           G_CONNECT_SWAPPED);
++}
++
+ static gboolean
+ list_mapped_idle_cb (AdwSidebar *self)
+ {
+@@ -1876,12 +1907,11 @@ list_mapped_idle_cb (AdwSidebar *self)
+ 
+   viewport = gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (self->swindow));
+ 
+-  if (scroll_to (viewport, GTK_WIDGET (row))) {
+-    self->restore_scroll_idle_id = 0;
+-    return G_SOURCE_REMOVE;
+-  }
++  if (!scroll_to (viewport, GTK_WIDGET (row)))
++    wait_for_page_size (self, viewport);
+ 
+-  return G_SOURCE_CONTINUE;
++  self->restore_scroll_idle_id = 0;
++  return G_SOURCE_REMOVE;
+ }
+ 
+ static void
+@@ -1893,11 +1923,7 @@ list_mapped_cb (AdwSidebar *self)
+ 
+   g_clear_handle_id (&self->restore_scroll_idle_id, g_source_remove);
+ 
+-  if (list_mapped_idle_cb (self) == G_SOURCE_REMOVE)
+-    return;
+-
+-  /* Sometimes we're already mapped, but not able to scroll yet, so try until it succeeds */
+-  self->restore_scroll_idle_id = g_idle_add (G_SOURCE_FUNC (list_mapped_idle_cb), self);
++  list_mapped_idle_cb (self);
+ }
+ 
+ static gboolean
+@@ -1922,12 +1948,11 @@ page_mapped_idle_cb (AdwSidebar *self)
+ 
+   viewport = adw_preferences_page_get_viewport (ADW_PREFERENCES_PAGE (self->page));
+ 
+-  if (scroll_to (viewport, GTK_WIDGET (row))) {
+-    self->restore_scroll_idle_id = 0;
+-    return G_SOURCE_REMOVE;
+-  }
++  if (!scroll_to (viewport, GTK_WIDGET (row)))
++    wait_for_page_size (self, viewport);
+ 
+-  return G_SOURCE_CONTINUE;
++  self->restore_scroll_idle_id = 0;
++  return G_SOURCE_REMOVE;
+ }
+ 
+ static void
+@@ -1939,11 +1964,7 @@ page_mapped_cb (AdwSidebar *self)
+ 
+   g_clear_handle_id (&self->restore_scroll_idle_id, g_source_remove);
+ 
+-  if (page_mapped_idle_cb (self) == G_SOURCE_REMOVE)
+-    return;
+-
+-  /* Sometimes we're already mapped, but not able to scroll yet, so try until it succeeds */
+-  self->restore_scroll_idle_id = g_idle_add (G_SOURCE_FUNC (page_mapped_idle_cb), self);
++  page_mapped_idle_cb (self);
+ }
+ 
+ static void
+diff --git a/tests/test-sidebar.c b/tests/test-sidebar.c
+index ed9f3e62f6004d7ea2b95e2065a0f537b7aecf73..f670c6112c1c17b8949c8b9035ffba7aded0900c 100644
+--- a/tests/test-sidebar.c
++++ b/tests/test-sidebar.c
+@@ -426,6 +426,83 @@ test_adw_sidebar_menu_model (void)
+   g_assert_finalize_object (model2);
+ }
+ 
++static gboolean
++set_done (gboolean *done)
++{
++  *done = TRUE;
++
++  return G_SOURCE_REMOVE;
++}
++
++static void
++wait_ms (guint ms)
++{
++  gboolean done = FALSE;
++
++  g_timeout_add (ms, G_SOURCE_FUNC (set_done), &done);
++
++  while (!done)
++    g_main_context_iteration (NULL, TRUE);
++}
++
++static GtkWidget *
++find_child (GtkWidget *widget,
++            GType      type)
++{
++  GtkWidget *child;
++
++  if (G_TYPE_CHECK_INSTANCE_TYPE (widget, type))
++    return widget;
++
++  for (child = gtk_widget_get_first_child (widget);
++       child;
++       child = gtk_widget_get_next_sibling (child)) {
++    GtkWidget *found = find_child (child, type);
++
++    if (found)
++      return found;
++  }
++
++  return NULL;
++}
++
++static void
++test_adw_sidebar_hidden_before_layout (gconstpointer data)
++{
++  GtkWidget *window = gtk_window_new ();
++  AdwSidebar *sidebar = ADW_SIDEBAR (adw_sidebar_new ());
++  AdwSidebarSection *section = create_section (NULL, 0);
++  GtkWidget *swindow;
++  GtkAdjustment *vadj;
++  int i;
++
++  for (i = 0; i < 200; i++)
++    adw_sidebar_section_append (section, adw_sidebar_item_new ("Item"));
++
++  adw_sidebar_set_mode (sidebar, GPOINTER_TO_INT (data));
++  adw_sidebar_append (sidebar, section);
++  adw_sidebar_set_selected (sidebar, 100);
++
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (sidebar));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_widget_set_visible (GTK_WIDGET (sidebar), FALSE);
++  wait_ms (500);
++
++  /* The main loop comes to rest */
++  for (i = 0; i < 1000 && g_main_context_iteration (NULL, FALSE); i++);
++  g_assert_cmpint (i, <, 1000);
++
++  /* The selected item is scrolled to once the sidebar is shown */
++  gtk_widget_set_visible (GTK_WIDGET (sidebar), TRUE);
++  wait_ms (500);
++
++  swindow = find_child (GTK_WIDGET (sidebar), GTK_TYPE_SCROLLED_WINDOW);
++  vadj = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (swindow));
++  g_assert_cmpfloat (gtk_adjustment_get_value (vadj), >, 0);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -441,6 +518,8 @@ main (int   argc,
+   g_test_add_func("/Adwaita/Sidebar/placeholder", test_adw_sidebar_placeholder);
+   g_test_add_func("/Adwaita/Sidebar/add_remove", test_adw_sidebar_add_remove);
+   g_test_add_func("/Adwaita/Sidebar/menu_model", test_adw_sidebar_menu_model);
++  g_test_add_data_func("/Adwaita/Sidebar/hidden_before_layout/sidebar", GINT_TO_POINTER (ADW_SIDEBAR_MODE_SIDEBAR), test_adw_sidebar_hidden_before_layout);
++  g_test_add_data_func("/Adwaita/Sidebar/hidden_before_layout/page", GINT_TO_POINTER (ADW_SIDEBAR_MODE_PAGE), test_adw_sidebar_hidden_before_layout);
+ 
+   return g_test_run();
+ }

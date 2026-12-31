@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:48:45 +0100
+Subject: [PATCH] carousel: Show the page that the keyboard focus moves to
+
+Tab moved the focus to a page that is not on screen, and Space pressed a
+button that the user can't see. Scroll to that page. After a scroll, Tab
+enters the shown page instead of going on from the page that has the focus.
+In a carousel that isn't interactive, the focus stays in the shown page.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3900
+Packet: adw-carousel-focus-hidden-page
+Bug: https://gitlab.gnome.org/GNOME/libadwaita/-/issues/724
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-carousel.c b/src/adw-carousel.c
+index 802e15aa5335ccab14194ad167e1a70bcb98e1f8..6bb4ff4237724f44a2bd5970029280f9de6ea306 100644
+--- a/src/adw-carousel.c
++++ b/src/adw-carousel.c
+@@ -755,6 +755,43 @@ keynav_bounds_cb (AdwCarousel *self,
+   return GDK_EVENT_STOP;
+ }
+ 
++static gboolean
++adw_carousel_focus (GtkWidget        *widget,
++                    GtkDirectionType  direction)
++{
++  AdwCarousel *self = ADW_CAROUSEL (widget);
++  GtkWidget *old_focus = gtk_root_get_focus (gtk_widget_get_root (widget));
++  gboolean had_focus = old_focus && gtk_widget_get_mapped (old_focus);
++  GtkWidget *page, *new_page;
++
++  if (self->animation_target_child)
++    page = self->animation_target_child->widget;
++  else
++    page = get_page_at_position (self, self->position);
++
++  if (!page)
++    return GDK_EVENT_PROPAGATE;
++
++  if (!adw_carousel_get_interactive (self))
++    return gtk_widget_child_focus (page, direction);
++
++  /* The focus can still be on a page that was shown before */
++  if (gtk_widget_get_focus_child (widget) != page &&
++      gtk_widget_child_focus (page, direction))
++    return GDK_EVENT_STOP;
++
++  if (!GTK_WIDGET_CLASS (adw_carousel_parent_class)->focus (widget, direction))
++    return GDK_EVENT_PROPAGATE;
++
++  /* GTK also moves the focus when a window opens, or when the focused widget
++   * goes away. This must not turn the page */
++  new_page = gtk_widget_get_focus_child (widget);
++  if (had_focus && new_page && new_page != page)
++    scroll_to (self, new_page, 0);
++
++  return GDK_EVENT_STOP;
++}
++
+ static void
+ adw_carousel_measure (GtkWidget      *widget,
+                       GtkOrientation  orientation,
+@@ -1072,6 +1109,7 @@ adw_carousel_class_init (AdwCarouselClass *klass)
+   object_class->get_property = adw_carousel_get_property;
+   object_class->set_property = adw_carousel_set_property;
+ 
++  widget_class->focus = adw_carousel_focus;
+   widget_class->measure = adw_carousel_measure;
+   widget_class->size_allocate = adw_carousel_size_allocate;
+   widget_class->direction_changed = adw_carousel_direction_changed;
+diff --git a/tests/test-carousel.c b/tests/test-carousel.c
+index 8f8e9f64a27a4ac836f89975a514de6daaf1565d..52c4bd9974b80f6e74c757a9a7716a83556c7ece 100644
+--- a/tests/test-carousel.c
++++ b/tests/test-carousel.c
+@@ -543,6 +543,83 @@ test_adw_carousel_keynav_while_removing (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_adw_carousel_focus (void)
++{
++  AdwCarousel *carousel = ADW_CAROUSEL (adw_carousel_new ());
++  GtkWidget *child1, *child2, *child3, *window;
++
++  child1 = gtk_button_new ();
++  child2 = gtk_button_new ();
++  child3 = gtk_button_new ();
++
++  adw_carousel_append (carousel, child1);
++  adw_carousel_append (carousel, child2);
++  adw_carousel_append (carousel, child3);
++  window = present_carousel (carousel);
++
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == child1);
++
++  /* The page that gets the focus is shown */
++  gtk_widget_child_focus (window, GTK_DIR_TAB_FORWARD);
++  wait_ms (1000);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == child2);
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 1, DBL_EPSILON));
++
++  gtk_widget_child_focus (window, GTK_DIR_TAB_BACKWARD);
++  wait_ms (1000);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == child1);
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 0, DBL_EPSILON));
++
++  /* The shown page gets the focus after a scroll that left it behind */
++  adw_carousel_scroll_to (carousel, child3, FALSE);
++  gtk_widget_child_focus (window, GTK_DIR_TAB_FORWARD);
++  wait_ms (1000);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == child3);
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 2, DBL_EPSILON));
++
++  /* The focus stays in the shown page of a carousel that isn't interactive */
++  adw_carousel_set_interactive (carousel, FALSE);
++  gtk_widget_child_focus (window, GTK_DIR_TAB_BACKWARD);
++  wait_ms (1000);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == child3);
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 2, DBL_EPSILON));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_adw_carousel_focus_keeps_page (void)
++{
++  AdwCarousel *carousel = ADW_CAROUSEL (adw_carousel_new ());
++  GtkWidget *child1, *child2, *child3, *button, *window;
++
++  child1 = gtk_button_new ();
++  child2 = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  child3 = gtk_button_new ();
++  button = gtk_button_new ();
++
++  adw_carousel_append (carousel, child1);
++  adw_carousel_append (carousel, child2);
++  adw_carousel_append (carousel, child3);
++  adw_carousel_scroll_to (carousel, child2, FALSE);
++
++  /* The shown page has nothing to focus when the window opens */
++  window = present_carousel (carousel);
++  wait_ms (1000);
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 1, DBL_EPSILON));
++
++  /* The focused widget goes away */
++  gtk_box_append (GTK_BOX (child2), button);
++  gtk_widget_grab_focus (button);
++  gtk_widget_set_visible (button, FALSE);
++  wait_ms (1000);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) != button);
++  g_assert_true (G_APPROX_VALUE (adw_carousel_get_position (carousel), 1, DBL_EPSILON));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_adw_carousel_interactive (void)
+ {
+@@ -703,6 +780,8 @@ main (int   argc,
+   g_test_add_func("/Adwaita/Carousel/reorder_while_removing", test_adw_carousel_reorder_while_removing);
+   g_test_add_func("/Adwaita/Carousel/hidden_page", test_adw_carousel_hidden_page);
+   g_test_add_func("/Adwaita/Carousel/keynav_while_removing", test_adw_carousel_keynav_while_removing);
++  g_test_add_func("/Adwaita/Carousel/focus", test_adw_carousel_focus);
++  g_test_add_func("/Adwaita/Carousel/focus_keeps_page", test_adw_carousel_focus_keeps_page);
+   g_test_add_func("/Adwaita/Carousel/interactive", test_adw_carousel_interactive);
+   g_test_add_func("/Adwaita/Carousel/spacing", test_adw_carousel_spacing);
+   g_test_add_func("/Adwaita/Carousel/allow_mouse_drag", test_adw_carousel_allow_mouse_drag);
