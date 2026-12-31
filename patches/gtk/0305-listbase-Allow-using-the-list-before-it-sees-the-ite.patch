@@ -1,0 +1,408 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 22:56:18 +0100
+Subject: [PATCH] listbase: Allow using the list before it sees the items
+ change
+
+A handler of items-changed can run before the one of the list, for
+example when it was connected before the model was set. When it scrolled
+to an item that was just added, selected or focused one, or scrolled the
+view, the list looked for tiles that did not exist yet, and aborted.
+
+Do a scroll_to() once the tiles match the model, and don't create widgets
+until then.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3890
+Packet: gtk-list-use-in-items-changed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 1145c7e9464521aa54e6c23eb1a06bad89e3b9c4..964c4d7535acb9c435dacf2f19f7c0956c3665e2 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -84,6 +84,10 @@ struct _GtkListBasePrivate
+   /* the item to scroll to once the list has a size */
+   GtkListItemTracker *pending_scroll;
+   GtkScrollInfo *pending_scroll_info;
++  /* the scroll_to() to do once the item has a tile */
++  guint delayed_scroll_pos;
++  GtkListScrollFlags delayed_scroll_flags;
++  GtkScrollInfo *delayed_scroll_info;
+   guint n_retries;
+   guint center_widgets;
+   guint above_below_widgets;
+@@ -184,6 +188,43 @@ gtk_list_base_clear_pending_scroll (GtkListBase *self)
+   g_clear_pointer (&priv->pending_scroll_info, gtk_scroll_info_unref);
+ }
+ 
++static void
++gtk_list_base_clear_delayed_scroll (GtkListBase *self)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++
++  priv->delayed_scroll_pos = GTK_INVALID_LIST_POSITION;
++  g_clear_pointer (&priv->delayed_scroll_info, gtk_scroll_info_unref);
++}
++
++static void
++gtk_list_base_model_items_changed_cb (GtkListBase *self)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  guint pos = priv->delayed_scroll_pos;
++
++  if (gtk_list_item_manager_is_outdated (priv->item_manager))
++    return;
++
++  if (pos < gtk_list_base_get_n_items (self))
++    gtk_list_base_scroll_to (self, pos, priv->delayed_scroll_flags, g_steal_pointer (&priv->delayed_scroll_info));
++  else
++    gtk_list_base_clear_delayed_scroll (self);
++}
++
++static void
++gtk_list_base_clear_model (GtkListBase *self)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++
++  if (priv->model == NULL)
++    return;
++
++  gtk_list_base_clear_delayed_scroll (self);
++  g_signal_handlers_disconnect_by_func (priv->model, gtk_list_base_model_items_changed_cb, self);
++  g_clear_object (&priv->model);
++}
++
+ static void
+ gtk_list_base_set_anchor_full (GtkListBase *self,
+                                guint        anchor_pos,
+@@ -529,10 +570,11 @@ gtk_list_base_select_item (GtkListBase *self,
+       gtk_selection_model_select_item (model, pos, TRUE);
+     }
+ 
+-  gtk_list_item_tracker_set_position (priv->item_manager,
+-                                      priv->selected,
+-                                      pos,
+-                                      0, 0);
++  if (!gtk_list_item_manager_is_outdated (priv->item_manager))
++    gtk_list_item_tracker_set_position (priv->item_manager,
++                                        priv->selected,
++                                        pos,
++                                        0, 0);
+ }
+ 
+ static void
+@@ -594,9 +636,7 @@ gtk_list_base_grab_focus_on_item (GtkListBase *self,
+       gtk_list_item_tracker_set_position (priv->item_manager, tracker, pos, 0, 0);
+ 
+       tile = gtk_list_item_manager_get_nth (priv->item_manager, pos, NULL);
+-      g_assert (tile->widget);
+-
+-      success = gtk_widget_grab_focus (tile->widget);
++      success = tile->widget && gtk_widget_grab_focus (tile->widget);
+ 
+       gtk_list_item_tracker_free (priv->item_manager, tracker);
+     }
+@@ -707,6 +747,9 @@ gtk_list_base_child_focus_tile (GtkListTile      *tile,
+ {
+   gboolean child_visible;
+ 
++  if (tile == NULL || tile->widget == NULL)
++    return FALSE;
++
+   /* The children of a widget that was scrolled out of view are not mapped,
+    * and can't take the focus then */
+   child_visible = gtk_widget_get_child_visible (tile->widget);
+@@ -909,7 +952,7 @@ gtk_list_base_dispose (GObject *object)
+     }
+   g_clear_object (&priv->item_manager);
+ 
+-  g_clear_object (&priv->model);
++  gtk_list_base_clear_model (self);
+ 
+   G_OBJECT_CLASS (gtk_list_base_parent_class)->dispose (object);
+ }
+@@ -1184,7 +1227,7 @@ gtk_list_base_scroll_to_item_action (GtkWidget  *widget,
+ 
+   g_variant_get (parameter, "u", &pos);
+ 
+-  gtk_list_base_scroll_to_item (self, pos, NULL);
++  gtk_list_base_scroll_to (self, pos, GTK_LIST_SCROLL_NONE, NULL);
+ }
+ 
+ static void
+@@ -2318,6 +2361,7 @@ gtk_list_base_init_real (GtkListBase      *self,
+   priv->anchor_side_across = GTK_PACK_START;
+   priv->selected = gtk_list_item_tracker_new (priv->item_manager);
+   priv->focus = gtk_list_item_tracker_new (priv->item_manager);
++  priv->delayed_scroll_pos = GTK_INVALID_LIST_POSITION;
+ 
+   priv->adjustment[GTK_ORIENTATION_HORIZONTAL] = gtk_adjustment_new (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+   g_object_ref_sink (priv->adjustment[GTK_ORIENTATION_HORIZONTAL]);
+@@ -2665,12 +2709,14 @@ gtk_list_base_set_model (GtkListBase       *self,
+     return FALSE;
+ 
+   gtk_list_base_clear_pending_scroll (self);
+-  g_clear_object (&priv->model);
++  gtk_list_base_clear_model (self);
+ 
+   if (model)
+     {
+       priv->model = g_object_ref (model);
+       gtk_list_item_manager_set_model (priv->item_manager, model);
++      /* This has to run after the handler of the item manager */
++      g_signal_connect_swapped (model, "items-changed", G_CALLBACK (gtk_list_base_model_items_changed_cb), self);
+       gtk_list_base_set_anchor (self, 0, 0.0, GTK_PACK_START, 0.0, GTK_PACK_START);
+       priv->anchor_at_start = TRUE;
+     }
+@@ -2707,6 +2753,16 @@ gtk_list_base_scroll_to (GtkListBase        *self,
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+ 
++  gtk_list_base_clear_delayed_scroll (self);
++
++  if (gtk_list_item_manager_is_outdated (priv->item_manager))
++    {
++      priv->delayed_scroll_pos = pos;
++      priv->delayed_scroll_flags = flags;
++      priv->delayed_scroll_info = scroll;
++      return;
++    }
++
+   if (flags & GTK_LIST_SCROLL_FOCUS)
+     {
+       GtkListItemTracker *old_focus;
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index e61f7317848c9cfa6909826c0f1c71a9c562da9a..c0ab65b18fa09ad9ebd7a9ea018b703c57b8836f 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -1297,6 +1297,40 @@ gtk_list_tile_find_widget_before (GtkListTile *tile)
+   return NULL;
+ }
+ 
++/* The number of items that have tiles */
++static guint
++gtk_list_item_manager_get_n_items (GtkListItemManager *self)
++{
++  GtkListTile *root = gtk_rb_tree_get_root (self->items);
++  GtkListTileAugment *aug;
++
++  if (root == NULL)
++    return 0;
++
++  aug = gtk_rb_tree_get_augment (self->items, root);
++
++  return aug->n_items;
++}
++
++/*<private>
++ * gtk_list_item_manager_is_outdated:
++ * @self: a `GtkListItemManager`
++ *
++ * Checks if the model has other items than the tiles. That is the case
++ * while a handler of its items-changed runs before the one of the manager.
++ *
++ * Until then, the positions of the tiles are not those of the model, and
++ * trackers don't create widgets.
++ *
++ * Returns: %TRUE if the tiles are outdated
++ */
++gboolean
++gtk_list_item_manager_is_outdated (GtkListItemManager *self)
++{
++  return self->model != NULL &&
++         gtk_list_item_manager_get_n_items (self) != g_list_model_get_n_items (G_LIST_MODEL (self->model));
++}
++
+ static void
+ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+                                     GtkListItemChange  *change,
+@@ -1308,7 +1342,7 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+   guint position, i, n_items, query_n_items, offset;
+   gboolean tracked, has_sections;
+ 
+-  if (self->model == NULL)
++  if (self->model == NULL || gtk_list_item_manager_is_outdated (self))
+     return;
+ 
+   n_items = g_list_model_get_n_items (G_LIST_MODEL (self->model));
+@@ -1585,12 +1619,17 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+         }
+       else if (tracker->position >= position)
+         {
+-          GtkListItemBase *widget = gtk_list_item_change_find (&change, gtk_list_item_base_get_item (tracker->widget));
+-          if (widget)
++          GtkListItemBase *widget = NULL;
++
++          if (tracker->widget)
++            widget = gtk_list_item_change_find (&change, gtk_list_item_base_get_item (tracker->widget));
++
++          if (widget || tracker->widget == NULL)
+             {
+               /* The item is still in the recycling pool, which means it got deleted.
+                * Put the widget back and then guess a good new position */
+-              gtk_list_item_change_release (&change, self, widget);
++              if (widget)
++                gtk_list_item_change_release (&change, self, widget);
+ 
+               tracker->position = position + (tracker->position - position) * added / removed;
+               if (tracker->position >= n_items)
+@@ -1998,7 +2037,7 @@ gtk_list_item_tracker_set_position (GtkListItemManager *self,
+   if (self->model == NULL)
+     return;
+ 
+-  n_items = g_list_model_get_n_items (G_LIST_MODEL (self->model));
++  n_items = gtk_list_item_manager_get_n_items (self);
+   if (position >= n_items)
+     position = n_items - 1; /* for n_items == 0 this underflows to GTK_INVALID_LIST_POSITION */
+ 
+diff --git a/gtk/gtklistitemmanagerprivate.h b/gtk/gtklistitemmanagerprivate.h
+index b5d46887ae5faa9a1d9e7e53618678edf5d13595..139ee9250f6ed71bb48241aaa34eda39a2c317d3 100644
+--- a/gtk/gtklistitemmanagerprivate.h
++++ b/gtk/gtklistitemmanagerprivate.h
+@@ -131,6 +131,7 @@ GtkListTile *           gtk_list_tile_split                     (GtkListItemMana
+ void                    gtk_list_item_manager_set_model         (GtkListItemManager     *self,
+                                                                  GtkSelectionModel      *model);
+ GtkSelectionModel *     gtk_list_item_manager_get_model         (GtkListItemManager     *self);
++gboolean                gtk_list_item_manager_is_outdated       (GtkListItemManager     *self);
+ void                    gtk_list_item_manager_set_has_sections  (GtkListItemManager     *self,
+                                                                  gboolean                has_sections);
+ gboolean                gtk_list_item_manager_get_has_sections  (GtkListItemManager     *self);
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index b17f15ac5e0f69b0a7383aadaf498cf18d71f173..893634b3c6417fbb78dce6f93ee1426bb7b3428b 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -441,6 +441,122 @@ test_scroll_to (gconstpointer type)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++typedef struct
++{
++  Fixture fixture;
++  GtkListScrollFlags flags;
++  gboolean use_action;
++} EarlyScroll;
++
++static void
++scroll_early_cb (GtkSelectionModel *model,
++                 guint              position,
++                 guint              removed,
++                 guint              added,
++                 EarlyScroll       *data)
++{
++  GtkWidget *view = data->fixture.view;
++
++  if (data->use_action)
++    gtk_widget_activate_action (GTK_IS_COLUMN_VIEW (view) ? gtk_widget_get_last_child (view) : view,
++                                "list.scroll-to-item", "u", position);
++  else
++    scroll_to (view, position, data->flags);
++}
++
++/* Scrolls to a new item from a handler of items-changed that runs before
++ * the one of the list, which has no tile for the item yet
++ */
++static void
++check_scroll_in_items_changed (gconstpointer      type,
++                               guint              position,
++                               GtkListScrollFlags flags,
++                               gboolean           use_action)
++{
++  const char *added[] = { "added", NULL };
++  EarlyScroll data = { .flags = flags, .use_action = use_action };
++  GtkSelectionModel *model = create_selection (100, GTK_INVALID_LIST_POSITION);
++  GListModel *list = gtk_single_selection_get_model (GTK_SINGLE_SELECTION (model));
++  GtkAdjustment *adjustment;
++  double item_start, item_end, value;
++
++  g_signal_connect (model, "items-changed", G_CALLBACK (scroll_early_cb), &data);
++  open_view (&data.fixture, type, model, GTK_LIST_TAB_ITEM);
++  move_focus (&data.fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&data.fixture, "0");
++
++  gtk_string_list_splice (GTK_STRING_LIST (list), position, 0, added);
++  assert_focus_item (&data.fixture, flags & GTK_LIST_SCROLL_FOCUS ? "added" : "0");
++  g_assert_cmpuint (gtk_single_selection_get_selected (GTK_SINGLE_SELECTION (model)), ==,
++                    flags & GTK_LIST_SCROLL_SELECT ? position : GTK_INVALID_LIST_POSITION);
++
++  gtk_test_widget_wait_for_draw (data.fixture.window);
++  adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (data.fixture.view));
++  value = gtk_adjustment_get_value (adjustment);
++  item_start = position * gtk_adjustment_get_upper (adjustment) / 101;
++  item_end = (position + 1) * gtk_adjustment_get_upper (adjustment) / 101;
++  g_assert_cmpfloat (item_start, >=, value - 1);
++  g_assert_cmpfloat (item_end, <=, value + gtk_adjustment_get_page_size (adjustment) + 1);
++
++  gtk_window_destroy (GTK_WINDOW (data.fixture.window));
++}
++
++static void
++test_scroll_in_items_changed (gconstpointer type)
++{
++  const guint positions[] = { 0, 50, 100 };
++
++  for (guint i = 0; i < G_N_ELEMENTS (positions); i++)
++    {
++      check_scroll_in_items_changed (type, positions[i], GTK_LIST_SCROLL_NONE, FALSE);
++      check_scroll_in_items_changed (type, positions[i], GTK_LIST_SCROLL_NONE, TRUE);
++      check_scroll_in_items_changed (type, positions[i], GTK_LIST_SCROLL_FOCUS, FALSE);
++      check_scroll_in_items_changed (type, positions[i], GTK_LIST_SCROLL_FOCUS | GTK_LIST_SCROLL_SELECT, FALSE);
++    }
++}
++
++/* Uses the list in other ways while it has no tile for the new item */
++static void
++use_early_cb (GtkSelectionModel *model,
++              guint              position,
++              guint              removed,
++              guint              added,
++              Fixture           *fixture)
++{
++  GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (fixture->view));
++  GtkWidget *list = GTK_IS_COLUMN_VIEW (fixture->view) ? gtk_widget_get_last_child (fixture->view) : fixture->view;
++
++  gtk_adjustment_set_value (adjustment, gtk_adjustment_get_value (adjustment) > 0 ? 0 : 10);
++  gtk_widget_activate_action (list, "list.select-item", "(ubb)", position, FALSE, FALSE);
++  gtk_widget_grab_focus (fixture->button);
++  g_assert_true (gtk_widget_grab_focus (fixture->view));
++  gtk_widget_grab_focus (fixture->button);
++  gtk_widget_child_focus (fixture->view, GTK_DIR_TAB_BACKWARD);
++}
++
++static void
++test_use_in_items_changed (gconstpointer type)
++{
++  const char *added[] = { "added", NULL };
++  const guint positions[] = { 0, 50, 100 };
++
++  for (guint i = 0; i < G_N_ELEMENTS (positions); i++)
++    {
++      Fixture fixture;
++      GtkSelectionModel *model = create_selection (100, 99);
++      GListModel *list = gtk_single_selection_get_model (GTK_SINGLE_SELECTION (model));
++
++      g_signal_connect (model, "items-changed", G_CALLBACK (use_early_cb), &fixture);
++      open_view (&fixture, type, model, GTK_LIST_TAB_ITEM);
++
++      gtk_string_list_splice (GTK_STRING_LIST (list), positions[i], 0, added);
++      gtk_test_widget_wait_for_draw (fixture.window);
++      g_assert_cmpuint (gtk_single_selection_get_selected (GTK_SINGLE_SELECTION (model)), ==, positions[i]);
++
++      gtk_window_destroy (GTK_WINDOW (fixture.window));
++    }
++}
++
+ /* Adds a list to an open window, and moves the focus into it before
+  * it has a size
+  */
+@@ -1143,6 +1259,8 @@ add_tests (const char *name,
+     { "unselected/tab-all-backward", test_unselected_tab_all_backward },
+     { "last-focused", test_last_focused },
+     { "scroll-to", test_scroll_to },
++    { "scroll-in-items-changed", test_scroll_in_items_changed },
++    { "use-in-items-changed", test_use_in_items_changed },
+     { "before-size/grab", test_grab_before_size },
+     { "before-size/scroll-to", test_scroll_to_before_size },
+     { "multi-selection", test_multi_selection },
