@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:23:41 +0100
+Subject: [PATCH] textview: Apply cursor-visible while the window is not active
+
+The setter told the layout about the cursor only while the text view had the
+focus of an active window. A change before the window became active was lost,
+because the text view gets no second enter then. A cursor hidden at that time
+stayed painted for good. Compute whether the cursor shows in the setter and
+for a new layout too.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3816
+Packet: gtk-text-view-cursor-visible-before-active
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index c69337206f9e93de2fa62d9ae21384727699cffd..0c71009affed5f698607ba0b65c9c73a04508bdd 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -483,6 +483,7 @@ static void     gtk_text_view_key_controller_im_update    (GtkEventControllerKey
+ static void gtk_text_view_focus_in             (GtkWidget            *widget);
+ static void gtk_text_view_focus_out            (GtkWidget            *widget);
+ static void gtk_text_view_is_focus_changed     (GtkTextView          *text_view);
++static void gtk_text_view_update_cursor_visible (GtkTextView         *text_view);
+ static void gtk_text_view_motion               (GtkEventController *controller,
+                                                 double              x,
+                                                 double              y,
+@@ -4086,14 +4087,7 @@ gtk_text_view_set_cursor_visible (GtkTextView *text_view,
+     {
+       priv->cursor_visible = setting;
+ 
+-      if (gtk_widget_has_focus (GTK_WIDGET (text_view)))
+-        {
+-          if (priv->layout)
+-            {
+-              gtk_text_layout_set_cursor_visible (priv->layout, setting);
+-	      gtk_text_view_check_cursor_blink (text_view);
+-            }
+-        }
++      gtk_text_view_update_cursor_visible (text_view);
+ 
+       g_object_notify (G_OBJECT (text_view), "cursor-visible");
+     }
+@@ -8295,10 +8289,8 @@ gtk_text_view_check_keymap_direction (GtkTextView *text_view)
+ static void
+ gtk_text_view_ensure_layout (GtkTextView *text_view)
+ {
+-  GtkWidget *widget;
+   GtkTextViewPrivate *priv;
+ 
+-  widget = GTK_WIDGET (text_view);
+   priv = text_view->priv;
+ 
+   if (priv->layout == NULL)
+@@ -8329,10 +8321,7 @@ gtk_text_view_ensure_layout (GtkTextView *text_view)
+       if (get_buffer (text_view))
+         gtk_text_layout_set_buffer (priv->layout, get_buffer (text_view));
+ 
+-      if ((gtk_widget_has_focus (widget) && cursor_visible (text_view)))
+-        gtk_text_view_pend_cursor_blink (text_view);
+-      else
+-        gtk_text_layout_set_cursor_visible (priv->layout, FALSE);
++      gtk_text_view_update_cursor_visible (text_view);
+ 
+       gtk_text_layout_set_overwrite_mode (priv->layout,
+ 					  priv->overwrite_mode && priv->editable);
+diff --git a/testsuite/gtk/textview.c b/testsuite/gtk/textview.c
+index 8c28c31e2910c1783835ad3a4b29aeebdc1ee82f..15ef658a79719163da28bc31d277054c1fe27a29 100644
+--- a/testsuite/gtk/textview.c
++++ b/testsuite/gtk/textview.c
+@@ -243,6 +243,42 @@ create_window_with_text (GtkWidget *view)
+   return window;
+ }
+ 
++/* The text view gets the focus before its window is active */
++static void
++test_cursor_visible_before_active (void)
++{
++  GtkWidget *window, *view;
++
++  view = gtk_text_view_new ();
++  gtk_text_view_set_cursor_visible (GTK_TEXT_VIEW (view), FALSE);
++  window = create_window_with_text (view);
++  gtk_widget_realize (window);
++  gtk_widget_measure (view, GTK_ORIENTATION_HORIZONTAL, -1, NULL, NULL, NULL, NULL);
++  gtk_widget_grab_focus (view);
++  gtk_text_view_set_cursor_visible (GTK_TEXT_VIEW (view), TRUE);
++  gtk_window_present (GTK_WINDOW (window));
++  g_assert_true (draws_cursor (view));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_cursor_hidden_before_active (void)
++{
++  GtkWidget *window, *view;
++
++  view = gtk_text_view_new ();
++  window = create_window_with_text (view);
++  gtk_widget_realize (window);
++  gtk_widget_measure (view, GTK_ORIENTATION_HORIZONTAL, -1, NULL, NULL, NULL, NULL);
++  gtk_widget_grab_focus (view);
++  gtk_text_view_set_cursor_visible (GTK_TEXT_VIEW (view), FALSE);
++  gtk_window_present (GTK_WINDOW (window));
++  g_assert_false (draws_cursor (view));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ focus_changed (GtkEventControllerFocus *controller,
+                GParamSpec              *pspec,
+@@ -300,6 +336,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/textview/change-in-snapshot", test_change_in_snapshot);
+   g_test_add_data_func ("/textview/single-adjustment/horizontal", "hadjustment", test_single_adjustment);
+   g_test_add_data_func ("/textview/single-adjustment/vertical", "vadjustment", test_single_adjustment);
++  g_test_add_func ("/textview/cursor/visible-before-active", test_cursor_visible_before_active);
++  g_test_add_func ("/textview/cursor/hidden-before-active", test_cursor_hidden_before_active);
+   g_test_add_data_func ("/textview/cursor/child-focus/plain", GINT_TO_POINTER (FALSE), test_cursor_child_focus);
+   g_test_add_data_func ("/textview/cursor/child-focus/following", GINT_TO_POINTER (TRUE), test_cursor_child_focus);
+ 

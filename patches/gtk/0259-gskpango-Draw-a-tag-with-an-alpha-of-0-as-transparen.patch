@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:29:06 +0100
+Subject: [PATCH] gskpango: Draw a tag with an alpha of 0 as transparent
+
+A text tag whose foreground or background color has an alpha of 0 was drawn
+opaque, because pango_renderer_set_alpha() takes 0 for an alpha that is not
+set. The renderer then used the alpha of the text color of the widget. Pass
+the smallest alpha there is, except for the text in a block cursor, which has
+the color of a background that can be transparent.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3441
+Packet: gtk-text-tag-transparent-color
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gskpango.c b/gtk/gskpango.c
+index 577c2fba43ca44a09b88c2c3809f3acd4df82770..6ebd764f80630a10a405c1b44f8ccf65b532b939 100644
+--- a/gtk/gskpango.c
++++ b/gtk/gskpango.c
+@@ -402,6 +402,11 @@ text_renderer_set_rgba (GskPangoRenderer *crenderer,
+       color.green = (guint16)(rgba->green * 65535);
+       color.blue = (guint16)(rgba->blue * 65535);
+       alpha = (guint16)(rgba->alpha * 65535);
++      /* Pango takes 0 for an alpha that is not set. Keep that for the text in a
++       * block cursor, which has the color of a background that can be transparent.
++       */
++      if (alpha == 0 && crenderer->state != GSK_PANGO_RENDERER_CURSOR)
++        alpha = 1;
+       pango_renderer_set_color (renderer, part, &color);
+       pango_renderer_set_alpha (renderer, part, alpha);
+     }
+diff --git a/testsuite/gtk/textview.c b/testsuite/gtk/textview.c
+index 568525b1e1eca161a6ec827ea066af6cab7b4bfe..7bb20a057d135aec435dc2e567fb272b4e0d693f 100644
+--- a/testsuite/gtk/textview.c
++++ b/testsuite/gtk/textview.c
+@@ -606,6 +606,57 @@ test_css_color (gconstpointer data)
+   g_free (css);
+ }
+ 
++static gboolean
++node_has_color (GskRenderNode *node,
++                const GdkRGBA *color)
++{
++  GskRenderNode **children;
++  gsize n_children;
++
++  if (gsk_render_node_get_node_type (node) == GSK_COLOR_NODE &&
++      gdk_rgba_equal (gsk_color_node_get_color (node), color))
++    return TRUE;
++
++  children = gsk_render_node_get_children (node, &n_children);
++  for (gsize i = 0; i < n_children; i++)
++    {
++      if (node_has_color (children[i], color))
++        return TRUE;
++    }
++
++  return FALSE;
++}
++
++static void
++test_transparent_tag (void)
++{
++  const GdkRGBA red = { 1, 0, 0, 1 }, clear_red = { 1, 0, 0, 0 };
++  GtkWidget *window, *view;
++  GtkTextBuffer *buffer;
++  GtkTextIter start, end;
++  GskRenderNode *node;
++
++  view = gtk_text_view_new ();
++  window = create_window_with_text (view);
++  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  gtk_text_buffer_create_tag (buffer, "clear",
++                              "foreground-rgba", &clear_red,
++                              "background-rgba", &clear_red,
++                              NULL);
++  gtk_text_buffer_get_bounds (buffer, &start, &end);
++  gtk_text_buffer_apply_tag_by_name (buffer, "clear", &start, &end);
++
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (view);
++
++  node = draw_widget (view);
++  g_assert_cmpfloat (find_text_color (node)->alpha, <, 0.001);
++  g_assert_false (node_has_color (node, &red));
++  gsk_render_node_unref (node);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_iter_location_after_invisible_text (void)
+ {
+@@ -661,6 +712,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/textview/symbolic-paintable", test_symbolic_paintable);
+   g_test_add_data_func ("/textview/css-color/initial", "white", test_css_color);
+   g_test_add_data_func ("/textview/css-color/other", "yellow", test_css_color);
++  g_test_add_func ("/textview/transparent-tag", test_transparent_tag);
+   g_test_add_func ("/textview/iter-location/after-invisible-text", test_iter_location_after_invisible_text);
+ 
+   return g_test_run ();

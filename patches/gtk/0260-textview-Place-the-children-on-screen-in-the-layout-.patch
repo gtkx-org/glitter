@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:29:39 +0100
+Subject: [PATCH] textview: Place the children on screen in the layout phase
+
+The text view allocated every anchored child far above the text, and gave it
+its place only when the line was drawn. Code that ran after the layout phase,
+such as a scroll to a child that got the focus, found it more than 1000 pixels
+above the text. Allocate the children of the lines on screen at the end of the
+allocation, from the same displays that drawing uses.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3484
+Packet: gtk-text-view-child-place-after-layout
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index dc5e478dbfdff4099e6e4423b85d182eb651da92..23399bff375ca2aebc9fc73fa29fd569f3804e35 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -4852,6 +4852,39 @@ gtk_text_view_set_gutter (GtkTextView       *text_view,
+   update_node_ordering (GTK_WIDGET (text_view));
+ }
+ 
++/* The display of a line allocates the children in it. Get the displays that
++ * drawing would get next, so that the children are in place before.
++ */
++static void
++gtk_text_view_allocate_onscreen_children (GtkTextView *text_view)
++{
++  GtkTextViewPrivate *priv = text_view->priv;
++  const GList *iter;
++
++  for (iter = priv->anchored_children.head; iter; iter = iter->next)
++    {
++      const AnchoredChild *child = iter->data;
++      GtkTextIter child_loc;
++      int y, height;
++
++      gtk_text_buffer_get_iter_at_child_anchor (get_buffer (text_view),
++                                                &child_loc,
++                                                child->anchor);
++      gtk_text_layout_get_line_yrange (priv->layout, &child_loc, &y, &height);
++
++      if (y < priv->yoffset + gtk_widget_get_height (GTK_WIDGET (text_view)) &&
++          y + height > priv->yoffset)
++        {
++          GtkTextLineDisplay *display;
++
++          display = gtk_text_layout_get_line_display (priv->layout,
++                                                      _gtk_text_iter_get_text_line (&child_loc),
++                                                      FALSE);
++          gtk_text_line_display_unref (display);
++        }
++    }
++}
++
+ static void
+ gtk_text_view_size_allocate (GtkWidget *widget,
+                              int        widget_width,
+@@ -4971,6 +5004,8 @@ gtk_text_view_size_allocate (GtkWidget *widget,
+    */
+   gtk_text_view_flush_first_validate (text_view);
+ 
++  gtk_text_view_allocate_onscreen_children (text_view);
++
+   priv->in_size_allocate = FALSE;
+ 
+   chooser = g_object_get_data (G_OBJECT (text_view), "gtk-emoji-chooser");
+diff --git a/testsuite/gtk/textview.c b/testsuite/gtk/textview.c
+index 7bb20a057d135aec435dc2e567fb272b4e0d693f..5d741e9044b3ea3452aa8c43d4e13ab2cae090a1 100644
+--- a/testsuite/gtk/textview.c
++++ b/testsuite/gtk/textview.c
+@@ -606,6 +606,64 @@ test_css_color (gconstpointer data)
+   g_free (css);
+ }
+ 
++static double
++get_child_y (GtkWidget *child)
++{
++  graphene_rect_t bounds;
++
++  g_assert_true (gtk_widget_compute_bounds (child, gtk_widget_get_parent (child), &bounds));
++
++  return bounds.origin.y;
++}
++
++static void
++after_layout (GdkFrameClock *clock,
++              GtkWidget     *child)
++{
++  double *y = g_object_get_data (G_OBJECT (child), "y");
++
++  *y = get_child_y (child);
++}
++
++/* A child that changes its size has its place once the layout phase is over */
++static void
++test_child_place_after_layout (void)
++{
++  GtkWidget *window, *view, *child;
++  GtkTextBuffer *buffer;
++  GtkTextIter iter;
++  GdkFrameClock *clock;
++  double y = 0, y_before;
++
++  view = gtk_text_view_new ();
++  window = create_window_with_text (view);
++  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  child = gtk_drawing_area_new ();
++  gtk_widget_set_size_request (child, 50, 50);
++  g_object_set_data (G_OBJECT (child), "y", &y);
++  gtk_text_buffer_get_end_iter (buffer, &iter);
++  gtk_text_buffer_insert (buffer, &iter, "\n", -1);
++  gtk_text_view_add_child_at_anchor (GTK_TEXT_VIEW (view), child,
++                                     gtk_text_buffer_create_child_anchor (buffer, &iter));
++
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (view);
++  y_before = get_child_y (child);
++  g_assert_cmpfloat (y_before, >, 0);
++
++  clock = gtk_widget_get_frame_clock (view);
++  g_signal_connect_after (clock, "layout", G_CALLBACK (after_layout), child);
++  gtk_widget_set_size_request (child, 50, 100);
++  gtk_test_widget_wait_for_draw (view);
++  g_signal_handlers_disconnect_by_func (clock, after_layout, child);
++
++  g_assert_cmpint (gtk_widget_get_height (child), ==, 100);
++  g_assert_cmpfloat (y, ==, y_before);
++  g_assert_cmpfloat (get_child_y (child), ==, y_before);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static gboolean
+ node_has_color (GskRenderNode *node,
+                 const GdkRGBA *color)
+@@ -712,6 +770,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/textview/symbolic-paintable", test_symbolic_paintable);
+   g_test_add_data_func ("/textview/css-color/initial", "white", test_css_color);
+   g_test_add_data_func ("/textview/css-color/other", "yellow", test_css_color);
++  g_test_add_func ("/textview/child-place-after-layout", test_child_place_after_layout);
+   g_test_add_func ("/textview/transparent-tag", test_transparent_tag);
+   g_test_add_func ("/textview/iter-location/after-invisible-text", test_iter_location_after_invisible_text);
+ 

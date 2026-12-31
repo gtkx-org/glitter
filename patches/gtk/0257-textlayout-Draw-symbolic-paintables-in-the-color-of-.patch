@@ -1,0 +1,289 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:26:21 +0100
+Subject: [PATCH] textlayout: Draw symbolic paintables in the color of the text
+
+GtkSymbolicPaintable has colors to draw with, but the text layout drew every
+paintable without any. A symbolic icon in a text view was always light gray,
+and a GtkSvg with symbolic colors was black, also in a dark style. Pass the
+color of the text at the paintable, and the other symbolic colors of the text
+view, and draw the lines again when those change.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3797
+Packet: gtk-text-view-symbolic-paintable-color
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gskpango.c b/gtk/gskpango.c
+index b7071511df563f93e0fa350c3a83c025ba651843..577c2fba43ca44a09b88c2c3809f3acd4df82770 100644
+--- a/gtk/gskpango.c
++++ b/gtk/gskpango.c
+@@ -84,6 +84,13 @@ get_color (GskPangoRenderer *crenderer,
+     }
+ }
+ 
++void
++gsk_pango_renderer_get_foreground (GskPangoRenderer *crenderer,
++                                   GdkColor         *out_color)
++{
++  get_color (crenderer, PANGO_RENDER_PART_FOREGROUND, out_color);
++}
++
+ static void
+ set_color (GskPangoRenderer *crenderer,
+            PangoRenderPart   part,
+@@ -339,7 +346,8 @@ gsk_pango_renderer_draw_shape (PangoRenderer  *renderer,
+           gtk_snapshot_translate (crenderer->snapshot, &GRAPHENE_POINT_INIT (shape_x, shape_y));
+         }
+ 
+-      handled = crenderer->shape_handler (attr,
++      handled = crenderer->shape_handler (crenderer,
++                                          attr,
+                                           crenderer->snapshot,
+                                           (double)attr->logical_rect.width / PANGO_SCALE,
+                                           (double)attr->logical_rect.height / PANGO_SCALE);
+diff --git a/gtk/gskpangoprivate.h b/gtk/gskpangoprivate.h
+index 7db648427d858b21d9ee4e2e394fd125afa17659..538d6be4c3df21db862fdaa1256aa811c0cf73d3 100644
+--- a/gtk/gskpangoprivate.h
++++ b/gtk/gskpangoprivate.h
+@@ -41,7 +41,8 @@ typedef enum
+   GSK_PANGO_RENDERER_CURSOR
+ } GskPangoRendererState;
+ 
+-typedef gboolean (*GskPangoShapeHandler) (PangoAttrShape         *attr,
++typedef gboolean (*GskPangoShapeHandler) (GskPangoRenderer       *crenderer,
++                                          PangoAttrShape         *attr,
+                                           GdkSnapshot            *snapshot,
+                                           double                  width,
+                                           double                  height);
+@@ -79,6 +80,8 @@ struct _GskPangoRendererClass
+ GType             gsk_pango_renderer_get_type  (void) G_GNUC_CONST;
+ void              gsk_pango_renderer_set_state (GskPangoRenderer      *crenderer,
+                                                 GskPangoRendererState  state);
++void              gsk_pango_renderer_get_foreground (GskPangoRenderer  *crenderer,
++                                                     GdkColor          *out_color);
+ void              gsk_pango_renderer_set_shape_handler (GskPangoRenderer      *crenderer,
+                                                         GskPangoShapeHandler handler);
+ GskPangoRenderer *gsk_pango_renderer_acquire   (void);
+diff --git a/gtk/gtktextlayout.c b/gtk/gtktextlayout.c
+index 4c1745b256d388d6e1df54f92754765dec4730a2..25051cc71ea150c96d1ca768dcc917a649d08c5f 100644
+--- a/gtk/gtktextlayout.c
++++ b/gtk/gtktextlayout.c
+@@ -80,6 +80,7 @@
+ #include "gtktextlayoutprivate.h"
+ 
+ #include "gtkcsscolorvalueprivate.h"
++#include "gtkcssnumbervalueprivate.h"
+ #include "gtkmarshalers.h"
+ #include "gtktextbtreeprivate.h"
+ #include "gtktextbufferprivate.h"
+@@ -88,6 +89,7 @@
+ #include "gtktextutilprivate.h"
+ #include "gskpangoprivate.h"
+ #include "gtksnapshotprivate.h"
++#include "gtksymbolicpaintable.h"
+ #include "gtkwidgetprivate.h"
+ #include "gtktextviewprivate.h"
+ #include "gtkprivate.h"
+@@ -4000,11 +4002,33 @@ render_para (GskPangoRenderer   *crenderer,
+ }
+ 
+ static gboolean
+-snapshot_shape (PangoAttrShape         *attr,
++snapshot_shape (GskPangoRenderer       *crenderer,
++                PangoAttrShape         *attr,
+                 GdkSnapshot            *snapshot,
+                 double                  width,
+                 double                  height)
+ {
++  if (GTK_IS_SYMBOLIC_PAINTABLE (attr->data))
++    {
++      GtkCssStyle *style = gtk_css_node_get_style (gtk_widget_get_css_node (crenderer->widget));
++      GtkCssValue *weight = gtk_css_style_get_value (style, GTK_CSS_PROPERTY_ICON_WEIGHT);
++      GdkColor foreground;
++      GdkRGBA colors[5];
++
++      gtk_css_style_lookup_symbolic_colors (style, colors);
++
++      gsk_pango_renderer_get_foreground (crenderer, &foreground);
++      gdk_color_to_float (&foreground, GDK_COLOR_STATE_SRGB, (float *) &colors[GTK_SYMBOLIC_COLOR_FOREGROUND]);
++      gdk_color_finish (&foreground);
++
++      gtk_symbolic_paintable_snapshot_with_weight (GTK_SYMBOLIC_PAINTABLE (attr->data),
++                                                   snapshot,
++                                                   width, height,
++                                                   colors, G_N_ELEMENTS (colors),
++                                                   gtk_css_number_value_get (weight, 100));
++      return TRUE;
++    }
++
+   if (GDK_IS_PAINTABLE (attr->data))
+     {
+       gdk_paintable_snapshot (GDK_PAINTABLE (attr->data), snapshot, width, height);
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 04fbca19fcd612f70613bfdf188052a39a97db2c..dc5e478dbfdff4099e6e4423b85d182eb651da92 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -5330,7 +5330,8 @@ gtk_text_view_css_changed (GtkWidget         *widget,
+        gtk_css_style_change_affects (change, GTK_CSS_AFFECTS_TEXT |
+                                              GTK_CSS_AFFECTS_TEXT_ATTRS |
+                                              GTK_CSS_AFFECTS_BACKGROUND |
+-                                             GTK_CSS_AFFECTS_CONTENT)) &&
++                                             GTK_CSS_AFFECTS_CONTENT |
++                                             GTK_CSS_AFFECTS_ICON_REDRAW_SYMBOLIC)) &&
+       priv->layout && priv->layout->default_style)
+     {
+       gtk_text_view_set_attributes_from_style (text_view,
+diff --git a/testsuite/gtk/textview.c b/testsuite/gtk/textview.c
+index 3d0ba9ceb1d180039a2f366de57c3b51063aaaf1..78451382740e6fea42f10d4b2013718a93f33d13 100644
+--- a/testsuite/gtk/textview.c
++++ b/testsuite/gtk/textview.c
+@@ -405,6 +405,140 @@ test_cursor_beside_tall_child (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++/* A symbolic paintable that records the colors it is drawn with */
++typedef struct
++{
++  GObject parent_instance;
++
++  GdkRGBA foreground;
++  GdkRGBA error;
++} TestPaintable;
++
++typedef GObjectClass TestPaintableClass;
++
++static GType test_paintable_get_type (void);
++
++static void
++test_paintable_snapshot (GdkPaintable *paintable,
++                         GdkSnapshot  *snapshot,
++                         double        width,
++                         double        height)
++{
++}
++
++static int
++test_paintable_get_intrinsic_size (GdkPaintable *paintable)
++{
++  return 32;
++}
++
++static void
++test_paintable_snapshot_symbolic (GtkSymbolicPaintable *paintable,
++                                  GdkSnapshot          *snapshot,
++                                  double                width,
++                                  double                height,
++                                  const GdkRGBA        *colors,
++                                  gsize                 n_colors)
++{
++  TestPaintable *self = (TestPaintable *) paintable;
++
++  self->foreground = colors[GTK_SYMBOLIC_COLOR_FOREGROUND];
++  self->error = colors[GTK_SYMBOLIC_COLOR_ERROR];
++  gtk_snapshot_append_color (snapshot, &self->foreground, &GRAPHENE_RECT_INIT (0, 0, width, height));
++}
++
++static void
++test_paintable_paintable_init (GdkPaintableInterface *iface)
++{
++  iface->snapshot = test_paintable_snapshot;
++  iface->get_intrinsic_width = test_paintable_get_intrinsic_size;
++  iface->get_intrinsic_height = test_paintable_get_intrinsic_size;
++}
++
++static void
++test_paintable_symbolic_init (GtkSymbolicPaintableInterface *iface)
++{
++  iface->snapshot_symbolic = test_paintable_snapshot_symbolic;
++}
++
++G_DEFINE_TYPE_WITH_CODE (TestPaintable, test_paintable, G_TYPE_OBJECT,
++                         G_IMPLEMENT_INTERFACE (GDK_TYPE_PAINTABLE, test_paintable_paintable_init)
++                         G_IMPLEMENT_INTERFACE (GTK_TYPE_SYMBOLIC_PAINTABLE, test_paintable_symbolic_init))
++
++static void
++test_paintable_init (TestPaintable *self)
++{
++}
++
++static void
++test_paintable_class_init (TestPaintableClass *klass)
++{
++}
++
++static void
++assert_color (const GdkRGBA *color,
++              const char    *expected)
++{
++  GdkRGBA rgba;
++
++  g_assert_true (gdk_rgba_parse (&rgba, expected));
++  g_assert_true (gdk_rgba_equal (color, &rgba));
++}
++
++static void
++test_symbolic_paintable (void)
++{
++  GtkCssProvider *provider;
++  GtkWidget *window, *view;
++  GtkTextBuffer *buffer;
++  GtkTextIter start, end;
++  TestPaintable *plain, *tagged;
++
++  provider = gtk_css_provider_new ();
++  gtk_css_provider_load_from_string (provider,
++                                     "textview { color: lime; -gtk-icon-palette: error yellow; }"
++                                     "textview.other { -gtk-icon-palette: error blue; }");
++  gtk_style_context_add_provider_for_display (gdk_display_get_default (),
++                                              GTK_STYLE_PROVIDER (provider),
++                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++
++  view = gtk_text_view_new ();
++  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  plain = g_object_new (test_paintable_get_type (), NULL);
++  tagged = g_object_new (test_paintable_get_type (), NULL);
++  gtk_text_buffer_get_start_iter (buffer, &end);
++  gtk_text_buffer_insert_paintable (buffer, &end, GDK_PAINTABLE (plain));
++  gtk_text_buffer_insert_paintable (buffer, &end, GDK_PAINTABLE (tagged));
++  start = end;
++  gtk_text_iter_backward_char (&start);
++  gtk_text_buffer_create_tag (buffer, "red", "foreground", "red", NULL);
++  gtk_text_buffer_apply_tag_by_name (buffer, "red", &start, &end);
++  /* The line with the cursor is drawn again each time */
++  gtk_text_buffer_insert (buffer, &end, "\n", -1);
++
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 300);
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (view);
++
++  gsk_render_node_unref (draw_widget (view));
++  assert_color (&plain->foreground, "lime");
++  assert_color (&plain->error, "yellow");
++  assert_color (&tagged->foreground, "red");
++
++  gtk_widget_add_css_class (view, "other");
++  gsk_render_node_unref (draw_widget (view));
++  assert_color (&plain->error, "blue");
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  gtk_style_context_remove_provider_for_display (gdk_display_get_default (),
++                                                 GTK_STYLE_PROVIDER (provider));
++  g_object_unref (provider);
++  g_object_unref (plain);
++  g_object_unref (tagged);
++}
++
+ static const GdkRGBA *
+ find_text_color (GskRenderNode *node)
+ {
+@@ -486,6 +620,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/textview/cursor/child-focus/plain", GINT_TO_POINTER (FALSE), test_cursor_child_focus);
+   g_test_add_data_func ("/textview/cursor/child-focus/following", GINT_TO_POINTER (TRUE), test_cursor_child_focus);
+   g_test_add_func ("/textview/cursor/beside-tall-child", test_cursor_beside_tall_child);
++  g_test_add_func ("/textview/symbolic-paintable", test_symbolic_paintable);
+   g_test_add_data_func ("/textview/css-color/initial", "white", test_css_color);
+   g_test_add_data_func ("/textview/css-color/other", "yellow", test_css_color);
+ 

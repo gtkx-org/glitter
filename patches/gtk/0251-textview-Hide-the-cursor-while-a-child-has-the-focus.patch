@@ -1,0 +1,259 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:23:24 +0100
+Subject: [PATCH] textview: Hide the cursor while a child has the focus
+
+The cursor followed enter and leave, which include the widgets inside the
+text view. With the focus on an entry at a child anchor, the window showed two
+text cursors. Follow is-focus, as GtkText does.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3753
+Packet: gtk-text-view-cursor-with-focused-child
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 9b159aa8ef9e8c6e75bc81ea378635364efa7f12..c69337206f9e93de2fa62d9ae21384727699cffd 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -293,6 +293,7 @@ struct _GtkTextViewPrivate
+ 
+   GtkGesture *drag_gesture;
+   GtkEventController *key_controller;
++  GtkEventController *focus_controller;
+ 
+   GtkCssNode *selection_node;
+ 
+@@ -481,6 +482,7 @@ static void     gtk_text_view_key_controller_im_update    (GtkEventControllerKey
+ 
+ static void gtk_text_view_focus_in             (GtkWidget            *widget);
+ static void gtk_text_view_focus_out            (GtkWidget            *widget);
++static void gtk_text_view_is_focus_changed     (GtkTextView          *text_view);
+ static void gtk_text_view_motion               (GtkEventController *controller,
+                                                 double              x,
+                                                 double              y,
+@@ -2202,12 +2204,14 @@ gtk_text_view_init (GtkTextView *text_view)
+   gtk_event_controller_key_set_im_context (GTK_EVENT_CONTROLLER_KEY (priv->key_controller),
+                                            priv->im_context);
+   gtk_widget_add_controller (widget, priv->key_controller);
+-  controller = gtk_event_controller_focus_new ();
+-  g_signal_connect_swapped (controller, "enter",
++  priv->focus_controller = gtk_event_controller_focus_new ();
++  g_signal_connect_swapped (priv->focus_controller, "enter",
+                             G_CALLBACK (gtk_text_view_focus_in), widget);
+-  g_signal_connect_swapped (controller, "leave",
++  g_signal_connect_swapped (priv->focus_controller, "leave",
+                             G_CALLBACK (gtk_text_view_focus_out), widget);
+-  gtk_widget_add_controller (widget, controller);
++  g_signal_connect_swapped (priv->focus_controller, "notify::is-focus",
++                            G_CALLBACK (gtk_text_view_is_focus_changed), widget);
++  gtk_widget_add_controller (widget, priv->focus_controller);
+ 
+   priv->selection_node = gtk_css_node_new ();
+   gtk_css_node_set_name (priv->selection_node, g_quark_from_static_string ("selection"));
+@@ -6072,6 +6076,28 @@ direction_changed (GdkDevice  *device,
+   gtk_text_view_check_keymap_direction (text_view);
+ }
+ 
++/* Show the cursor only while keys go to the text, and not to a child */
++static void
++gtk_text_view_update_cursor_visible (GtkTextView *text_view)
++{
++  GtkTextViewPrivate *priv = text_view->priv;
++
++  if (!priv->layout)
++    return;
++
++  gtk_text_layout_set_cursor_visible (priv->layout,
++                                      cursor_visible (text_view) &&
++                                      gtk_event_controller_focus_is_focus (GTK_EVENT_CONTROLLER_FOCUS (priv->focus_controller)));
++  gtk_text_view_check_cursor_blink (text_view);
++}
++
++static void
++gtk_text_view_is_focus_changed (GtkTextView *text_view)
++{
++  gtk_text_view_reset_blink_time (text_view);
++  gtk_text_view_update_cursor_visible (text_view);
++}
++
+ static void
+ gtk_text_view_focus_in (GtkWidget *widget)
+ {
+@@ -6084,14 +6110,6 @@ gtk_text_view_focus_in (GtkWidget *widget)
+ 
+   DV(g_print (G_STRLOC": focus_in\n"));
+ 
+-  gtk_text_view_reset_blink_time (text_view);
+-
+-  if (cursor_visible (text_view) && priv->layout)
+-    {
+-      gtk_text_layout_set_cursor_visible (priv->layout, TRUE);
+-      gtk_text_view_check_cursor_blink (text_view);
+-    }
+-
+   seat = gdk_display_get_default_seat (gtk_widget_get_display (widget));
+   if (seat)
+     keyboard = gdk_seat_get_keyboard (seat);
+@@ -6124,12 +6142,6 @@ gtk_text_view_focus_out (GtkWidget *widget)
+ 
+   DV(g_print (G_STRLOC": focus_out\n"));
+ 
+-  if (cursor_visible (text_view) && priv->layout)
+-    {
+-      gtk_text_view_check_cursor_blink (text_view);
+-      gtk_text_layout_set_cursor_visible (priv->layout, FALSE);
+-    }
+-
+   seat = gdk_display_get_default_seat (gtk_widget_get_display (widget));
+   if (seat)
+     keyboard = gdk_seat_get_keyboard (seat);
+diff --git a/testsuite/gtk/textview.c b/testsuite/gtk/textview.c
+index 059e6429519525a3f3010b9600210b41dc4126df..8c28c31e2910c1783835ad3a4b29aeebdc1ee82f 100644
+--- a/testsuite/gtk/textview.c
++++ b/testsuite/gtk/textview.c
+@@ -163,6 +163,135 @@ test_single_adjustment (gconstpointer data)
+   g_object_unref (adjustment);
+ }
+ 
++static gboolean
++node_has_cursor (GskRenderNode *node,
++                 int            height)
++{
++  GskRenderNode **children;
++  gsize n_children;
++
++  if (gsk_render_node_get_node_type (node) == GSK_COLOR_NODE)
++    {
++      graphene_rect_t bounds;
++
++      gsk_render_node_get_bounds (node, &bounds);
++      if (bounds.size.width <= 2 && ABS (bounds.size.height - height) <= 1)
++        return TRUE;
++    }
++
++  children = gsk_render_node_get_children (node, &n_children);
++  for (gsize i = 0; i < n_children; i++)
++    {
++      if (node_has_cursor (children[i], height))
++        return TRUE;
++    }
++
++  return FALSE;
++}
++
++static GskRenderNode *
++draw_widget (GtkWidget *widget)
++{
++  GdkPaintable *paintable;
++  GtkSnapshot *snapshot;
++  GskRenderNode *node = NULL;
++
++  paintable = gtk_widget_paintable_new (widget);
++  /* The first frames can come before the window has a size */
++  while (node == NULL)
++    {
++      gtk_widget_queue_draw (widget);
++      gtk_test_widget_wait_for_draw (widget);
++
++      snapshot = gtk_snapshot_new ();
++      gdk_paintable_snapshot (paintable, snapshot,
++                              gtk_widget_get_width (widget), gtk_widget_get_height (widget));
++      node = gtk_snapshot_free_to_node (snapshot);
++    }
++  g_object_unref (paintable);
++
++  return node;
++}
++
++static gboolean
++draws_cursor (GtkWidget *view)
++{
++  GdkRectangle cursor;
++  GskRenderNode *node;
++  gboolean result;
++
++  node = draw_widget (view);
++  gtk_text_view_get_cursor_locations (GTK_TEXT_VIEW (view), NULL, &cursor, NULL);
++  result = node_has_cursor (node, cursor.height);
++  gsk_render_node_unref (node);
++
++  return result;
++}
++
++static GtkWidget *
++create_window_with_text (GtkWidget *view)
++{
++  GtkWidget *window;
++
++  g_object_set (gtk_settings_get_default (), "gtk-cursor-blink", FALSE, NULL);
++  gtk_text_buffer_set_text (gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)), "Some text", -1);
++
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 300);
++  gtk_window_set_child (GTK_WINDOW (window), view);
++
++  return window;
++}
++
++static void
++focus_changed (GtkEventControllerFocus *controller,
++               GParamSpec              *pspec,
++               GtkTextView             *view)
++{
++  gtk_text_view_set_cursor_visible (view, gtk_event_controller_focus_is_focus (controller));
++}
++
++static void
++test_cursor_child_focus (gconstpointer data)
++{
++  gboolean follow_focus = GPOINTER_TO_INT (data);
++  GtkWidget *window, *view, *child;
++  GtkTextBuffer *buffer;
++  GtkTextIter iter;
++
++  view = gtk_text_view_new ();
++  window = create_window_with_text (view);
++  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++
++  if (follow_focus)
++    {
++      GtkEventController *controller = gtk_event_controller_focus_new ();
++
++      g_signal_connect (controller, "notify::is-focus", G_CALLBACK (focus_changed), view);
++      gtk_widget_add_controller (view, controller);
++    }
++
++  child = gtk_button_new_with_label ("Child");
++  gtk_text_buffer_get_end_iter (buffer, &iter);
++  gtk_text_buffer_insert (buffer, &iter, "\n", -1);
++  gtk_text_view_add_child_at_anchor (GTK_TEXT_VIEW (view), child,
++                                     gtk_text_buffer_create_child_anchor (buffer, &iter));
++  gtk_text_buffer_get_start_iter (buffer, &iter);
++  gtk_text_buffer_place_cursor (buffer, &iter);
++
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_widget_grab_focus (view);
++  g_assert_true (draws_cursor (view));
++
++  gtk_widget_grab_focus (child);
++  g_assert_false (draws_cursor (view));
++
++  gtk_widget_grab_focus (view);
++  g_assert_true (draws_cursor (view));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -171,6 +300,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/textview/change-in-snapshot", test_change_in_snapshot);
+   g_test_add_data_func ("/textview/single-adjustment/horizontal", "hadjustment", test_single_adjustment);
+   g_test_add_data_func ("/textview/single-adjustment/vertical", "vadjustment", test_single_adjustment);
++  g_test_add_data_func ("/textview/cursor/child-focus/plain", GINT_TO_POINTER (FALSE), test_cursor_child_focus);
++  g_test_add_data_func ("/textview/cursor/child-focus/following", GINT_TO_POINTER (TRUE), test_cursor_child_focus);
+ 
+   return g_test_run ();
+ }

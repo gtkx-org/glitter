@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:25:43 +0100
+Subject: [PATCH] renderlayout: Take the width of the cursor from the text
+
+The width of the text cursor followed the height of its line, which a child
+widget or a paintable can make much taller than the text. Beside a picture of
+400 pixels it was a bar of 17 pixels that covered the edge of the picture. Use
+the height of the fonts in the line.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3756
+Packet: gtk-text-cursor-width-in-tall-line
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkrenderlayout.c b/gtk/gtkrenderlayout.c
+index 1f3f5de0418984d1d5d2992cda51e6db08ac2fc2..77de7f7f9557a86a99f74f871542d2b41d9541a5 100644
+--- a/gtk/gtkrenderlayout.c
++++ b/gtk/gtkrenderlayout.c
+@@ -118,12 +118,11 @@ draw_insertion_cursor (cairo_t         *cr,
+                        double           y,
+                        double           width,
+                        double           height,
+-                       double           aspect_ratio,
++                       int              stem_width,
+                        const GdkColor  *color,
+                        PangoDirection   direction,
+                        gboolean         draw_arrow)
+ {
+-  int stem_width;
+   double angle;
+   double dx, dy;
+   double xx1, yy1, xx2, yy2;
+@@ -133,8 +132,6 @@ draw_insertion_cursor (cairo_t         *cr,
+ 
+   gdk_cairo_set_source_color (cr, GDK_COLOR_STATE_SRGB, color);
+ 
+-  stem_width = height * aspect_ratio + 1;
+-
+   yy1 = y;
+   yy2 = y + height;
+ 
+@@ -211,18 +208,14 @@ draw_insertion_cursor (cairo_t         *cr,
+ static void
+ get_insertion_cursor_bounds (double           width,
+                              double           height,
+-                             double           aspect_ratio,
++                             int              stem_width,
+                              PangoDirection   direction,
+                              gboolean         draw_arrow,
+                              graphene_rect_t *bounds)
+ {
+-  int stem_width;
+-
+   if (width < 0)
+     width = - width;
+ 
+-  stem_width = height * aspect_ratio + 1;
+-
+   graphene_rect_init (bounds,
+                       - 2 * stem_width, - stem_width,
+                       width + 4 * stem_width, height + 2 * stem_width);
+@@ -233,7 +226,7 @@ snapshot_insertion_cursor (GtkSnapshot     *snapshot,
+                            GtkCssStyle     *style,
+                            double           width,
+                            double           height,
+-                           double           aspect_ratio,
++                           int              stem_width,
+                            gboolean         is_primary,
+                            PangoDirection   direction,
+                            gboolean         draw_arrow)
+@@ -250,20 +243,17 @@ snapshot_insertion_cursor (GtkSnapshot     *snapshot,
+       cairo_t *cr;
+       graphene_rect_t bounds;
+ 
+-      get_insertion_cursor_bounds (width, height, aspect_ratio, direction, draw_arrow, &bounds);
++      get_insertion_cursor_bounds (width, height, stem_width, direction, draw_arrow, &bounds);
+       cr = gtk_snapshot_append_cairo (snapshot, &bounds);
+ 
+-      draw_insertion_cursor (cr, 0, 0, width, height, aspect_ratio, &color, direction, draw_arrow);
++      draw_insertion_cursor (cr, 0, 0, width, height, stem_width, &color, direction, draw_arrow);
+ 
+       cairo_destroy (cr);
+     }
+   else
+     {
+-      int stem_width;
+       int offset;
+ 
+-      stem_width = height * aspect_ratio + 1;
+-
+       /* put (stem_width % 2) on the proper side of the cursor */
+       if (direction == PANGO_DIRECTION_LTR)
+         offset = stem_width / 2;
+@@ -276,6 +266,23 @@ snapshot_insertion_cursor (GtkSnapshot     *snapshot,
+     }
+ }
+ 
++/* The cursor is as tall as its line, which a child widget or a paintable can
++ * make much taller than the text. Its width follows the size of the text.
++ */
++static int
++get_stem_width (PangoLayout          *layout,
++                int                   index,
++                const PangoRectangle *cursor,
++                double                aspect_ratio)
++{
++  int line, text_height;
++
++  pango_layout_index_to_line_x (layout, index, FALSE, &line, NULL);
++  pango_layout_line_get_height (pango_layout_get_line_readonly (layout, line), &text_height);
++
++  return MIN (cursor->height, PANGO_PIXELS (text_height)) * aspect_ratio + 1;
++}
++
+ void
+ gtk_css_style_snapshot_caret (GtkCssBoxes    *boxes,
+                               GdkDisplay     *display,
+@@ -352,7 +359,7 @@ gtk_css_style_snapshot_caret (GtkCssBoxes    *boxes,
+                              boxes->style,
+                              cursor1->width,
+                              cursor1->height,
+-                             aspect_ratio,
++                             get_stem_width (layout, index, cursor1, aspect_ratio),
+                              TRUE,
+                              direction,
+                              direction2 != PANGO_DIRECTION_NEUTRAL);
+@@ -366,7 +373,7 @@ gtk_css_style_snapshot_caret (GtkCssBoxes    *boxes,
+                                  boxes->style,
+                                  cursor2->width,
+                                  cursor2->height,
+-                                 aspect_ratio,
++                                 get_stem_width (layout, index, cursor2, aspect_ratio),
+                                  FALSE,
+                                  direction2,
+                                  TRUE);
+diff --git a/testsuite/gtk/textview.c b/testsuite/gtk/textview.c
+index bc101742b7f526fef004ed35956dc63a738c6af4..3d0ba9ceb1d180039a2f366de57c3b51063aaaf1 100644
+--- a/testsuite/gtk/textview.c
++++ b/testsuite/gtk/textview.c
+@@ -380,6 +380,31 @@ test_cursor_child_focus (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++/* The cursor is as tall as its line, and as wide as beside text */
++static void
++test_cursor_beside_tall_child (void)
++{
++  GtkWidget *window, *view, *child;
++  GtkTextBuffer *buffer;
++  GtkTextIter iter;
++
++  view = gtk_text_view_new ();
++  window = create_window_with_text (view);
++  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++
++  child = gtk_drawing_area_new ();
++  gtk_widget_set_size_request (child, 50, 200);
++  gtk_text_buffer_get_end_iter (buffer, &iter);
++  gtk_text_view_add_child_at_anchor (GTK_TEXT_VIEW (view), child,
++                                     gtk_text_buffer_create_child_anchor (buffer, &iter));
++
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_widget_grab_focus (view);
++  g_assert_true (draws_cursor (view));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static const GdkRGBA *
+ find_text_color (GskRenderNode *node)
+ {
+@@ -460,6 +485,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/textview/cursor/hidden-before-active", test_cursor_hidden_before_active);
+   g_test_add_data_func ("/textview/cursor/child-focus/plain", GINT_TO_POINTER (FALSE), test_cursor_child_focus);
+   g_test_add_data_func ("/textview/cursor/child-focus/following", GINT_TO_POINTER (TRUE), test_cursor_child_focus);
++  g_test_add_func ("/textview/cursor/beside-tall-child", test_cursor_beside_tall_child);
+   g_test_add_data_func ("/textview/css-color/initial", "white", test_css_color);
+   g_test_add_data_func ("/textview/css-color/other", "yellow", test_css_color);
+ 

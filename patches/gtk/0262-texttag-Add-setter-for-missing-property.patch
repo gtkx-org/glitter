@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Benjamin Otte <otte@redhat.com>
+Date: Sun, 10 May 2026 16:56:37 +0200
+Subject: [PATCH] texttag: Add setter for missing property
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9943>
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3553
+Packet: gtk-text-tag-line-height-set
+Forwarded: not-needed
+Applied-Upstream: 4.23.1, commit:cf981b869ef42616eccae77d3d1f66a87b7b5874
+
+diff --git a/gtk/gtktexttag.c b/gtk/gtktexttag.c
+index a83e33bb4cbaa6955971e49acded59ecbba17e13..18bbaac9d1a30654ae8ffef5410ceb982f148a3c 100644
+--- a/gtk/gtktexttag.c
++++ b/gtk/gtktexttag.c
+@@ -1943,6 +1943,10 @@ gtk_text_tag_set_property (GObject      *object,
+       size_changed = TRUE;
+       break;
+ 
++    case PROP_LINE_HEIGHT_SET:
++      priv->line_height_set = g_value_get_boolean (value);
++      break;
++
+     case PROP_EDITABLE_SET:
+       priv->editable_set = g_value_get_boolean (value);
+       break;
