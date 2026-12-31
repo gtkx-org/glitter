@@ -8,6 +8,7 @@ Signed-off-by: Sergey Bugaev <bugaevc@gmail.com>
 Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3504
 Packet: pango-nullable-family
 Forwarded: not-needed
+Flatpak: not-needed
 Applied-Upstream: 1.57.1, commit:898c1885504ec5b38518e2945dfb5f8b5b159fa9
 
 diff --git a/pango/pango-fontmap.c b/pango/pango-fontmap.c
