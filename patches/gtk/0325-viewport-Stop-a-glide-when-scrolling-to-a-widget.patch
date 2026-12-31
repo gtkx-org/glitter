@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:49:22 +0100
+Subject: [PATCH] viewport: Stop a glide when scrolling to a widget
+
+gtk_viewport_scroll_to() and a move of the focus had no effect while the
+viewport still moved after a flick, as in list views.
+
+Stop the kinetic scrolling of the scrolled window first.
+
+Test included.
+
+Packet: gtk-viewport-scroll-to-glide
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkviewport.c b/gtk/gtkviewport.c
+index ed13bd9be9efb489ca85600ec2d235f47173db6b..4dd3b3791b6c884503dc65f915f5998c0aa7980c 100644
+--- a/gtk/gtkviewport.c
++++ b/gtk/gtkviewport.c
+@@ -30,6 +30,7 @@
+ #include "gtkmarshalers.h"
+ #include "gtkprivate.h"
+ #include "gtkscrollableprivate.h"
++#include "gtkscrolledwindowprivate.h"
+ #include "gtkscrollinfoprivate.h"
+ #include "gtktypebuiltins.h"
+ #include "gtkwidgetprivate.h"
+@@ -755,6 +756,8 @@ gtk_viewport_scroll_to (GtkViewport   *viewport,
+                                   },
+                                   &x, &y);
+ 
++  gtk_scrolled_window_stop_kinetic_scrolling (GTK_WIDGET (viewport), hadjustment);
++
+   gtk_adjustment_animate_to_value (hadjustment,
+                                    gtk_scrollable_convert_x (GTK_WIDGET (viewport), hadjustment, x));
+   gtk_adjustment_animate_to_value (viewport->adjustment[GTK_ORIENTATION_VERTICAL], y);
+diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
+index b639a2899855e2142f558830e56cb813e26ae5e1..b947deb2cc04aecbc3650392c528fe5764e427c3 100644
+--- a/testsuite/gtk/listscrolling.c
++++ b/testsuite/gtk/listscrolling.c
+@@ -57,6 +57,22 @@ create_rows (guint n_rows,
+   return list;
+ }
+ 
++static void
++open_window (Fixture *fixture)
++{
++  fixture->scrolled_window = gtk_scrolled_window_new ();
++  gtk_widget_set_size_request (fixture->scrolled_window, 200, VIEW_HEIGHT);
++  gtk_widget_set_valign (fixture->scrolled_window, GTK_ALIGN_START);
++  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (fixture->scrolled_window), fixture->view);
++  fixture->adjustment = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (fixture->scrolled_window));
++
++  fixture->window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (fixture->window), 300, VIEW_HEIGHT + 100);
++  gtk_window_set_child (GTK_WINDOW (fixture->window), fixture->scrolled_window);
++  gtk_window_present (GTK_WINDOW (fixture->window));
++  gtk_test_widget_wait_for_draw (fixture->window);
++}
++
+ static void
+ open_view (Fixture       *fixture,
+            gconstpointer  type,
+@@ -86,17 +102,7 @@ open_view (Fixture       *fixture,
+       g_object_unref (column);
+     }
+ 
+-  fixture->scrolled_window = gtk_scrolled_window_new ();
+-  gtk_widget_set_size_request (fixture->scrolled_window, 200, VIEW_HEIGHT);
+-  gtk_widget_set_valign (fixture->scrolled_window, GTK_ALIGN_START);
+-  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (fixture->scrolled_window), fixture->view);
+-  fixture->adjustment = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (fixture->scrolled_window));
+-
+-  fixture->window = gtk_window_new ();
+-  gtk_window_set_default_size (GTK_WINDOW (fixture->window), 300, VIEW_HEIGHT + 100);
+-  gtk_window_set_child (GTK_WINDOW (fixture->window), fixture->scrolled_window);
+-  gtk_window_present (GTK_WINDOW (fixture->window));
+-  gtk_test_widget_wait_for_draw (fixture->window);
++  open_window (fixture);
+ }
+ 
+ static GtkWidget *
+@@ -764,6 +770,42 @@ test_glide_scroll_to (gconstpointer type)
+   g_object_unref (list);
+ }
+ 
++static void
++test_viewport_glide_scroll_to (void)
++{
++  Fixture fixture;
++  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  GtkWidget *child;
++  graphene_rect_t bounds;
++
++  for (guint i = 0; i < 100; i++)
++    {
++      child = gtk_label_new ("Row");
++      gtk_widget_set_size_request (child, -1, 60);
++      gtk_box_append (GTK_BOX (box), child);
++    }
++
++  fixture.view = gtk_viewport_new (NULL, NULL);
++  gtk_viewport_set_child (GTK_VIEWPORT (fixture.view), box);
++  open_window (&fixture);
++  scroll (&fixture, round (get_end (&fixture) / 2));
++
++  flick (&fixture);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  gtk_viewport_scroll_to (GTK_VIEWPORT (fixture.view), child, NULL);
++  for (guint i = 0; i < 60 && gtk_adjustment_get_value (fixture.adjustment) < get_end (&fixture); i++)
++    gtk_test_widget_wait_for_draw (fixture.window);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  gtk_test_widget_wait_for_draw (fixture.window);
++
++  assert_scrolled_to (&fixture, get_end (&fixture));
++  g_assert_true (gtk_widget_compute_bounds (child, fixture.scrolled_window, &bounds));
++  g_assert_cmpfloat (bounds.origin.y + bounds.size.height, <=, VIEW_HEIGHT);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
+ static void
+ test_overshoot (gconstpointer type)
+ {
+@@ -900,6 +942,7 @@ main (int argc, char *argv[])
+   add_tests ("columnview", GTK_TYPE_COLUMN_VIEW);
+ 
+   g_test_add_func ("/columnview/scrolling/press-cut-column", test_press_cut_column);
++  g_test_add_func ("/viewport/scrolling/glide-scroll-to", test_viewport_glide_scroll_to);
+   g_test_add_func ("/listview/scrolling/scroll-info-horizontal", test_scroll_info_horizontal);
+ 
+   return g_test_run ();

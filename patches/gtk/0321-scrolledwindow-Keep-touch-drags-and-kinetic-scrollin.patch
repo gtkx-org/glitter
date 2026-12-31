@@ -1,0 +1,319 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marius Melzer <marius.melzer@kernkonzept.com>
+Date: Wed, 25 Nov 2026 00:11:18 +0100
+Subject: [PATCH] scrolledwindow: Keep touch drags and kinetic scrolling
+ relative
+
+Touch drags and kinetic scrolling set absolute scroll positions: a
+touch drag computes the position from where it started, kinetic
+scrolling from its precomputed curve. If the child moves the scroll
+position in the meantime, the next update undoes that and the content
+jumps.
+
+List views do this regularly: when rows of varying height scroll in
+or out, they correct the scroll position to keep the visible content
+in place. During touch drags and kinetic scrolling these corrections
+got lost, making the content jump chaotically.
+
+Fixed by detecting changes to the adjustment that the scrolled window
+did not make itself, and shifting the touch drag's starting point and
+the running kinetic scroll by the same amount.
+
+Related: #6344
+
+The tests are Glitter's.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3576
+Packet: gtk-scrolled-window-relative-scroll
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10776
+Applied-Upstream: no
+
+diff --git a/gtk/gtkkineticscrolling.c b/gtk/gtkkineticscrolling.c
+index 7962b46f3403afc489686697d500f2ba010b70b2..88e7e0604214b0c7fe65521665d25c62ba922db5 100644
+--- a/gtk/gtkkineticscrolling.c
++++ b/gtk/gtkkineticscrolling.c
+@@ -177,6 +177,20 @@ gtk_kinetic_scrolling_init_overshoot (GtkKineticScrolling *data,
+   data->t = frame_time;
+ }
+ 
++/* Shifts the rest of the scroll by @delta, e.g. because the content moved.
++ * Only applies while decelerating; when overshooting, the scroll is bound
++ * to the edge instead. */
++void
++gtk_kinetic_scrolling_shift (GtkKineticScrolling *data,
++                             double               delta)
++{
++  if (data->phase != GTK_KINETIC_SCROLLING_PHASE_DECELERATING)
++    return;
++
++  data->c1 += delta;
++  data->position += delta;
++}
++
+ gboolean
+ gtk_kinetic_scrolling_tick (GtkKineticScrolling *data,
+                             gint64               frame_time,
+diff --git a/gtk/gtkkineticscrollingprivate.h b/gtk/gtkkineticscrollingprivate.h
+index 9db7f7f78cc790349ad7b28daab668822a7407fa..80a8f2b3f28deed86c522c1c1d65a80b03fc8356 100644
+--- a/gtk/gtkkineticscrollingprivate.h
++++ b/gtk/gtkkineticscrollingprivate.h
+@@ -52,5 +52,8 @@ gboolean                 gtk_kinetic_scrolling_tick (GtkKineticScrolling  *data,
+ 
+ void                     gtk_kinetic_scrolling_stop (GtkKineticScrolling  *data);
+ 
++void                     gtk_kinetic_scrolling_shift (GtkKineticScrolling *data,
++                                                      double               delta);
++
+ G_END_DECLS
+ 
+diff --git a/gtk/gtkscrolledwindow.c b/gtk/gtkscrolledwindow.c
+index 0df10737b753f848b13d47b2ebc00909d5bc7e21..c7e476746fb85c9b44b7e43cd321231abfae4a07 100644
+--- a/gtk/gtkscrolledwindow.c
++++ b/gtk/gtkscrolledwindow.c
+@@ -300,6 +300,13 @@ typedef struct
+ 
+   double                 unclamped_hadj_value;
+   double                 unclamped_vadj_value;
++
++  /* Last adjustment values we know about, used to detect when someone else
++   * (e.g. a list view whose row heights change) moves the adjustment during
++   * a touch drag or kinetic scrolling. */
++  double                 last_hadj_value;
++  double                 last_vadj_value;
++  guint                  setting_adjustment_value  : 1;
+ } GtkScrolledWindowPrivate;
+ 
+ enum {
+@@ -2353,6 +2360,7 @@ gtk_scrolled_window_set_hadjustment (GtkScrolledWindow *scrolled_window,
+                     scrolled_window);
+ 
+   gtk_scrolled_window_adjustment_changed (hadjustment, scrolled_window);
++  priv->last_hadj_value = gtk_adjustment_get_value (hadjustment);
+   gtk_scrolled_window_adjustment_value_changed (hadjustment, scrolled_window);
+ 
+   if (priv->child)
+@@ -2422,6 +2430,7 @@ gtk_scrolled_window_set_vadjustment (GtkScrolledWindow *scrolled_window,
+                     scrolled_window);
+ 
+   gtk_scrolled_window_adjustment_changed (vadjustment, scrolled_window);
++  priv->last_vadj_value = gtk_adjustment_get_value (vadjustment);
+   gtk_scrolled_window_adjustment_value_changed (vadjustment, scrolled_window);
+ 
+   if (priv->child)
+@@ -3386,7 +3395,9 @@ _gtk_scrolled_window_set_adjustment_value (GtkScrolledWindow *scrolled_window,
+     return;
+ 
+   *prev_value = value;
++  priv->setting_adjustment_value = TRUE;
+   gtk_adjustment_set_value (adjustment, value);
++  priv->setting_adjustment_value = FALSE;
+ 
+   if (value == lower)
+     edge_pos = vertical ? GTK_POS_TOP : GTK_POS_LEFT;
+@@ -3426,7 +3437,9 @@ scrolled_window_deceleration_cb (GtkWidget         *widget,
+       gtk_kinetic_scrolling_tick (priv->hscrolling, current_time, &position, NULL))
+     {
+       priv->unclamped_hadj_value = position;
++      priv->setting_adjustment_value = TRUE;
+       gtk_adjustment_set_value (hadjustment, position);
++      priv->setting_adjustment_value = FALSE;
+       retval = G_SOURCE_CONTINUE;
+     }
+ 
+@@ -3434,7 +3447,9 @@ scrolled_window_deceleration_cb (GtkWidget         *widget,
+       gtk_kinetic_scrolling_tick (priv->vscrolling, current_time, &position, NULL))
+     {
+       priv->unclamped_vadj_value = position;
++      priv->setting_adjustment_value = TRUE;
+       gtk_adjustment_set_value (vadjustment, position);
++      priv->setting_adjustment_value = FALSE;
+       retval = G_SOURCE_CONTINUE;
+     }
+ 
+@@ -3714,6 +3729,45 @@ maybe_emit_edge_reached (GtkScrolledWindow *scrolled_window,
+   g_signal_emit (scrolled_window, signals[EDGE_REACHED], 0, edge_pos);
+ }
+ 
++/* Touch drags and kinetic scrolling set absolute adjustment values. If the
++ * child moves the adjustment in the meantime, e.g. a list view whose row
++ * heights change, the next update would undo that and the content would
++ * jump. Shift our own state by the same amount instead.
++ */
++static void
++gtk_scrolled_window_track_external_change (GtkScrolledWindow   *scrolled_window,
++                                           GtkAdjustment       *adjustment,
++                                           double              *last_value,
++                                           double              *unclamped_value,
++                                           double              *drag_start,
++                                           GtkKineticScrolling *kinetic)
++{
++  GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
++  double value = gtk_adjustment_get_value (adjustment);
++
++  /* Not our own write: someone else moved the adjustment */
++  if (!priv->setting_adjustment_value)
++    {
++      double delta = value - *last_value;
++
++      if (delta != 0)
++        {
++          /* Touch drag: Shift the drag's starting point.
++           * Harmless without an active drag: drag-begin resets it */
++          *drag_start += delta;
++
++          /* Kinetic scrolling: Shift it, if one is running */
++          if (priv->deceleration_id && kinetic)
++            {
++              *unclamped_value += delta;
++              gtk_kinetic_scrolling_shift (kinetic, delta);
++            }
++        }
++    }
++
++  *last_value = value;
++}
++
+ static void
+ gtk_scrolled_window_adjustment_value_changed (GtkAdjustment *adjustment,
+                                               gpointer       user_data)
+@@ -3723,6 +3777,19 @@ gtk_scrolled_window_adjustment_value_changed (GtkAdjustment *adjustment,
+ 
+   maybe_emit_edge_reached (scrolled_window, adjustment);
+ 
++  if (adjustment == gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->hscrollbar)))
++    gtk_scrolled_window_track_external_change (scrolled_window, adjustment,
++                                               &priv->last_hadj_value,
++                                               &priv->unclamped_hadj_value,
++                                               &priv->drag_start_x,
++                                               priv->hscrolling);
++  else if (adjustment == gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->vscrollbar)))
++    gtk_scrolled_window_track_external_change (scrolled_window, adjustment,
++                                               &priv->last_vadj_value,
++                                               &priv->unclamped_vadj_value,
++                                               &priv->drag_start_y,
++                                               priv->vscrolling);
++
+   /* Allow overshooting for kinetic scrolling operations */
+   if (priv->deceleration_id)
+     return;
+diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
+index 6693e94ac63fbdb8e8f961ed3fe187dc82624e97..fa45c4044448e6cc3fea08622f521f7edc24c091 100644
+--- a/testsuite/gtk/listscrolling.c
++++ b/testsuite/gtk/listscrolling.c
+@@ -242,6 +242,7 @@ get_row_top (Fixture    *fixture,
+   GtkWidget *row = gtk_widget_get_parent (get_button (model, position));
+   graphene_rect_t bounds;
+ 
++  g_assert_true (gtk_widget_get_mapped (row));
+   g_assert_true (gtk_widget_compute_bounds (row, fixture->scrolled_window, &bounds));
+ 
+   return bounds.origin.y;
+@@ -546,6 +547,99 @@ test_filter_top_row (gconstpointer type)
+   g_object_unref (list);
+ }
+ 
++/* Adds rows in front of the others, as a chat does with older messages */
++static void
++add_rows_above (Fixture       *fixture,
++                GtkStringList *list)
++{
++  const char *rows[] = { "60", "60", "60", "60", "60", "60", "60", "60", "60", "60", NULL };
++
++  gtk_string_list_splice (list, 0, 0, rows);
++  gtk_test_widget_wait_for_draw (fixture->window);
++}
++
++static void
++test_drag (gconstpointer type)
++{
++  Fixture fixture;
++  GtkStringList *list = gtk_string_list_new (NULL);
++  double top;
++
++  for (guint i = 0; i < 2000; i++)
++    gtk_string_list_append (list, i < 1000 ? "40" : "160");
++
++  open_view (&fixture, type, G_LIST_MODEL (list));
++  scroll (&fixture, get_end (&fixture));
++  scroll_to (&fixture, 1000, GTK_LIST_SCROLL_NONE);
++  gtk_test_widget_wait_for_draw (fixture.window);
++
++  send_event (fixture.scrolled_window, GDK_TOUCH_BEGIN, 100, 50, 1000);
++  send_event (fixture.scrolled_window, GDK_TOUCH_UPDATE, 100, 80, 1050);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  top = get_row_top (&fixture, G_LIST_MODEL (list), 1000);
++
++  /* The row stays under the finger, whatever the size of the ones that come into view */
++  for (guint i = 1; i <= 25; i++)
++    {
++      send_event (fixture.scrolled_window, GDK_TOUCH_UPDATE, 100, 80 + 10 * i, 1050 + 50 * i);
++      gtk_test_widget_wait_for_draw (fixture.window);
++      g_assert_cmpfloat_with_epsilon (get_row_top (&fixture, G_LIST_MODEL (list), 1000), top + 10 * i, 1.5);
++    }
++
++  /* also when rows are added */
++  top = get_row_top (&fixture, G_LIST_MODEL (list), 1000);
++  add_rows_above (&fixture, list);
++  g_assert_cmpfloat_with_epsilon (get_row_top (&fixture, G_LIST_MODEL (list), 1010), top, 1.5);
++  send_event (fixture.scrolled_window, GDK_TOUCH_UPDATE, 100, 331, 3000);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  g_assert_cmpfloat_with_epsilon (get_row_top (&fixture, G_LIST_MODEL (list), 1010), top + 1, 1.5);
++  send_event (fixture.scrolled_window, GDK_TOUCH_END, 100, 331, 4000);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++  g_object_unref (list);
++}
++
++/* Moves a finger down by 200 pixels, and lifts it at once */
++static void
++flick (Fixture *fixture)
++{
++  send_event (fixture->scrolled_window, GDK_TOUCH_BEGIN, 100, 50, 1000);
++  for (guint i = 1; i <= 10; i++)
++    send_event (fixture->scrolled_window, GDK_TOUCH_UPDATE, 100, 50 + 20 * i, 1000 + 10 * i);
++  send_event (fixture->scrolled_window, GDK_TOUCH_END, 100, 250, 1100);
++}
++
++static void
++test_glide (gconstpointer type)
++{
++  Fixture fixture;
++  GtkStringList *list = create_rows (200, 60);
++  double value, previous;
++
++  open_view (&fixture, type, G_LIST_MODEL (list));
++  scroll (&fixture, round (get_end (&fixture) / 2));
++
++  flick (&fixture);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  previous = gtk_adjustment_get_value (fixture.adjustment);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  value = gtk_adjustment_get_value (fixture.adjustment);
++  g_assert_cmpfloat (value, <, previous);
++
++  /* The glide goes on from where the added rows move the list */
++  add_rows_above (&fixture, list);
++  previous = gtk_adjustment_get_value (fixture.adjustment);
++  g_assert_cmpfloat (previous, >, value);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  value = gtk_adjustment_get_value (fixture.adjustment);
++  g_assert_cmpfloat (value, <, previous);
++  g_assert_cmpfloat (value, >, previous - VIEW_HEIGHT);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++  g_object_unref (list);
++}
++
+ static void
+ test_scroll_info (gconstpointer type)
+ {
+@@ -614,6 +708,8 @@ add_tests (const char *name,
+     { "scroll-info", test_scroll_info },
+     { "view-height", test_view_height },
+     { "filter-top-row", test_filter_top_row },
++    { "drag", test_drag },
++    { "glide", test_glide },
+     { "press-cut-row", test_press_cut_row },
+     { "press-widget", test_press_widget },
+   };
