@@ -5,9 +5,13 @@ set -euo pipefail
 libraries=$(realpath "$1")
 shift
 cd "$(dirname "$0")"
-[ $# -gt 0 ] || set -- list-scroll popover-focus menu-key submenu-selected submenu-rest item-drag header-drag
+[ $# -gt 0 ] || set -- list-scroll popover-focus menu-key submenu-selected submenu-rest item-drag header-drag nested-swipe
 
 in_mutter() {
+  if [ "$1" = nested-swipe ]; then
+    pipewire &
+    trap "kill $!" EXIT
+  fi
   dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1024x768 -- \
     env LD_LIBRARY_PATH="$libraries" G_DEBUG=fatal-criticals gjs -m "$1.js"
 }
