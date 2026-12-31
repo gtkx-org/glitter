@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 16:41:37 +0100
+Subject: [PATCH] dnd: Allow removing a widget before its drag ends
+
+The handler of a drop can remove the widget that the drag came from.
+Disconnect tree views, icon views, text widgets, text views and the
+places sidebar from their drag when they go away.
+
+Test included.
+
+Packet: gtk-drag-removed-source
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtkiconview.c b/gtk/deprecated/gtkiconview.c
+index cad3e0c12fd4b9be1e14d6e88704b205890984dc..cb31c95d3c9c1115a8ad5358fba641cca4472975 100644
+--- a/gtk/deprecated/gtkiconview.c
++++ b/gtk/deprecated/gtkiconview.c
+@@ -6067,7 +6067,7 @@ gtk_icon_view_maybe_begin_drag (GtkIconView *icon_view,
+ 
+   g_object_unref (content);
+ 
+-  g_signal_connect (drag, "dnd-finished", G_CALLBACK (gtk_icon_view_dnd_finished_cb), icon_view);
++  g_signal_connect_object (drag, "dnd-finished", G_CALLBACK (gtk_icon_view_dnd_finished_cb), icon_view, 0);
+ 
+   icon_view->priv->source_item = gtk_tree_row_reference_new (model, path);
+ 
+diff --git a/gtk/deprecated/gtktreeview.c b/gtk/deprecated/gtktreeview.c
+index 09485cb57979a1da8d13b2c214b2a7d6421e1c91..85fafe7fe2741bb0532cf3b476649bbc9d49c987 100644
+--- a/gtk/deprecated/gtktreeview.c
++++ b/gtk/deprecated/gtktreeview.c
+@@ -7144,7 +7144,7 @@ gtk_tree_view_maybe_begin_dragging_row (GtkTreeView *tree_view)
+ 
+   g_object_unref (content);
+ 
+-  g_signal_connect (drag, "dnd-finished", G_CALLBACK (gtk_tree_view_dnd_finished_cb), tree_view);
++  g_signal_connect_object (drag, "dnd-finished", G_CALLBACK (gtk_tree_view_dnd_finished_cb), tree_view, 0);
+ 
+   icon = gtk_tree_view_create_row_drag_icon (tree_view, path);
+   gtk_drag_icon_set_from_paintable (drag, icon, priv->press_start_x + 1, 1);
+diff --git a/gtk/gtkplacessidebar.c b/gtk/gtkplacessidebar.c
+index 06f3a2da6e2475d36e60bd46cb11451db2008ed4..0e694eccadc01411e482734d560e3c9e5b4b6750 100644
+--- a/gtk/gtkplacessidebar.c
++++ b/gtk/gtkplacessidebar.c
+@@ -3508,8 +3508,8 @@ on_row_dragged (GtkGestureDrag *gesture,
+ 
+       g_object_unref (content);
+ 
+-      g_signal_connect (drag, "dnd-finished", G_CALLBACK (dnd_finished_cb), sidebar);
+-      g_signal_connect (drag, "cancel", G_CALLBACK (dnd_cancel_cb), sidebar);
++      g_signal_connect_object (drag, "dnd-finished", G_CALLBACK (dnd_finished_cb), sidebar, 0);
++      g_signal_connect_object (drag, "cancel", G_CALLBACK (dnd_cancel_cb), sidebar, 0);
+ 
+       gtk_widget_set_visible (sidebar->drag_row, FALSE);
+ 
+diff --git a/gtk/gtktext.c b/gtk/gtktext.c
+index b9700397bc1dc126d25b9166440c23b14b8e99a3..a37100ebf907cf66645b9306a8c3b00679f87f68 100644
+--- a/gtk/gtktext.c
++++ b/gtk/gtktext.c
+@@ -3259,8 +3259,8 @@ gtk_text_drag_gesture_update (GtkGestureDrag *gesture,
+                                  priv->drag_start_y);
+           g_object_unref (content);
+ 
+-          g_signal_connect (drag, "dnd-finished", G_CALLBACK (dnd_finished_cb), self);
+-          g_signal_connect (drag, "cancel", G_CALLBACK (dnd_cancel_cb), self);
++          g_signal_connect_object (drag, "dnd-finished", G_CALLBACK (dnd_finished_cb), self, 0);
++          g_signal_connect_object (drag, "cancel", G_CALLBACK (dnd_cancel_cb), self, 0);
+ 
+           paintable = gtk_text_util_create_drag_icon (widget, text, -1);
+           gtk_drag_icon_set_from_paintable (drag, paintable,
+diff --git a/gtk/gtktextview.c b/gtk/gtktextview.c
+index 9442912dda2e7f719f7d297d5e6b96a1000ada56..c6d11c1efeb50fa3273ff2e6c398bf047291e591 100644
+--- a/gtk/gtktextview.c
++++ b/gtk/gtktextview.c
+@@ -8654,8 +8654,8 @@ gtk_text_view_start_selection_dnd (GtkTextView       *text_view,
+ 
+   g_object_unref (content);
+ 
+-  g_signal_connect (drag, "dnd-finished", G_CALLBACK (dnd_finished_cb), text_view);
+-  g_signal_connect (drag, "cancel", G_CALLBACK (dnd_cancel_cb), text_view);
++  g_signal_connect_object (drag, "dnd-finished", G_CALLBACK (dnd_finished_cb), text_view, 0);
++  g_signal_connect_object (drag, "cancel", G_CALLBACK (dnd_cancel_cb), text_view, 0);
+ 
+   if (gtk_text_buffer_get_selection_bounds (buffer, &start, &end))
+     {
+diff --git a/testsuite/gtk/dnd.c b/testsuite/gtk/dnd.c
+index bda3129043d1acd537fa8409637ace9d43342745..57e60eea16d682ffdc6ddcd81f240c3565f04508 100644
+--- a/testsuite/gtk/dnd.c
++++ b/testsuite/gtk/dnd.c
+@@ -16,6 +16,9 @@
+ #include <gtk/gtk.h>
+ #include "gdk/gdkdragprivate.h"
+ #include "gdk/gdkdropprivate.h"
++#include "gdk/gdkeventsprivate.h"
++#include "gdk/gdksurfaceprivate.h"
++#include "gtk/gtkprivate.h"
+ 
+ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+ 
+@@ -109,6 +112,35 @@ create_view (GType type)
+   return view;
+ }
+ 
++static GtkWidget *
++create_widget (GType type)
++{
++  GtkWidget *widget;
++
++  if (type == GTK_TYPE_TEXT)
++    {
++      widget = gtk_text_new ();
++      gtk_editable_set_text (GTK_EDITABLE (widget), "Some text");
++      gtk_editable_select_region (GTK_EDITABLE (widget), 0, -1);
++      gtk_widget_set_valign (widget, GTK_ALIGN_START);
++    }
++  else if (type == GTK_TYPE_TEXT_VIEW)
++    {
++      GtkTextBuffer *buffer;
++      GtkTextIter start, end;
++
++      widget = gtk_text_view_new ();
++      buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (widget));
++      gtk_text_buffer_set_text (buffer, "Some text", -1);
++      gtk_text_buffer_get_bounds (buffer, &start, &end);
++      gtk_text_buffer_select_range (buffer, &start, &end);
++    }
++  else
++    widget = create_view (type);
++
++  return widget;
++}
++
+ static GtkWidget *
+ show_widget (GtkWidget *widget)
+ {
+@@ -145,6 +177,36 @@ get_surface_point (GtkWidget *widget,
+   *surface_y += point.y;
+ }
+ 
++static void
++move_pointer (GtkWidget       *window,
++              GdkModifierType  state,
++              double           x,
++              double           y)
++{
++  GdkEvent *event = gdk_motion_event_new (gtk_native_get_surface (GTK_NATIVE (window)),
++                                          get_pointer (window), NULL,
++                                          GDK_CURRENT_TIME, state, x, y, NULL);
++
++  gtk_main_do_event (event);
++  gdk_event_unref (event);
++}
++
++static void
++press_button (GtkWidget       *window,
++              GdkEventType     type,
++              GdkModifierType  state,
++              double           x,
++              double           y)
++{
++  GdkEvent *event = gdk_button_event_new (type,
++                                          gtk_native_get_surface (GTK_NATIVE (window)),
++                                          get_pointer (window), NULL,
++                                          GDK_CURRENT_TIME, state, GDK_BUTTON_PRIMARY, x, y, NULL);
++
++  gtk_main_do_event (event);
++  gdk_event_unref (event);
++}
++
+ /* Removes a view right after it asked for the row that is dragged over it or dropped on it */
+ static void
+ remove_view_while_reading (GType    type,
+@@ -213,6 +275,61 @@ test_remove_view_while_dropping (gconstpointer data)
+   remove_view_while_reading (GPOINTER_TO_SIZE (data), TRUE);
+ }
+ 
++static GdkDrag *current_drag;
++static GdkDrag * (* surface_drag_begin) (GdkSurface         *surface,
++                                         GdkDevice          *device,
++                                         GdkContentProvider *content,
++                                         GdkDragAction       actions,
++                                         double              dx,
++                                         double              dy);
++
++static GdkDrag *
++test_drag_begin (GdkSurface         *surface,
++                 GdkDevice          *device,
++                 GdkContentProvider *content,
++                 GdkDragAction       actions,
++                 double              dx,
++                 double              dy)
++{
++  current_drag = surface_drag_begin (surface, device, content, actions, dx, dy);
++
++  return g_object_ref (current_drag);
++}
++
++/* Drags from a widget, and removes it before the drag ends */
++static void
++test_remove_widget_while_dragging (gconstpointer data)
++{
++  GtkWidget *widget = create_widget (GPOINTER_TO_SIZE (data));
++  GtkWidget *window = show_widget (widget);
++  GdkSurfaceClass *surface_class = GDK_SURFACE_GET_CLASS (gtk_native_get_surface (GTK_NATIVE (window)));
++  double x, y;
++
++  surface_drag_begin = surface_class->drag_begin;
++  surface_class->drag_begin = test_drag_begin;
++
++  get_surface_point (widget, 12, 12, &x, &y);
++  move_pointer (window, 0, x, y);
++  press_button (window, GDK_BUTTON_PRESS, 0, x, y);
++  move_pointer (window, GDK_BUTTON1_MASK, x + 50, y + 50);
++  move_pointer (window, GDK_BUTTON1_MASK, x + 100, y + 100);
++  press_button (window, GDK_BUTTON_RELEASE, GDK_BUTTON1_MASK, x + 100, y + 100);
++
++  surface_class->drag_begin = surface_drag_begin;
++  g_assert_nonnull (current_drag);
++
++  g_object_add_weak_pointer (G_OBJECT (widget), (gpointer *) &widget);
++  gtk_window_set_focus (GTK_WINDOW (window), NULL);
++  gtk_window_set_child (GTK_WINDOW (window), NULL);
++  g_assert_null (widget);
++
++  gdk_drag_set_selected_action (current_drag, GDK_ACTION_MOVE);
++  g_signal_emit_by_name (current_drag, "dnd-finished");
++
++  g_clear_object (&current_drag);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -226,6 +343,14 @@ main (int argc, char *argv[])
+                         GSIZE_TO_POINTER (GTK_TYPE_ICON_VIEW), test_remove_view_while_dragging_over);
+   g_test_add_data_func ("/dnd/remove-view-while-dropping/iconview",
+                         GSIZE_TO_POINTER (GTK_TYPE_ICON_VIEW), test_remove_view_while_dropping);
++  g_test_add_data_func ("/dnd/remove-widget-while-dragging/treeview",
++                        GSIZE_TO_POINTER (GTK_TYPE_TREE_VIEW), test_remove_widget_while_dragging);
++  g_test_add_data_func ("/dnd/remove-widget-while-dragging/iconview",
++                        GSIZE_TO_POINTER (GTK_TYPE_ICON_VIEW), test_remove_widget_while_dragging);
++  g_test_add_data_func ("/dnd/remove-widget-while-dragging/text",
++                        GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_remove_widget_while_dragging);
++  g_test_add_data_func ("/dnd/remove-widget-while-dragging/textview",
++                        GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_remove_widget_while_dragging);
+ 
+   return g_test_run ();
+ }

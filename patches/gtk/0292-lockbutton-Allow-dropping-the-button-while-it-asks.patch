@@ -1,0 +1,282 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 16:41:31 +0100
+Subject: [PATCH] lockbutton: Allow dropping the button while it asks
+
+A permission can answer after the button is gone or has another
+permission. The button then doesn't take part any more, and the request
+ends with the permission that it was made to.
+
+Test included.
+
+Packet: gtk-lock-button-pending-request
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/deprecated/gtklockbutton.c b/gtk/deprecated/gtklockbutton.c
+index 394488f7ae0fe49862d348d9c4aff17c0843bc61..7268642dbc7ef03b00c5b513658b880edd503251 100644
+--- a/gtk/deprecated/gtklockbutton.c
++++ b/gtk/deprecated/gtklockbutton.c
+@@ -451,46 +451,59 @@ on_permission_changed (GPermission *permission,
+   update_state (button);
+ }
+ 
++static GWeakRef *
++button_ref_new (GtkLockButton *button)
++{
++  GWeakRef *button_ref = g_new (GWeakRef, 1);
++
++  g_weak_ref_init (button_ref, button);
++
++  return button_ref;
++}
++
+ static void
+-acquire_cb (GObject      *source,
+-            GAsyncResult *result,
+-            gpointer      user_data)
++finish_request (GWeakRef   *button_ref,
++                const char *action,
++                GError     *error)
+ {
+-  GtkLockButton *button = GTK_LOCK_BUTTON (user_data);
+-  GError *error;
++  GtkLockButton *button = g_weak_ref_get (button_ref);
+ 
+-  error = NULL;
+-  if (!g_permission_acquire_finish (button->permission, result, &error))
++  if (button)
+     {
+-      g_warning ("Error acquiring permission: %s", error->message);
+-      g_error_free (error);
+-    }
++      if (error)
++        g_warning ("Error %s permission: %s", action, error->message);
+ 
+-  g_object_unref (button->cancellable);
+-  button->cancellable = NULL;
++      g_clear_object (&button->cancellable);
++      update_state (button);
+ 
+-  update_state (button);
++      g_object_unref (button);
++    }
++
++  g_clear_error (&error);
++  g_weak_ref_clear (button_ref);
++  g_free (button_ref);
+ }
+ 
+ static void
+-release_cb (GObject      *source,
++acquire_cb (GObject      *source,
+             GAsyncResult *result,
+             gpointer      user_data)
+ {
+-  GtkLockButton *button = GTK_LOCK_BUTTON (user_data);
+-  GError *error;
++  GError *error = NULL;
+ 
+-  error = NULL;
+-  if (!g_permission_release_finish (button->permission, result, &error))
+-    {
+-      g_warning ("Error releasing permission: %s", error->message);
+-      g_error_free (error);
+-    }
++  g_permission_acquire_finish (G_PERMISSION (source), result, &error);
++  finish_request (user_data, "acquiring", error);
++}
+ 
+-  g_object_unref (button->cancellable);
+-  button->cancellable = NULL;
++static void
++release_cb (GObject      *source,
++            GAsyncResult *result,
++            gpointer      user_data)
++{
++  GError *error = NULL;
+ 
+-  update_state (button);
++  g_permission_release_finish (G_PERMISSION (source), result, &error);
++  finish_request (user_data, "releasing", error);
+ }
+ 
+ static void
+@@ -513,7 +526,7 @@ gtk_lock_button_clicked (GtkButton *widget)
+           g_permission_release_async (button->permission,
+                                       button->cancellable,
+                                       release_cb,
+-                                      button);
++                                      button_ref_new (button));
+         }
+     }
+   else
+@@ -525,7 +538,7 @@ gtk_lock_button_clicked (GtkButton *widget)
+           g_permission_acquire_async (button->permission,
+                                       button->cancellable,
+                                       acquire_cb,
+-                                      button);
++                                      button_ref_new (button));
+         }
+     }
+ }
+diff --git a/testsuite/gtk/lockbutton.c b/testsuite/gtk/lockbutton.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..a15a70aca3bda7e432ee7a3466afd6b6266775f8
+--- /dev/null
++++ b/testsuite/gtk/lockbutton.c
+@@ -0,0 +1,142 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <gtk/gtk.h>
++
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++
++/* A permission that answers when the test tells it to */
++typedef struct
++{
++  GPermission parent_instance;
++
++  GTask *task;
++} TestPermission;
++typedef GPermissionClass TestPermissionClass;
++
++static GType test_permission_get_type (void);
++G_DEFINE_TYPE (TestPermission, test_permission, G_TYPE_PERMISSION)
++
++static void
++test_permission_request (GPermission         *permission,
++                         GCancellable        *cancellable,
++                         GAsyncReadyCallback  callback,
++                         gpointer             data)
++{
++  TestPermission *self = (TestPermission *) permission;
++
++  g_assert_null (self->task);
++  self->task = g_task_new (permission, cancellable, callback, data);
++}
++
++static gboolean
++test_permission_finish (GPermission   *permission,
++                        GAsyncResult  *result,
++                        GError       **error)
++{
++  g_assert_true (g_task_is_valid (result, permission));
++
++  return g_task_propagate_boolean (G_TASK (result), error);
++}
++
++static void
++test_permission_class_init (TestPermissionClass *class)
++{
++  class->acquire_async = test_permission_request;
++  class->acquire_finish = test_permission_finish;
++  class->release_async = test_permission_request;
++  class->release_finish = test_permission_finish;
++}
++
++static void
++test_permission_init (TestPermission *permission)
++{
++}
++
++static TestPermission *
++test_permission_new (gboolean allowed)
++{
++  TestPermission *permission = g_object_new (test_permission_get_type (), NULL);
++
++  g_permission_impl_update (G_PERMISSION (permission), allowed, TRUE, TRUE);
++
++  return permission;
++}
++
++static void
++test_permission_answer (TestPermission *permission)
++{
++  GTask *task = g_steal_pointer (&permission->task);
++
++  g_task_return_boolean (task, TRUE);
++  while (!g_task_get_completed (task))
++    g_main_context_iteration (NULL, TRUE);
++
++  g_object_unref (task);
++}
++
++static void
++test_drop_while_asking (gconstpointer data)
++{
++  gboolean allowed = GPOINTER_TO_INT (data);
++  TestPermission *permission = test_permission_new (allowed);
++  GtkWidget *button = g_object_ref_sink (gtk_lock_button_new (G_PERMISSION (permission)));
++
++  g_signal_emit_by_name (button, "clicked");
++  g_assert_nonnull (permission->task);
++
++  g_object_add_weak_pointer (G_OBJECT (button), (gpointer *) &button);
++  g_object_unref (button);
++  g_assert_null (button);
++  g_assert_true (g_cancellable_is_cancelled (g_task_get_cancellable (permission->task)));
++
++  test_permission_answer (permission);
++
++  g_object_unref (permission);
++}
++
++static void
++test_change_while_asking (void)
++{
++  TestPermission *permission = test_permission_new (FALSE);
++  TestPermission *other = test_permission_new (FALSE);
++  GtkWidget *button = g_object_ref_sink (gtk_lock_button_new (G_PERMISSION (permission)));
++
++  g_signal_emit_by_name (button, "clicked");
++  g_assert_nonnull (permission->task);
++
++  gtk_lock_button_set_permission (GTK_LOCK_BUTTON (button), G_PERMISSION (other));
++  test_permission_answer (permission);
++
++  g_signal_emit_by_name (button, "clicked");
++  g_assert_nonnull (other->task);
++  test_permission_answer (other);
++
++  g_object_unref (button);
++  g_object_unref (other);
++  g_object_unref (permission);
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_data_func ("/lockbutton/drop-while-acquiring", GINT_TO_POINTER (FALSE), test_drop_while_asking);
++  g_test_add_data_func ("/lockbutton/drop-while-releasing", GINT_TO_POINTER (TRUE), test_drop_while_asking);
++  g_test_add_func ("/lockbutton/change-permission-while-acquiring", test_change_while_asking);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 8b8c3888effe36d4a8ef688cebade2aebd73ad62..102f96083b11a7eaed237970322b539363234770 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -61,6 +61,7 @@ tests = [
+   { 'name': 'listbox' },
+   { 'name': 'listlistmodel' },
+   { 'name': 'listview' },
++  { 'name': 'lockbutton' },
+   { 'name': 'main' },
+   { 'name': 'maplistmodel' },
+   { 'name': 'mediafile' },
