@@ -1,0 +1,223 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:30:54 +0100
+Subject: [PATCH] listbase: Respect a scroll info that turns off a direction
+
+gtk_list_view_scroll_to() scrolled to an item out of view even if its
+GtkScrollInfo had vertical scrolling turned off. The new anchor only
+depended on the side of the view that the item was on. In a horizontal
+list, the two directions of the scroll info were also swapped.
+
+Compute the anchor from the position that the scroll info gives, and
+leave it alone if the item is still out of view there.
+
+Test included.
+
+Packet: gtk-list-scroll-info-disabled
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 8356a02f92d48a80f12daa62c2fb72e701f0a8f7..3d2dcc4b2da0b6137709b06ee2559359e357fe8a 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -1198,53 +1198,24 @@ gtk_list_base_compute_scroll_align (int            cell_start,
+   visible_end = visible_start + visible_size;
+   cell_end = cell_start + cell_size;
+ 
+-  if (visible_size == 0)
++  if (visible_size <= 0)
+     {
+       /* Avoid division by 0 */
+       *new_align = current_align;
+       *new_side = current_side;
+     }
+-  else if (cell_size <= visible_size)
++  else if (cell_end == visible_end || (cell_start < visible_start && cell_end < visible_end))
+     {
+-      if (visible_size <= 0)
+-        {
+-          *new_align = current_align;
+-          *new_side = current_side;
+-        }
+-      else if (cell_start < visible_start)
+-        {
+-          *new_align = 0.0;
+-          *new_side = GTK_PACK_START;
+-        }
+-      else if (cell_end >= visible_end)
+-        {
+-          /* Anchor the end even if the cell already ends there, because its
+-           * size is an estimate as long as it has no widget.
+-           */
+-          *new_align = 1.0;
+-          *new_side = GTK_PACK_END;
+-        }
+-      else
+-        {
+-          /* XXX: start or end here? */
+-          *new_side = GTK_PACK_START;
+-          *new_align = (double) (cell_start - visible_start) / visible_size;
+-        }
++      /* Anchor the end even if the cell already ends there, because its
++       * size is an estimate as long as it has no widget.
++       */
++      *new_align = (double) (cell_end - visible_start) / visible_size;
++      *new_side = GTK_PACK_END;
+     }
+   else
+     {
+-      /* This is the unlikely case of the cell being higher than the visible area */
+-      if (cell_end <= visible_end)
+-        {
+-          *new_align = 1.0;
+-          *new_side = GTK_PACK_END;
+-        }
+-      else
+-        {
+-          /* the cell covers the whole screen */
+-          *new_align = (double) (cell_start - visible_start) / visible_size;
+-          *new_side = GTK_PACK_START;
+-        }
++      *new_align = (double) (cell_start - visible_start) / visible_size;
++      *new_side = GTK_PACK_START;
+     }
+ }
+ 
+@@ -1309,10 +1280,21 @@ gtk_list_base_scroll_to_item (GtkListBase   *self,
+       return;
+     }
+ 
+-  gtk_scroll_info_compute_scroll (scroll, &area, &viewport, &x, &y);
++  x = gtk_scroll_info_compute_for_orientation (scroll, OPPOSITE_ORIENTATION (priv->orientation),
++                                               area.x, area.width, viewport.x, viewport.width);
++  y = gtk_scroll_info_compute_for_orientation (scroll, priv->orientation,
++                                               area.y, area.height, viewport.y, viewport.height);
+   x = gtk_list_base_compute_scroll (area.x, area.width, viewport.x, viewport.width, x);
+   y = gtk_list_base_compute_scroll (area.y, area.height, viewport.y, viewport.height, y);
+ 
++  /* The scroll info can turn off the direction that the list has to scroll in */
++  if (x > area.x + area.width || x + viewport.width < area.x ||
++      y > area.y + area.height || y + viewport.height < area.y)
++    {
++      g_clear_pointer (&scroll, gtk_scroll_info_unref);
++      return;
++    }
++
+   gtk_list_base_compute_scroll_align (area.y, area.height,
+                                       y, viewport.height,
+                                       priv->anchor_align_along, priv->anchor_side_along,
+diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
+index e6e3161404eba8ef6b090136321083914ab9d603..9b8268a91c3eb117b51a014d3ebfb61ff1d1dfad 100644
+--- a/testsuite/gtk/listscrolling.c
++++ b/testsuite/gtk/listscrolling.c
+@@ -163,16 +163,25 @@ test_filling_row_grows (gconstpointer type)
+ }
+ 
+ static void
+-scroll_to (Fixture            *fixture,
+-           guint               position,
+-           GtkListScrollFlags  flags)
++scroll_to_full (Fixture            *fixture,
++                guint               position,
++                GtkListScrollFlags  flags,
++                GtkScrollInfo      *scroll)
+ {
+   if (GTK_IS_LIST_VIEW (fixture->view))
+-    gtk_list_view_scroll_to (GTK_LIST_VIEW (fixture->view), position, flags, NULL);
++    gtk_list_view_scroll_to (GTK_LIST_VIEW (fixture->view), position, flags, scroll);
+   else if (GTK_IS_GRID_VIEW (fixture->view))
+-    gtk_grid_view_scroll_to (GTK_GRID_VIEW (fixture->view), position, flags, NULL);
++    gtk_grid_view_scroll_to (GTK_GRID_VIEW (fixture->view), position, flags, scroll);
+   else
+-    gtk_column_view_scroll_to (GTK_COLUMN_VIEW (fixture->view), position, NULL, flags, NULL);
++    gtk_column_view_scroll_to (GTK_COLUMN_VIEW (fixture->view), position, NULL, flags, scroll);
++}
++
++static void
++scroll_to (Fixture            *fixture,
++           guint               position,
++           GtkListScrollFlags  flags)
++{
++  scroll_to_full (fixture, position, flags, NULL);
+ }
+ 
+ static void
+@@ -213,6 +222,61 @@ test_large_row (gconstpointer type)
+   g_object_unref (list);
+ }
+ 
++static void
++test_scroll_info (gconstpointer type)
++{
++  Fixture fixture;
++  GtkStringList *list = create_rows (100, 60);
++
++  open_view (&fixture, type, G_LIST_MODEL (list));
++  scroll (&fixture, 1010);
++
++  for (guint i = 0; i < 100; i += 5)
++    {
++      GtkScrollInfo *scroll = gtk_scroll_info_new ();
++
++      gtk_scroll_info_set_enable_vertical (scroll, FALSE);
++      scroll_to_full (&fixture, i, GTK_LIST_SCROLL_NONE, scroll);
++      assert_scrolled_to (&fixture, 1010);
++    }
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++  g_object_unref (list);
++}
++
++static void
++test_scroll_info_horizontal (void)
++{
++  GtkWidget *view, *window, *scrolled_window = gtk_scrolled_window_new ();
++  GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++  GtkStringList *list = create_rows (100, 30);
++  GtkScrollInfo *scroll = gtk_scroll_info_new ();
++  GtkAdjustment *adjustment;
++
++  g_signal_connect (factory, "bind", G_CALLBACK (bind_row), NULL);
++  view = gtk_list_view_new (GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (list))), factory);
++  gtk_orientable_set_orientation (GTK_ORIENTABLE (view), GTK_ORIENTATION_HORIZONTAL);
++  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scrolled_window), view);
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), scrolled_window);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++  adjustment = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (scrolled_window));
++
++  gtk_scroll_info_set_enable_horizontal (scroll, FALSE);
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (view), 99, GTK_LIST_SCROLL_NONE, scroll);
++  gtk_test_widget_wait_for_draw (window);
++  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), ==, 0);
++
++  scroll = gtk_scroll_info_new ();
++  gtk_scroll_info_set_enable_vertical (scroll, FALSE);
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (view), 99, GTK_LIST_SCROLL_NONE, scroll);
++  gtk_test_widget_wait_for_draw (window);
++  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), >, 0);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ add_tests (const char *name,
+            GType       type)
+@@ -223,6 +287,7 @@ add_tests (const char *name,
+   } tests[] = {
+     { "filling-row-grows", test_filling_row_grows },
+     { "large-row", test_large_row },
++    { "scroll-info", test_scroll_info },
+   };
+ 
+   for (guint i = 0; i < G_N_ELEMENTS (tests); i++)
+@@ -243,5 +308,7 @@ main (int argc, char *argv[])
+   add_tests ("gridview", GTK_TYPE_GRID_VIEW);
+   add_tests ("columnview", GTK_TYPE_COLUMN_VIEW);
+ 
++  g_test_add_func ("/listview/scrolling/scroll-info-horizontal", test_scroll_info_horizontal);
++
+   return g_test_run ();
+ }

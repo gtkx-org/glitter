@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:34:15 +0100
+Subject: [PATCH] listfactorywidget: Leave the focus to a widget that was
+ pressed
+
+A press on an item moves the focus to the item, also when a widget in it
+had just taken the focus for the same press. Text typed after a click on
+a text view in an item was lost, and Space did not toggle a check button
+that had been clicked.
+
+Don't take the focus from a widget under the pointer.
+
+Test included.
+
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/work_items/7467
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3710
+Packet: gtk-list-press-focus
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistfactorywidget.c b/gtk/gtklistfactorywidget.c
+index 18f54a4fa8bd1825543d50cccb0cb2f5a26134c3..02625f8cdbc09af554bf2cc70e0f21ecfead85ca 100644
+--- a/gtk/gtklistfactorywidget.c
++++ b/gtk/gtklistfactorywidget.c
+@@ -24,8 +24,10 @@
+ #include "gtkbinlayout.h"
+ #include "gtkeventcontrollermotion.h"
+ #include "gtkgestureclick.h"
++#include "gtkgestureprivate.h"
+ #include "gtklistitemfactoryprivate.h"
+ #include "gtklistbaseprivate.h"
++#include "gtkroot.h"
+ #include "gtkwidget.h"
+ 
+ typedef struct _GtkListFactoryWidgetPrivate GtkListFactoryWidgetPrivate;
+@@ -402,6 +404,20 @@ gtk_list_factory_widget_class_init (GtkListFactoryWidgetClass *klass)
+   gtk_widget_class_set_css_name (widget_class, I_("row"));
+ }
+ 
++/* TRUE if the press was in a widget of the item that has the focus */
++static gboolean
++gtk_list_factory_widget_pressed_focus (GtkListFactoryWidget *self,
++                                       GtkGesture           *gesture)
++{
++  GtkWidget *widget = GTK_WIDGET (self);
++  GtkWidget *focus = gtk_root_get_focus (gtk_widget_get_root (widget));
++  GtkWidget *target = gtk_gesture_get_last_target (gesture, gtk_gesture_get_last_updated_sequence (gesture));
++
++  return focus != NULL && target != NULL &&
++         gtk_widget_is_ancestor (focus, widget) &&
++         (target == focus || gtk_widget_is_ancestor (target, focus));
++}
++
+ static void
+ gtk_list_factory_widget_click_gesture_pressed (GtkGestureClick      *gesture,
+                                                int                   n_press,
+@@ -430,7 +446,8 @@ gtk_list_factory_widget_click_gesture_pressed (GtkGestureClick      *gesture,
+         }
+     }
+ 
+-  if (gtk_widget_get_focus_on_click (widget))
++  if (gtk_widget_get_focus_on_click (widget) &&
++      !gtk_list_factory_widget_pressed_focus (self, GTK_GESTURE (gesture)))
+     gtk_widget_grab_focus (widget);
+ }
+ 
+diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
+index 7dcbe103cac4e2b350b2c5f21738b33b6d6192e5..0ef180874b4a13cff16cdb9cb53372785c461c49 100644
+--- a/testsuite/gtk/listscrolling.c
++++ b/testsuite/gtk/listscrolling.c
+@@ -454,6 +454,40 @@ test_press_cut_column (void)
+   g_object_unref (list);
+ }
+ 
++static void
++test_press_widget (gconstpointer type)
++{
++  Fixture fixture;
++  GtkStringList *list = create_rows (2, 200);
++  GtkWidget *row, *button, *focus;
++  GtkWidget *text = gtk_text_view_new ();
++  GtkWidget *check = gtk_check_button_new_with_label ("Check");
++
++  open_view (&fixture, type, G_LIST_MODEL (list));
++  button = get_button (G_LIST_MODEL (list), 0);
++  row = gtk_widget_get_parent (button);
++  gtk_widget_set_focus_on_click (button, FALSE);
++  gtk_widget_set_size_request (text, -1, 40);
++  gtk_box_append (GTK_BOX (row), text);
++  gtk_box_append (GTK_BOX (row), check);
++  gtk_test_widget_wait_for_draw (fixture.window);
++
++  /* A widget that takes the focus when it is pressed keeps it */
++  click_widget (&fixture, text);
++  g_assert_true (gtk_root_get_focus (GTK_ROOT (fixture.window)) == text);
++  click_widget (&fixture, check);
++  g_assert_true (gtk_root_get_focus (GTK_ROOT (fixture.window)) == check);
++
++  /* and the item gets it when anything else in it is pressed */
++  click_widget (&fixture, button);
++  focus = gtk_root_get_focus (GTK_ROOT (fixture.window));
++  g_assert_true (gtk_widget_is_ancestor (row, focus));
++  g_assert_true (gtk_widget_is_ancestor (focus, fixture.view));
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++  g_object_unref (list);
++}
++
+ static void
+ test_scroll_info (gconstpointer type)
+ {
+@@ -522,6 +556,7 @@ add_tests (const char *name,
+     { "scroll-info", test_scroll_info },
+     { "view-height", test_view_height },
+     { "press-cut-row", test_press_cut_row },
++    { "press-widget", test_press_widget },
+   };
+ 
+   for (guint i = 0; i < G_N_ELEMENTS (tests); i++)

@@ -1,0 +1,233 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:42:08 +0100
+Subject: [PATCH] scrolledwindow: Take the touch that stops a glide
+
+A touch that stopped a kinetic scroll was also a tap on the widget under
+the finger. A user who flicked through a list and touched it to stop it
+activated the item that was there.
+
+Claim the touch when it stops the content. The end of a glide is too
+slow to be seen, so a list that has less left to move than the drag
+threshold still takes the tap.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3422
+Packet: gtk-scrolled-window-glide-tap
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkkineticscrolling.c b/gtk/gtkkineticscrolling.c
+index 1ea6de263b6cb76b5213718372e5047ce87b6123..35b5d4c3c21d2ccce8b911d31b2770c70e01f5d4 100644
+--- a/gtk/gtkkineticscrolling.c
++++ b/gtk/gtkkineticscrolling.c
+@@ -193,6 +193,17 @@ gtk_kinetic_scrolling_shift (GtkKineticScrolling *data,
+   return TRUE;
+ }
+ 
++/* Returns how far the content still moves if nothing stops the scroll.
++ * An overshoot doesn't move the content. */
++double
++gtk_kinetic_scrolling_get_remaining (GtkKineticScrolling *data)
++{
++  if (data->phase != GTK_KINETIC_SCROLLING_PHASE_DECELERATING)
++    return 0;
++
++  return data->c1 - data->position;
++}
++
+ gboolean
+ gtk_kinetic_scrolling_tick (GtkKineticScrolling *data,
+                             gint64               frame_time,
+diff --git a/gtk/gtkkineticscrollingprivate.h b/gtk/gtkkineticscrollingprivate.h
+index 9eb84bbd8dc2855a8b0df57478918fab8a1525bc..c864ed6dc58190af071267f608548d0c723f4e46 100644
+--- a/gtk/gtkkineticscrollingprivate.h
++++ b/gtk/gtkkineticscrollingprivate.h
+@@ -55,5 +55,7 @@ void                     gtk_kinetic_scrolling_stop (GtkKineticScrolling  *data)
+ gboolean                 gtk_kinetic_scrolling_shift (GtkKineticScrolling *data,
+                                                       double               delta);
+ 
++double                   gtk_kinetic_scrolling_get_remaining (GtkKineticScrolling *data);
++
+ G_END_DECLS
+ 
+diff --git a/gtk/gtkscrolledwindow.c b/gtk/gtkscrolledwindow.c
+index cd74797b4ecb476259dfa7b5d312579032a8745d..c1c32a1c1059c31b7c0a89a26d88319b1fdac481 100644
+--- a/gtk/gtkscrolledwindow.c
++++ b/gtk/gtkscrolledwindow.c
+@@ -967,6 +967,25 @@ policy_may_be_visible (GtkPolicyType policy)
+   return policy == GTK_POLICY_ALWAYS || policy == GTK_POLICY_AUTOMATIC;
+ }
+ 
++/* A glide goes on for a while after the content seems to be still, so it
++ * only counts when the content would move by more than a finger does in a tap */
++static gboolean
++gtk_scrolled_window_is_gliding (GtkScrolledWindow *scrolled_window)
++{
++  GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
++  double x = 0, y = 0;
++
++  if (priv->deceleration_id == 0)
++    return FALSE;
++
++  if (priv->hscrolling)
++    x = gtk_kinetic_scrolling_get_remaining (priv->hscrolling);
++  if (priv->vscrolling)
++    y = gtk_kinetic_scrolling_get_remaining (priv->vscrolling);
++
++  return gtk_drag_check_threshold_double (GTK_WIDGET (scrolled_window), 0, 0, x, y);
++}
++
+ static void
+ scrolled_window_drag_begin_cb (GtkScrolledWindow *scrolled_window,
+                                double             start_x,
+@@ -976,7 +995,9 @@ scrolled_window_drag_begin_cb (GtkScrolledWindow *scrolled_window,
+   GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
+   GdkEventSequence *sequence;
+   GtkWidget *event_widget;
++  gboolean gliding;
+ 
++  gliding = gtk_scrolled_window_is_gliding (scrolled_window);
+   priv->drag_start_x = priv->unclamped_hadj_value;
+   priv->drag_start_y = priv->unclamped_vadj_value;
+   gtk_scrolled_window_cancel_deceleration (scrolled_window);
+@@ -986,6 +1007,8 @@ scrolled_window_drag_begin_cb (GtkScrolledWindow *scrolled_window,
+   if (event_widget == priv->vscrollbar || event_widget == priv->hscrollbar ||
+       (!may_hscroll (scrolled_window) && !may_vscroll (scrolled_window)))
+     gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_DENIED);
++  else if (gliding)
++    gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_CLAIMED);
+ }
+ 
+ static void
+@@ -1098,7 +1121,11 @@ scrolled_window_long_press_cb (GtkScrolledWindow *scrolled_window,
+                                double             y,
+                                GtkGesture        *gesture)
+ {
+-  gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_DENIED);
++  GdkEventSequence *sequence = gtk_gesture_single_get_current_sequence (GTK_GESTURE_SINGLE (gesture));
++
++  /* A touch that stopped a glide can still scroll */
++  if (gtk_gesture_get_sequence_state (gesture, sequence) != GTK_EVENT_SEQUENCE_CLAIMED)
++    gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_DENIED);
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
+index ae5591fbfaec150f33108b1499225f6e85bfa6ed..84de1af05ea55baa52ab48e03a7a07ee1afac1d6 100644
+--- a/testsuite/gtk/listscrolling.c
++++ b/testsuite/gtk/listscrolling.c
+@@ -80,6 +80,7 @@ open_view (Fixture       *fixture,
+     {
+       GtkColumnViewColumn *column = gtk_column_view_column_new (NULL, factory);
+ 
++      gtk_column_view_column_set_expand (column, TRUE);
+       fixture->view = gtk_column_view_new (selection);
+       gtk_column_view_append_column (GTK_COLUMN_VIEW (fixture->view), column);
+       g_object_unref (column);
+@@ -640,6 +641,96 @@ test_glide (gconstpointer type)
+   g_object_unref (list);
+ }
+ 
++static void
++count_activate (GtkWidget *view,
++                guint      position,
++                guint     *counter)
++{
++  (*counter)++;
++}
++
++/* Touches a row below its button. Returns the vertical place of the touch */
++static double
++touch_row (Fixture      *fixture,
++           GListModel   *model,
++           GdkEventType  type)
++{
++  for (guint i = 0; i < g_list_model_get_n_items (model); i++)
++    {
++      GtkWidget *button = get_button (model, i);
++
++      if (button && gtk_widget_get_mapped (button) && get_row_top (fixture, model, i) > 50)
++        {
++          double y = get_row_top (fixture, model, i) + 95;
++
++          send_event (fixture->scrolled_window, type, 100, y, 5000);
++          return y;
++        }
++    }
++
++  g_assert_not_reached ();
++}
++
++static void
++test_glide_tap (gconstpointer type)
++{
++  Fixture fixture;
++  GtkStringList *list = create_rows (200, 100);
++  guint activated = 0;
++  double value, y;
++
++  open_view (&fixture, type, G_LIST_MODEL (list));
++  g_object_set (fixture.view, "single-click-activate", TRUE, NULL);
++  g_signal_connect (fixture.view, "activate", G_CALLBACK (count_activate), &activated);
++  g_object_set (gtk_widget_get_settings (fixture.view), "gtk-long-press-time", 1, NULL);
++  scroll (&fixture, round (get_end (&fixture) / 2));
++
++  /* A tap only stops the glide */
++  flick (&fixture);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  y = touch_row (&fixture, G_LIST_MODEL (list), GDK_TOUCH_BEGIN);
++  value = gtk_adjustment_get_value (fixture.adjustment);
++  send_event (fixture.scrolled_window, GDK_TOUCH_END, 100, y, 5050);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  g_assert_cmpuint (activated, ==, 0);
++  assert_scrolled_to (&fixture, value);
++
++  /* and a second one activates the row */
++  y = touch_row (&fixture, G_LIST_MODEL (list), GDK_TOUCH_BEGIN);
++  send_event (fixture.scrolled_window, GDK_TOUCH_END, 100, y, 5050);
++  g_assert_cmpuint (activated, ==, 1);
++
++  /* A finger that stops the glide and stays can scroll */
++  flick (&fixture);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  y = touch_row (&fixture, G_LIST_MODEL (list), GDK_TOUCH_BEGIN);
++  value = gtk_adjustment_get_value (fixture.adjustment);
++  g_usleep (10000);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  send_event (fixture.scrolled_window, GDK_TOUCH_UPDATE, 100, y - 40, 6000);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  assert_scrolled_to (&fixture, value + 40);
++  send_event (fixture.scrolled_window, GDK_TOUCH_END, 100, y - 40, 7000);
++  g_assert_cmpuint (activated, ==, 1);
++
++  /* A list that is about to stop does not take the tap */
++  send_event (fixture.scrolled_window, GDK_TOUCH_BEGIN, 100, 50, 8000);
++  for (guint i = 1; i <= 20; i++)
++    send_event (fixture.scrolled_window, GDK_TOUCH_UPDATE, 100, 80 + i, 8000 + 50 * i);
++  send_event (fixture.scrolled_window, GDK_TOUCH_END, 100, 100, 9000);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  y = touch_row (&fixture, G_LIST_MODEL (list), GDK_TOUCH_BEGIN);
++  send_event (fixture.scrolled_window, GDK_TOUCH_END, 100, y, 5050);
++  g_assert_cmpuint (activated, ==, 2);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++  g_object_unref (list);
++}
++
+ static void
+ test_overshoot (gconstpointer type)
+ {
+@@ -750,6 +841,7 @@ add_tests (const char *name,
+     { "filter-top-row", test_filter_top_row },
+     { "drag", test_drag },
+     { "glide", test_glide },
++    { "glide-tap", test_glide_tap },
+     { "overshoot", test_overshoot },
+     { "press-cut-row", test_press_cut_row },
+     { "press-widget", test_press_widget },

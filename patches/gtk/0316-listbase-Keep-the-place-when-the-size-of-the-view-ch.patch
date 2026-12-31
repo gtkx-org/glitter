@@ -1,0 +1,398 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:32:08 +0100
+Subject: [PATCH] listbase: Keep the place when the size of the view changes
+
+The place of the anchor is a fraction of the size of the view. When an
+item in the middle of the view was the anchor, because it had the focus,
+a change of that size scrolled the list by the same fraction of the
+change. A list at its start moved when an action bar was shown below it,
+and a list at its end did not stay there.
+
+Remember the size that the fraction is for, and how far the list was
+scrolled then. A list at its start or end now stays there, and a list in
+between moves according to how far it is scrolled, whichever item is the
+anchor. The anchor stays on screen, as before.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3479
+Packet: gtk-list-view-size
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 3d2dcc4b2da0b6137709b06ee2559359e357fe8a..ff6e7bc316771ad92f598b039433c93e0bb1ea73 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -80,6 +80,10 @@ struct _GtkListBasePrivate
+   double anchor_align_across;
+   GtkPackType anchor_side_along;
+   GtkPackType anchor_side_across;
++  /* the size of the visible area that the alignment of the anchor is for, or 0 if it is for any */
++  int anchor_page_size[2];
++  /* how far the list was scrolled then, from 0.0 for its start to 1.0 for its end */
++  double anchor_progress[2];
+   /* nothing has moved the anchor from the start, which includes the header above the first item */
+   gboolean anchor_at_start;
+   /* the item to scroll to once the list has a size */
+@@ -237,6 +241,22 @@ gtk_list_base_clear_model (GtkListBase *self)
+   g_clear_object (&priv->model);
+ }
+ 
++static void
++gtk_list_base_set_anchor_tracker (GtkListBase *self,
++                                  guint        anchor_pos,
++                                  guint        items_before)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++
++  gtk_list_item_tracker_set_position (priv->item_manager,
++                                      priv->anchor,
++                                      anchor_pos,
++                                      items_before + priv->above_below_widgets,
++                                      priv->center_widgets - items_before + priv->above_below_widgets);
++
++  gtk_widget_queue_allocate (GTK_WIDGET (self));
++}
++
+ static void
+ gtk_list_base_set_anchor_full (GtkListBase *self,
+                                guint        anchor_pos,
+@@ -248,19 +268,84 @@ gtk_list_base_set_anchor_full (GtkListBase *self,
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+ 
+-  gtk_list_item_tracker_set_position (priv->item_manager,
+-                                      priv->anchor,
+-                                      anchor_pos,
+-                                      items_before + priv->above_below_widgets,
+-                                      priv->center_widgets - items_before + priv->above_below_widgets);
++  gtk_list_base_set_anchor_tracker (self, anchor_pos, items_before);
+ 
+   priv->anchor_align_across = anchor_align_across;
+   priv->anchor_side_across = anchor_side_across;
+   priv->anchor_align_along = anchor_align_along;
+   priv->anchor_side_along = anchor_side_along;
++  priv->anchor_page_size[GTK_ORIENTATION_HORIZONTAL] = 0;
++  priv->anchor_page_size[GTK_ORIENTATION_VERTICAL] = 0;
+   priv->anchor_at_start = FALSE;
++}
+ 
+-  gtk_widget_queue_allocate (GTK_WIDGET (self));
++/*
++ * gtk_list_base_set_anchor_view:
++ * @self: a `GtkListBase`
++ * @orientation: the orientation to set
++ * @start: where the visible area starts with the current anchor
++ *
++ * Remembers the visible area that the alignment of the anchor was computed
++ * for, so that the list keeps its place when the size of that area changes.
++ **/
++static void
++gtk_list_base_set_anchor_view (GtkListBase    *self,
++                               GtkOrientation  orientation,
++                               int             start)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  int size, page_size;
++
++  gtk_list_base_get_adjustment_values (self, orientation, NULL, &size, &page_size);
++
++  priv->anchor_page_size[orientation] = page_size;
++  if (size > page_size)
++    priv->anchor_progress[orientation] = CLAMP ((double) start / (size - page_size), 0, 1);
++  else
++    priv->anchor_progress[orientation] = 0;
++}
++
++/*
++ * gtk_list_base_get_anchor_offset:
++ * @self: a `GtkListBase`
++ * @orientation: the orientation to get the offset for
++ * @align: the alignment of the anchor
++ * @side: the side of the item that is anchored
++ * @cell_size: size of the item
++ * @page_size: size of the visible area
++ *
++ * Computes how far the anchor is from the start of the visible area.
++ *
++ * When the size of the visible area has changed, the part of the change that
++ * goes before the anchor depends on how far the list is scrolled. A list at its
++ * start or end stays there, unless the anchor would go out of view.
++ *
++ * Returns: the offset of the anchored side of the item
++ **/
++static int
++gtk_list_base_get_anchor_offset (GtkListBase    *self,
++                                 GtkOrientation  orientation,
++                                 double          align,
++                                 GtkPackType     side,
++                                 int             cell_size,
++                                 int             page_size)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  int old_page_size = priv->anchor_page_size[orientation];
++  int offset, start, end, shift;
++
++  if (old_page_size == 0)
++    return round (align * page_size);
++
++  offset = round (align * old_page_size);
++  start = side == GTK_PACK_START ? offset : offset - cell_size;
++  end = start + cell_size;
++  shift = round (priv->anchor_progress[orientation] * (page_size - old_page_size));
++
++  if (start >= 0 && end <= old_page_size)
++    shift = CLAMP (shift, MIN (-start, page_size - end), MAX (-start, page_size - end));
++
++  return offset + shift;
+ }
+ 
+ /*
+@@ -399,6 +484,8 @@ gtk_list_base_adjustment_value_changed_cb (GtkAdjustment *adjustment,
+                                                                         across, area.y, area.height),
+                                  align_across, side_across,
+                                  align_along, side_along);
++  gtk_list_base_set_anchor_view (self, OPPOSITE_ORIENTATION (priv->orientation), area.x);
++  gtk_list_base_set_anchor_view (self, priv->orientation, area.y);
+ }
+ 
+ static void
+@@ -1245,14 +1332,57 @@ gtk_list_base_compute_scroll (int cell_start,
+   return CLAMP (visible_start, cell_start, cell_start + cell_size - visible_size);
+ }
+ 
++/*
++ * gtk_list_base_set_anchor_in_view:
++ * @self: a `GtkListBase`
++ * @pos: position of the item to anchor
++ * @area: the area of the item
++ * @x: where the visible area starts in the direction cross to the list
++ * @y: where the visible area starts in the direction of the list
++ *
++ * Makes the item the anchor, with the list scrolled to the given place.
++ **/
++static void
++gtk_list_base_set_anchor_in_view (GtkListBase        *self,
++                                  guint               pos,
++                                  const GdkRectangle *area,
++                                  int                 x,
++                                  int                 y)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  double align_along, align_across;
++  GtkPackType side_along, side_across;
++  int width, height;
++
++  gtk_list_base_get_adjustment_values (self, OPPOSITE_ORIENTATION (priv->orientation), NULL, NULL, &width);
++  gtk_list_base_get_adjustment_values (self, priv->orientation, NULL, NULL, &height);
++
++  gtk_list_base_compute_scroll_align (area->y, area->height,
++                                      y, height,
++                                      priv->anchor_align_along, priv->anchor_side_along,
++                                      &align_along, &side_along);
++
++  gtk_list_base_compute_scroll_align (area->x, area->width,
++                                      x, width,
++                                      priv->anchor_align_across, priv->anchor_side_across,
++                                      &align_across, &side_across);
++
++  gtk_list_base_set_anchor_full (self,
++                                 pos,
++                                 gtk_list_base_get_items_before_anchor (self, pos, align_along,
++                                                                        area->x, y, height),
++                                 align_across, side_across,
++                                 align_along, side_along);
++  gtk_list_base_set_anchor_view (self, OPPOSITE_ORIENTATION (priv->orientation), x);
++  gtk_list_base_set_anchor_view (self, priv->orientation, y);
++}
++
+ static void
+ gtk_list_base_scroll_to_item (GtkListBase   *self,
+                               guint          pos,
+                               GtkScrollInfo *scroll)
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+-  double align_along, align_across;
+-  GtkPackType side_along, side_across;
+   GdkRectangle area, viewport;
+   int x, y;
+ 
+@@ -1295,22 +1425,7 @@ gtk_list_base_scroll_to_item (GtkListBase   *self,
+       return;
+     }
+ 
+-  gtk_list_base_compute_scroll_align (area.y, area.height,
+-                                      y, viewport.height,
+-                                      priv->anchor_align_along, priv->anchor_side_along,
+-                                      &align_along, &side_along);
+-
+-  gtk_list_base_compute_scroll_align (area.x, area.width,
+-                                      x, viewport.width,
+-                                      priv->anchor_align_across, priv->anchor_side_across,
+-                                      &align_across, &side_across);
+-
+-  gtk_list_base_set_anchor_full (self,
+-                                 pos,
+-                                 gtk_list_base_get_items_before_anchor (self, pos, align_along,
+-                                                                        area.x, y, viewport.height),
+-                                 align_across, side_across,
+-                                 align_along, side_along);
++  gtk_list_base_set_anchor_in_view (self, pos, &area, x, y);
+ 
+   g_clear_pointer (&scroll, gtk_scroll_info_unref);
+ }
+@@ -1339,14 +1454,13 @@ gtk_list_base_scroll_to_header (GtkListBase *self,
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+   GtkListTile *header = gtk_list_base_get_header (self, pos);
+   GdkRectangle area;
+-  int start, size;
++  int across, start, size;
+ 
+   if (header == NULL || !gtk_list_base_get_allocation (self, pos, &area))
+     return;
+ 
+-  gtk_list_base_get_adjustment_values (self,
+-                                       gtk_list_base_get_orientation (self),
+-                                       &start, NULL, &size);
++  gtk_list_base_get_adjustment_values (self, OPPOSITE_ORIENTATION (priv->orientation), &across, NULL, NULL);
++  gtk_list_base_get_adjustment_values (self, priv->orientation, &start, NULL, &size);
+ 
+   if (size <= 0 || (header->area.y >= start && header->area.y + header->area.height <= start + size))
+     return;
+@@ -1356,10 +1470,7 @@ gtk_list_base_scroll_to_header (GtkListBase *self,
+   else
+     start = header->area.y + header->area.height - size;
+ 
+-  gtk_list_base_set_anchor (self,
+-                            pos,
+-                            priv->anchor_align_across, priv->anchor_side_across,
+-                            (double) (area.y - start) / size, GTK_PACK_START);
++  gtk_list_base_set_anchor_in_view (self, pos, &area, across, start);
+ }
+ 
+ static void
+@@ -2597,8 +2708,12 @@ gtk_list_base_update_adjustments (GtkListBase *self)
+             value_across += area.width;
+           if (priv->anchor_side_along == GTK_PACK_END)
+             value_along += area.height;
+-          value_across -= priv->anchor_align_across * page_across;
+-          value_along -= priv->anchor_align_along * page_along;
++          value_across -= gtk_list_base_get_anchor_offset (self, OPPOSITE_ORIENTATION (priv->orientation),
++                                                           priv->anchor_align_across, priv->anchor_side_across,
++                                                           area.width, page_across);
++          value_along -= gtk_list_base_get_anchor_offset (self, priv->orientation,
++                                                          priv->anchor_align_along, priv->anchor_side_along,
++                                                          area.height, page_along);
+           if (pos == 0 && priv->anchor_at_start)
+             value_along = 0;
+         }
+@@ -2824,18 +2939,13 @@ gtk_list_base_set_anchor_max_widgets (GtkListBase *self,
+                                       guint        n_above_below)
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+-  gboolean anchor_at_start = priv->anchor_at_start;
+ 
+   priv->center_widgets = n_center;
+   priv->above_below_widgets = n_above_below;
+ 
+-  gtk_list_base_set_anchor (self,
+-                            gtk_list_item_tracker_get_position (priv->item_manager, priv->anchor),
+-                            priv->anchor_align_across,
+-                            priv->anchor_side_across,
+-                            priv->anchor_align_along,
+-                            priv->anchor_side_along);
+-  priv->anchor_at_start = anchor_at_start;
++  gtk_list_base_set_anchor_tracker (self,
++                                    gtk_list_item_tracker_get_position (priv->item_manager, priv->anchor),
++                                    round (priv->center_widgets * CLAMP (priv->anchor_align_along, 0, 1)));
+ }
+ 
+ GtkSelectionModel *
+diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
+index 9b8268a91c3eb117b51a014d3ebfb61ff1d1dfad..2b598dbae4c254a82428a929442ddbc378de8bc4 100644
+--- a/testsuite/gtk/listscrolling.c
++++ b/testsuite/gtk/listscrolling.c
+@@ -222,6 +222,73 @@ test_large_row (gconstpointer type)
+   g_object_unref (list);
+ }
+ 
++static void
++set_view_height (Fixture *fixture,
++                 int      height)
++{
++  gtk_widget_set_size_request (fixture->scrolled_window, 200, height);
++  gtk_test_widget_wait_for_draw (fixture->window);
++}
++
++static void
++assert_row_visible (Fixture    *fixture,
++                    GListModel *model,
++                    guint       position)
++{
++  GtkWidget *row = gtk_widget_get_parent (get_button (model, position));
++  graphene_rect_t bounds;
++
++  g_assert_true (gtk_widget_compute_bounds (row, fixture->scrolled_window, &bounds));
++  g_assert_cmpfloat (bounds.origin.y, >=, 0);
++  g_assert_cmpfloat (bounds.origin.y + bounds.size.height, <=, gtk_widget_get_height (fixture->scrolled_window));
++}
++
++static void
++test_view_height (gconstpointer type)
++{
++  Fixture fixture;
++  GtkStringList *list = create_rows (100, 60);
++  double value;
++
++  open_view (&fixture, type, G_LIST_MODEL (list));
++
++  /* A list at its start stays there, whichever row has the focus */
++  scroll_to (&fixture, 3, GTK_LIST_SCROLL_FOCUS);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  set_view_height (&fixture, VIEW_HEIGHT - 60);
++  assert_scrolled_to (&fixture, 0);
++  set_view_height (&fixture, VIEW_HEIGHT);
++  assert_scrolled_to (&fixture, 0);
++
++  /* unless the row would go out of view */
++  set_view_height (&fixture, 120);
++  assert_row_visible (&fixture, G_LIST_MODEL (list), 3);
++  set_view_height (&fixture, VIEW_HEIGHT);
++  assert_scrolled_to (&fixture, 0);
++
++  /* So does a list at its end */
++  scroll (&fixture, get_end (&fixture));
++  scroll_to (&fixture, 97, GTK_LIST_SCROLL_FOCUS);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  assert_scrolled_to (&fixture, get_end (&fixture));
++  set_view_height (&fixture, VIEW_HEIGHT - 60);
++  assert_scrolled_to (&fixture, get_end (&fixture));
++  set_view_height (&fixture, VIEW_HEIGHT);
++  assert_scrolled_to (&fixture, get_end (&fixture));
++
++  /* A list elsewhere comes back to its place */
++  value = round (get_end (&fixture) / 2);
++  scroll (&fixture, value);
++  for (int height = VIEW_HEIGHT; height > VIEW_HEIGHT - 60; height -= 7)
++    set_view_height (&fixture, height);
++  g_assert_cmpfloat (ABS (gtk_adjustment_get_value (fixture.adjustment) - value), <=, 60);
++  set_view_height (&fixture, VIEW_HEIGHT);
++  assert_scrolled_to (&fixture, value);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++  g_object_unref (list);
++}
++
+ static void
+ test_scroll_info (gconstpointer type)
+ {
+@@ -288,6 +355,7 @@ add_tests (const char *name,
+     { "filling-row-grows", test_filling_row_grows },
+     { "large-row", test_large_row },
+     { "scroll-info", test_scroll_info },
++    { "view-height", test_view_height },
+   };
+ 
+   for (guint i = 0; i < G_N_ELEMENTS (tests); i++)

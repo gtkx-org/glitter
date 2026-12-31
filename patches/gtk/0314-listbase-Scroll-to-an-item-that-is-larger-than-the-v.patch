@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 23:30:08 +0100
+Subject: [PATCH] listbase: Scroll to an item that is larger than the view
+
+An item that is larger than the view got the alignment of the item that
+was the anchor before, so the list scrolled to any part of it. A widget
+in such an item that got the focus could move out of sight.
+
+The code for these items takes the current position of the list, but it
+has got the position to scroll to since GtkScrollInfo was added.
+
+Scroll until the item fills the view, and don't scroll if it does.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3543
+Packet: gtk-list-scroll-large-item
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index f2a4d551916f308bdaf8d01d8a0b1c5fda1addb9..8356a02f92d48a80f12daa62c2fb72e701f0a8f7 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -1234,25 +1234,46 @@ gtk_list_base_compute_scroll_align (int            cell_start,
+   else
+     {
+       /* This is the unlikely case of the cell being higher than the visible area */
+-      if (cell_start > visible_start)
+-        {
+-          *new_align = 0.0;
+-          *new_side = GTK_PACK_START;
+-        }
+-      else if (cell_end < visible_end)
++      if (cell_end <= visible_end)
+         {
+           *new_align = 1.0;
+           *new_side = GTK_PACK_END;
+         }
+       else
+         {
+-          /* the cell already covers the whole screen */
+-          *new_align = current_align;
+-          *new_side = current_side;
++          /* the cell covers the whole screen */
++          *new_align = (double) (cell_start - visible_start) / visible_size;
++          *new_side = GTK_PACK_START;
+         }
+     }
+ }
+ 
++/*
++ * gtk_list_base_compute_scroll:
++ * @cell_start: where the item starts
++ * @cell_size: size of the item
++ * @visible_start: where the visible area starts
++ * @visible_size: size of the visible area
++ * @scroll_start: where the visible area would start according to the scroll info
++ *
++ * An item that is larger than the visible area can't be scrolled fully
++ * into view. The list scrolls until the item fills the view instead.
++ *
++ * Returns: where the visible area starts to show the item
++ **/
++static int
++gtk_list_base_compute_scroll (int cell_start,
++                              int cell_size,
++                              int visible_start,
++                              int visible_size,
++                              int scroll_start)
++{
++  if (cell_size <= visible_size || scroll_start == visible_start)
++    return scroll_start;
++
++  return CLAMP (visible_start, cell_start, cell_start + cell_size - visible_size);
++}
++
+ static void
+ gtk_list_base_scroll_to_item (GtkListBase   *self,
+                               guint          pos,
+@@ -1289,6 +1310,8 @@ gtk_list_base_scroll_to_item (GtkListBase   *self,
+     }
+ 
+   gtk_scroll_info_compute_scroll (scroll, &area, &viewport, &x, &y);
++  x = gtk_list_base_compute_scroll (area.x, area.width, viewport.x, viewport.width, x);
++  y = gtk_list_base_compute_scroll (area.y, area.height, viewport.y, viewport.height, y);
+ 
+   gtk_list_base_compute_scroll_align (area.y, area.height,
+                                       y, viewport.height,
+diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
+index b28143a28a022149471ba0e325f400033c7e77e9..e6e3161404eba8ef6b090136321083914ab9d603 100644
+--- a/testsuite/gtk/listscrolling.c
++++ b/testsuite/gtk/listscrolling.c
+@@ -162,6 +162,57 @@ test_filling_row_grows (gconstpointer type)
+   g_object_unref (list);
+ }
+ 
++static void
++scroll_to (Fixture            *fixture,
++           guint               position,
++           GtkListScrollFlags  flags)
++{
++  if (GTK_IS_LIST_VIEW (fixture->view))
++    gtk_list_view_scroll_to (GTK_LIST_VIEW (fixture->view), position, flags, NULL);
++  else if (GTK_IS_GRID_VIEW (fixture->view))
++    gtk_grid_view_scroll_to (GTK_GRID_VIEW (fixture->view), position, flags, NULL);
++  else
++    gtk_column_view_scroll_to (GTK_COLUMN_VIEW (fixture->view), position, NULL, flags, NULL);
++}
++
++static void
++test_large_row (gconstpointer type)
++{
++  Fixture fixture;
++  GtkStringList *list = create_rows (4, 60);
++  double start, end;
++
++  gtk_string_list_append (list, "1500");
++  gtk_string_list_append (list, "1500");
++  open_view (&fixture, type, G_LIST_MODEL (list));
++  scroll (&fixture, get_end (&fixture));
++  scroll_to (&fixture, 4, GTK_LIST_SCROLL_NONE);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  end = gtk_adjustment_get_value (fixture.adjustment);
++  scroll (&fixture, 0);
++  scroll_to (&fixture, 4, GTK_LIST_SCROLL_NONE);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  start = gtk_adjustment_get_value (fixture.adjustment);
++
++  /* The list scrolls until the row fills the view, */
++  g_assert_cmpfloat (start, >, 0);
++  g_assert_cmpfloat (end - start, >=, 1500 - VIEW_HEIGHT);
++  g_assert_cmpfloat (end - start, <, 1500);
++
++  /* and stays where it is when it does already */
++  for (double value = get_end (&fixture); value > start + 100; value -= 100)
++    scroll (&fixture, value);
++  scroll (&fixture, start + 100);
++  scroll_to (&fixture, 4, GTK_LIST_SCROLL_NONE);
++  assert_scrolled_to (&fixture, start + 100);
++  scroll (&fixture, start);
++  gtk_widget_grab_focus (get_button (G_LIST_MODEL (list), 4));
++  assert_scrolled_to (&fixture, start);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++  g_object_unref (list);
++}
++
+ static void
+ add_tests (const char *name,
+            GType       type)
+@@ -171,6 +222,7 @@ add_tests (const char *name,
+     GTestDataFunc func;
+   } tests[] = {
+     { "filling-row-grows", test_filling_row_grows },
++    { "large-row", test_large_row },
+   };
+ 
+   for (guint i = 0; i < G_N_ELEMENTS (tests); i++)
