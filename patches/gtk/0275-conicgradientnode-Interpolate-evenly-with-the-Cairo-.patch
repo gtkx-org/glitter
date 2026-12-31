@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:57:36 +0100
+Subject: [PATCH] conicgradientnode: Interpolate evenly with the Cairo renderer
+
+For a gradient that is interpolated in another color state, the renderer
+adds color stops, but ended the segments of the added ones at the end of
+the circle. The colors changed in bands instead of evenly.
+
+End each segment at the next stop, and apply the transition hint only
+once, since the added stops already follow it.
+
+Test included.
+
+Packet: gsk-conic-gradient-interpolation
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gskconicgradientnode.c b/gsk/gskconicgradientnode.c
+index 368055499c945b69a1c498b23760257a8f3fe34e..11ef3efc6f0235fc688b0934a0238531a16a3950 100644
+--- a/gsk/gskconicgradientnode.c
++++ b/gsk/gskconicgradientnode.c
+@@ -143,6 +143,7 @@ add_color_stop_to_array (float    offset,
+   GskGradientStop stop;
+ 
+   stop.offset = offset;
++  stop.transition_hint = 0.5;
+   gdk_color_init (&stop.color, ccs, values);
+ 
+   g_array_append_val (stops, stop);
+@@ -195,6 +196,8 @@ gsk_conic_gradient_node_draw (GskRenderNode *node,
+ 
+       for (i = 1; i < n_stops; i++)
+         {
++          guint n_before = stops->len;
++
+           gsk_cairo_interpolate_color_stops (data->ccs,
+                                              gsk_gradient_get_interpolation (gradient),
+                                              gsk_gradient_get_hue_interpolation (gradient),
+@@ -206,6 +209,10 @@ gsk_conic_gradient_node_draw (GskRenderNode *node,
+           g_array_append_val (stops, orig_stops[i]);
+           /* take a ref, since clear_stop removes one */
+           gdk_color_state_ref (orig_stops[i].color.color_state);
++
++          /* the added stops already follow the transition hint */
++          if (stops->len > n_before + 1)
++            g_array_index (stops, GskGradientStop, stops->len - 1).transition_hint = 0.5;
+         }
+     }
+ 
+@@ -214,8 +221,8 @@ gsk_conic_gradient_node_draw (GskRenderNode *node,
+       GskGradientStop *stop1 = &g_array_index (stops, GskGradientStop, MAX (i, 1) - 1);
+       GskGradientStop *stop2 = &g_array_index (stops, GskGradientStop, MIN (i, stops->len - 1));
+       double offset1 = i > 0 ? stop1->offset : 0;
+-      double offset2 = i < n_stops ? stop2->offset : 1;
+-      double transition_hint = i > 0 && i < n_stops ? stop2->transition_hint : 0.5;
++      double offset2 = i < stops->len ? stop2->offset : 1;
++      double transition_hint = i > 0 && i < stops->len ? stop2->transition_hint : 0.5;
+       double start_angle, end_angle;
+       float color1[4];
+       float color2[4];
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index c168b07fa66e3bfe7e4ec0a5260d9f56b7fef71f..538c07bbd7edd5838736e99419f317db2215e8ad 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -1,7 +1,9 @@
+ #include <gtk/gtk.h>
+ #include "gsk/gskcontainernodeprivate.h"
+ #include "gsk/gskbordernodeprivate.h"
++#include "gsk/gskconicgradientnodeprivate.h"
+ #include "gsk/gskgradientprivate.h"
++#include "gsk/gsklineargradientnodeprivate.h"
+ #include "gsk/gskradialgradientnodeprivate.h"
+ 
+ #include <gobject/gvaluecollector.h>
+@@ -191,6 +193,65 @@ test_conic_gradient_corners (void)
+     }
+ }
+ 
++/* A conic gradient has the same colors around its center
++ * as a linear gradient has along its line */
++static void
++test_conic_gradient_interpolation (void)
++{
++  const struct {
++    GdkColorState *interpolation;
++    float transition_hint;
++  } tests[] = {
++    { GDK_COLOR_STATE_OKLAB, 0.5f },
++    { GDK_COLOR_STATE_OKLAB, 0.25f },
++    { GDK_COLOR_STATE_OKLCH, 0.5f },
++    { GDK_COLOR_STATE_SRGB_LINEAR, 0.5f },
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (tests); i++)
++    {
++      GskGradient *gradient;
++      GskRenderNode *conic, *linear;
++      cairo_surface_t *conic_surface, *linear_surface;
++      GdkColor color;
++
++      gradient = gsk_gradient_new ();
++      gsk_gradient_set_interpolation (gradient, tests[i].interpolation);
++      gdk_color_init_from_rgba (&color, &(GdkRGBA) { 1, 0, 0, 1 });
++      gsk_gradient_add_stop (gradient, 0, 0.5, &color);
++      gdk_color_init_from_rgba (&color, &(GdkRGBA) { 0, 0, 1, 1 });
++      gsk_gradient_add_stop (gradient, 1, tests[i].transition_hint, &color);
++
++      conic = gsk_conic_gradient_node_new2 (&GRAPHENE_RECT_INIT (0, 0, 400, 400),
++                                            &GRAPHENE_POINT_INIT (200, 200),
++                                            0.f,
++                                            gradient);
++      linear = gsk_linear_gradient_node_new2 (&GRAPHENE_RECT_INIT (0, 0, 360, 1),
++                                              &GRAPHENE_POINT_INIT (0, 0),
++                                              &GRAPHENE_POINT_INIT (360, 0),
++                                              gradient);
++      conic_surface = draw_node (conic, 400, 400);
++      linear_surface = draw_node (linear, 360, 1);
++
++      for (int degrees = 5; degrees < 360; degrees += 5)
++        {
++          double angle = (degrees + 0.5 - 90) * G_PI / 180;
++          guint32 pixel1, pixel2;
++
++          pixel1 = get_pixel (conic_surface, 200 + 190 * cos (angle), 200 + 190 * sin (angle));
++          pixel2 = get_pixel (linear_surface, degrees, 0);
++          for (int shift = 0; shift < 32; shift += 8)
++            g_assert_cmpint (ABS ((int) (pixel1 >> shift & 0xff) - (int) (pixel2 >> shift & 0xff)), <=, 5);
++        }
++
++      cairo_surface_destroy (conic_surface);
++      cairo_surface_destroy (linear_surface);
++      gsk_render_node_unref (conic);
++      gsk_render_node_unref (linear);
++      gsk_gradient_free (gradient);
++    }
++}
++
+ static void
+ test_container_disjoint (void)
+ {
+@@ -396,6 +457,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/rendernode/border/uniform", test_bordernode_uniform);
+   g_test_add_func ("/rendernode/conic-gradient/angle", test_conic_gradient_angle);
+   g_test_add_func ("/rendernode/conic-gradient/corners", test_conic_gradient_corners);
++  g_test_add_func ("/rendernode/conic-gradient/interpolation", test_conic_gradient_interpolation);
+   g_test_add_func ("/rendernode/container/disjoint", test_container_disjoint);
+   g_test_add_func ("/renderer/cairo", test_cairo_renderer);
+   g_test_add_func ("/renderer/gl", test_gl_renderer);

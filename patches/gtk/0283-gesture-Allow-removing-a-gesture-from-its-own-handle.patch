@@ -1,0 +1,487 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 12:35:51 +0100
+Subject: [PATCH] gesture: Allow removing a gesture from its own handlers
+
+A handler of cancel or sequence-state-changed can remove the gesture
+from its widget. The gesture emits cancel once for each sequence, and
+the other controllers of the widget are reset as usual.
+
+Test included.
+
+Packet: gtk-gesture-remove-in-handler
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkgesture.c b/gtk/gtkgesture.c
+index 4d3aeffd8ec10b39a296feaaadd8798e780718a1..d35257c47ec8770f3d7416c6c330c59546d6292d 100644
+--- a/gtk/gtkgesture.c
++++ b/gtk/gtkgesture.c
+@@ -151,6 +151,7 @@ struct _PointData
+   double accum_dy;
+ 
+   guint press_handled : 1;
++  guint canceled : 1;
+   guint state : 2;
+ };
+ 
+@@ -560,24 +561,45 @@ _gtk_gesture_remove_point (GtkGesture     *gesture,
+   _gtk_gesture_check_empty (gesture);
+ }
+ 
++/* A handler can remove the gesture from its widget, which cancels all
++ * points, including the one that the signal is emitted for.
++ */
++static void
++_gtk_gesture_emit_cancel (GtkGesture       *gesture,
++                          GdkEventSequence *sequence,
++                          PointData        *data)
++{
++  if (data->canceled)
++    return;
++
++  data->canceled = TRUE;
++  g_signal_emit (gesture, signals[CANCEL], 0, sequence);
++}
++
+ static void
+ _gtk_gesture_cancel_all (GtkGesture *gesture)
+ {
+   GdkEventSequence *sequence;
+   GtkGesturePrivate *priv;
+   GHashTableIter iter;
++  PointData *data;
++
++  g_object_ref (gesture);
+ 
+   priv = gtk_gesture_get_instance_private (gesture);
+   g_hash_table_iter_init (&iter, priv->points);
+ 
+-  while (g_hash_table_iter_next (&iter, (gpointer*) &sequence, NULL))
++  while (g_hash_table_iter_next (&iter, (gpointer*) &sequence, (gpointer *) &data))
+     {
+-      g_signal_emit (gesture, signals[CANCEL], 0, sequence);
+-      g_hash_table_iter_remove (&iter);
++      _gtk_gesture_emit_cancel (gesture, sequence, data);
++      g_hash_table_remove (priv->points, sequence);
+       _gtk_gesture_check_recognized (gesture, sequence);
++      g_hash_table_iter_init (&iter, priv->points);
+     }
+ 
+   _gtk_gesture_check_empty (gesture);
++
++  g_object_unref (gesture);
+ }
+ 
+ static gboolean
+@@ -1055,6 +1077,8 @@ gtk_gesture_set_sequence_state (GtkGesture            *gesture,
+ 
+   data->state = state;
+ 
++  g_object_ref (gesture);
++
+   widget = gtk_event_controller_get_widget (GTK_EVENT_CONTROLLER (gesture));
+   gtk_widget_propagate_event_sequence_state (widget, gesture, sequence, state);
+   g_signal_emit (gesture, signals[SEQUENCE_STATE_CHANGED], 0,
+@@ -1063,6 +1087,8 @@ gtk_gesture_set_sequence_state (GtkGesture            *gesture,
+   if (state == GTK_EVENT_SEQUENCE_DENIED)
+     _gtk_gesture_check_recognized (gesture, sequence);
+ 
++  g_object_unref (gesture);
++
+   return TRUE;
+ }
+ 
+@@ -1133,11 +1159,14 @@ gtk_gesture_set_state (GtkGesture            *gesture,
+   priv = gtk_gesture_get_instance_private (gesture);
+   sequences = g_hash_table_get_keys (priv->points);
+ 
++  g_object_ref (gesture);
++
+ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+   for (l = sequences; l; l = l->next)
+     handled |= gtk_gesture_set_sequence_state (gesture, l->data, state);
+ G_GNUC_END_IGNORE_DEPRECATIONS
+ 
++  g_object_unref (gesture);
+   g_list_free (sequences);
+ 
+   return handled;
+@@ -1537,10 +1566,15 @@ _gtk_gesture_cancel_sequence (GtkGesture       *gesture,
+   if (!data)
+     return FALSE;
+ 
+-  g_signal_emit (gesture, signals[CANCEL], 0, sequence);
+-  _gtk_gesture_remove_point (gesture, data->event);
++  g_object_ref (gesture);
++
++  _gtk_gesture_emit_cancel (gesture, sequence, data);
++  g_hash_table_remove (priv->points, sequence);
++  _gtk_gesture_check_empty (gesture);
+   _gtk_gesture_check_recognized (gesture, sequence);
+ 
++  g_object_unref (gesture);
++
+   return TRUE;
+ }
+ 
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index d7e3500bd0f41edc8c0cc1adea94088f9a029660..899c237c89722d64ef593e76f09e6e7c33d04dee 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -2339,21 +2339,28 @@ _gtk_widget_cancel_sequence (GtkWidget        *widget,
+                              GdkEventSequence *sequence)
+ {
+   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+-  GList *l;
++  GList *controllers, *l;
+ 
+-  for (l = priv->event_controllers; l; l = l->next)
++  controllers = g_list_copy_deep (priv->event_controllers, (GCopyFunc) g_object_ref, NULL);
++
++  for (l = controllers; l; l = l->next)
+     {
+       GtkEventController *controller;
+       GtkGesture *gesture;
+ 
+       controller = l->data;
+ 
++      /* Look for detached controllers */
++      if (gtk_event_controller_get_widget (controller) != widget)
++        continue;
+       if (!GTK_IS_GESTURE (controller))
+         continue;
+ 
+       gesture = GTK_GESTURE (controller);
+       _gtk_gesture_cancel_sequence (gesture, sequence);
+     }
++
++  g_list_free_full (controllers, g_object_unref);
+ }
+ 
+ static void
+@@ -2361,14 +2368,19 @@ _gtk_widget_deny_sequence (GtkWidget *widget,
+                            GdkEventSequence *sequence)
+ {
+   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+-  GList *l;
++  GList *controllers, *l;
+ 
+-  for (l = priv->event_controllers; l; l = l->next)
++  controllers = g_list_copy_deep (priv->event_controllers, (GCopyFunc) g_object_ref, NULL);
++
++  for (l = controllers; l; l = l->next)
+     {
+       GtkEventController *controller;
+ 
+       controller = l->data;
+ 
++      /* Look for detached controllers */
++      if (gtk_event_controller_get_widget (controller) != widget)
++        continue;
+       if (!GTK_IS_GESTURE (controller))
+         continue;
+ 
+@@ -2377,6 +2389,8 @@ _gtk_widget_deny_sequence (GtkWidget *widget,
+                                       GTK_EVENT_SEQUENCE_DENIED);
+       G_GNUC_END_IGNORE_DEPRECATIONS
+     }
++
++  g_list_free_full (controllers, g_object_unref);
+ }
+ 
+ static void
+@@ -2385,15 +2399,20 @@ _gtk_widget_cancel_or_deny_sequence (GtkWidget        *widget,
+                                      GtkGesture       *owner)
+ {
+   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+-  GList *l;
++  GList *controllers, *l;
+ 
+-  for (l = priv->event_controllers; l; l = l->next)
++  controllers = g_list_copy_deep (priv->event_controllers, (GCopyFunc) g_object_ref, NULL);
++
++  for (l = controllers; l; l = l->next)
+     {
+       GtkEventController *controller;
+       GtkGesture *gesture;
+ 
+       controller = l->data;
+ 
++      /* Look for detached controllers */
++      if (gtk_event_controller_get_widget (controller) != widget)
++        continue;
+       if (!GTK_IS_GESTURE (controller))
+         continue;
+ 
+@@ -2408,6 +2427,8 @@ _gtk_widget_cancel_or_deny_sequence (GtkWidget        *widget,
+       else
+         _gtk_gesture_cancel_sequence (gesture, sequence);
+     }
++
++  g_list_free_full (controllers, g_object_unref);
+ }
+ 
+ static gboolean
+@@ -6149,7 +6170,6 @@ gtk_widget_set_sensitive (GtkWidget *widget,
+                           gboolean   sensitive)
+ {
+   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+-  GList *l;
+ 
+   g_return_if_fail (GTK_IS_WIDGET (widget));
+ 
+@@ -6160,12 +6180,7 @@ gtk_widget_set_sensitive (GtkWidget *widget,
+ 
+   priv->sensitive = sensitive;
+ 
+-  for (l = priv->event_controllers; l; l = l->next)
+-    {
+-      GtkEventController *controller = l->data;
+-
+-      gtk_event_controller_reset (controller);
+-    }
++  gtk_widget_reset_controllers (widget);
+ 
+   gtk_accessible_update_state (GTK_ACCESSIBLE (widget),
+                                GTK_ACCESSIBLE_STATE_DISABLED, !sensitive,
+@@ -12050,33 +12065,46 @@ gtk_widget_remove_controller (GtkWidget          *widget,
+   g_return_if_fail (GTK_IS_EVENT_CONTROLLER (controller));
+   g_return_if_fail (gtk_event_controller_get_widget (controller) == widget);
+ 
++  g_object_ref (controller);
++
+   GTK_EVENT_CONTROLLER_GET_CLASS (controller)->unset_widget (controller);
+ 
++  /* A handler can remove the controller while it is reset */
+   list = g_list_find (priv->event_controllers, controller);
+-  before = list->prev;
+-  priv->event_controllers = g_list_delete_link (priv->event_controllers, list);
+-  g_object_unref (controller);
++  if (list)
++    {
++      before = list->prev;
++      priv->event_controllers = g_list_delete_link (priv->event_controllers, list);
++      g_object_unref (controller);
+ 
+-  if (priv->controller_observer)
+-    gtk_list_list_model_item_removed (priv->controller_observer, before);
++      if (priv->controller_observer)
++        gtk_list_list_model_item_removed (priv->controller_observer, before);
++    }
++
++  g_object_unref (controller);
+ }
+ 
+ void
+ gtk_widget_reset_controllers (GtkWidget *widget)
+ {
+   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+-  GList *l;
++  GList *controllers, *l;
++
++  controllers = g_list_copy_deep (priv->event_controllers, (GCopyFunc) g_object_ref, NULL);
+ 
+   /* Reset all controllers */
+-  for (l = priv->event_controllers; l; l = l->next)
++  for (l = controllers; l; l = l->next)
+     {
+       GtkEventController *controller = l->data;
+ 
+-      if (controller == NULL)
++      /* Look for detached controllers */
++      if (gtk_event_controller_get_widget (controller) != widget)
+         continue;
+ 
+       gtk_event_controller_reset (controller);
+     }
++
++  g_list_free_full (controllers, g_object_unref);
+ }
+ 
+ GtkEventController **
+diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
+index e500e73a899ad776bf34ba15edd69fbd56d5fc5e..16e41607cfcc2e176cffd88db5e19720f64ef95f 100644
+--- a/testsuite/gtk/gestures.c
++++ b/testsuite/gtk/gestures.c
+@@ -1877,6 +1877,166 @@ test_remove_controller_crossing (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++typedef enum {
++  RESET_INSENSITIVE,
++  RESET_HIDDEN,
++  RESET_CLAIMED_IN_CAPTURE,
++  RESET_CLAIMED_IN_BUBBLE,
++  RESET_CLAIMED_IN_CHILD,
++} ResetType;
++
++static void
++count_signal (GtkGesture            *gesture,
++              GdkEventSequence      *sequence,
++              GtkEventSequenceState  state,
++              unsigned int          *count)
++{
++  (*count)++;
++}
++
++static void
++count_cancel (GtkGesture       *gesture,
++              GdkEventSequence *sequence,
++              unsigned int     *count)
++{
++  (*count)++;
++}
++
++static void
++disconnect_and_remove_controller (GtkEventController *controller)
++{
++  g_signal_handlers_disconnect_by_func (controller, disconnect_and_remove_controller, NULL);
++  remove_controller (controller);
++}
++
++static void
++test_remove_controller_reset (gconstpointer data)
++{
++  ResetType type = GPOINTER_TO_INT (data);
++  GCallback callbacks[] = { G_CALLBACK (disconnect_and_remove_controller), G_CALLBACK (remove_controller) };
++  GtkWidget *window, *box, *image, *widget, *claiming_widget;
++  GtkGesture *claiming_gesture;
++
++  window = gtk_window_new ();
++  if (gdk_display_get_default_seat (gtk_widget_get_display (window)) == NULL)
++    {
++      g_test_skip ("Display has no seat");
++      return;
++    }
++
++  image = gtk_image_new ();
++  gtk_widget_set_hexpand (image, TRUE);
++  gtk_widget_set_vexpand (image, TRUE);
++  box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_box_append (GTK_BOX (box), image);
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 400);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  show_toplevel (GTK_WINDOW (window));
++
++  widget = type == RESET_CLAIMED_IN_CHILD ? box : image;
++  claiming_widget = type == RESET_CLAIMED_IN_CHILD ? image : box;
++
++  claiming_gesture = gtk_gesture_click_new ();
++  gtk_event_controller_set_propagation_phase (GTK_EVENT_CONTROLLER (claiming_gesture),
++                                              type == RESET_CLAIMED_IN_CAPTURE ? GTK_PHASE_CAPTURE : GTK_PHASE_BUBBLE);
++  gtk_widget_add_controller (claiming_widget, GTK_EVENT_CONTROLLER (claiming_gesture));
++
++  for (gsize i = 0; i < G_N_ELEMENTS (callbacks); i++)
++    {
++      GtkGesture *gestures[2];
++      unsigned int count = 0;
++
++      /* The controller that was added last comes first */
++      for (gsize j = 0; j < G_N_ELEMENTS (gestures); j++)
++        {
++          gestures[j] = gtk_gesture_click_new ();
++          gtk_widget_add_controller (widget, GTK_EVENT_CONTROLLER (gestures[j]));
++        }
++      g_signal_connect (gestures[0], "cancel", G_CALLBACK (count_cancel), &count);
++      g_signal_connect (gestures[0], "sequence-state-changed", G_CALLBACK (count_signal), &count);
++      g_object_add_weak_pointer (G_OBJECT (gestures[1]), (gpointer *) &gestures[1]);
++      g_signal_connect (gestures[1], "cancel", callbacks[i], NULL);
++      g_signal_connect (gestures[1], "sequence-state-changed", callbacks[i], NULL);
++
++      point_update (&mouse_state, window, 200, 200);
++      point_press (&mouse_state, window, 1);
++      g_assert_nonnull (gestures[1]);
++      g_assert_cmpuint (count, ==, 0);
++
++      switch (type)
++        {
++        case RESET_INSENSITIVE:
++          gtk_widget_set_sensitive (widget, FALSE);
++          break;
++        case RESET_HIDDEN:
++          gtk_widget_set_visible (widget, FALSE);
++          break;
++        case RESET_CLAIMED_IN_CAPTURE:
++        case RESET_CLAIMED_IN_BUBBLE:
++        case RESET_CLAIMED_IN_CHILD:
++          gtk_gesture_set_state (claiming_gesture, GTK_EVENT_SEQUENCE_CLAIMED);
++          break;
++        default:
++          g_assert_not_reached ();
++        }
++      g_assert_null (gestures[1]);
++      g_assert_cmpuint (count, ==, 1);
++
++      gtk_widget_remove_controller (widget, GTK_EVENT_CONTROLLER (gestures[0]));
++      gtk_widget_set_sensitive (widget, TRUE);
++      gtk_widget_set_visible (widget, TRUE);
++      gtk_test_widget_wait_for_draw (window);
++      point_release (&mouse_state, 1);
++    }
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_remove_controller_touches (gconstpointer data)
++{
++  gboolean deny = GPOINTER_TO_INT (data);
++  GtkWidget *window, *image;
++  GtkGesture *gesture;
++  unsigned int count = 0;
++
++  window = gtk_window_new ();
++  if (gdk_display_get_default_seat (gtk_widget_get_display (window)) == NULL)
++    {
++      g_test_skip ("Display has no seat");
++      return;
++    }
++
++  image = gtk_image_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 400);
++  gtk_window_set_child (GTK_WINDOW (window), image);
++  show_toplevel (GTK_WINDOW (window));
++
++  gesture = gtk_gesture_rotate_new ();
++  g_object_add_weak_pointer (G_OBJECT (gesture), (gpointer *) &gesture);
++  g_signal_connect (gesture, "cancel", G_CALLBACK (count_cancel), &count);
++  g_signal_connect (gesture, deny ? "sequence-state-changed" : "cancel", G_CALLBACK (remove_controller), NULL);
++  gtk_widget_add_controller (image, GTK_EVENT_CONTROLLER (gesture));
++
++  for (gsize i = 0; i < 2; i++)
++    {
++      point_update (&touch_state[i], window, 100 + 100 * i, 200);
++      point_press (&touch_state[i], window, 1);
++    }
++  g_assert_true (gtk_gesture_is_recognized (gesture));
++
++  if (deny)
++    gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_DENIED);
++  else
++    gtk_widget_set_sensitive (image, FALSE);
++  g_assert_null (gesture);
++  g_assert_cmpuint (count, ==, 2);
++
++  for (gsize i = 0; i < 2; i++)
++    point_release (&touch_state[i], 1);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1893,6 +2053,13 @@ main (int argc, char *argv[])
+   g_test_add_func ("/gestures/group", test_group);
+   g_test_add_func ("/gestures/remove-controller/event", test_remove_controller_event);
+   g_test_add_func ("/gestures/remove-controller/crossing", test_remove_controller_crossing);
++  g_test_add_data_func ("/gestures/remove-controller/insensitive", GINT_TO_POINTER (RESET_INSENSITIVE), test_remove_controller_reset);
++  g_test_add_data_func ("/gestures/remove-controller/hidden", GINT_TO_POINTER (RESET_HIDDEN), test_remove_controller_reset);
++  g_test_add_data_func ("/gestures/remove-controller/claimed-in-capture", GINT_TO_POINTER (RESET_CLAIMED_IN_CAPTURE), test_remove_controller_reset);
++  g_test_add_data_func ("/gestures/remove-controller/claimed-in-bubble", GINT_TO_POINTER (RESET_CLAIMED_IN_BUBBLE), test_remove_controller_reset);
++  g_test_add_data_func ("/gestures/remove-controller/claimed-in-child", GINT_TO_POINTER (RESET_CLAIMED_IN_CHILD), test_remove_controller_reset);
++  g_test_add_data_func ("/gestures/remove-controller/touches-canceled", GINT_TO_POINTER (FALSE), test_remove_controller_touches);
++  g_test_add_data_func ("/gestures/remove-controller/touches-denied", GINT_TO_POINTER (TRUE), test_remove_controller_touches);
+   g_test_add_func ("/gestures/drag/item-with-rubberband", test_drag_item_with_rubberband);
+   g_test_add_data_func ("/gestures/drag/in-window-handle/quick", GINT_TO_POINTER (TRUE), test_drag_in_window_handle);
+   g_test_add_data_func ("/gestures/drag/in-window-handle/slow", GINT_TO_POINTER (FALSE), test_drag_in_window_handle);

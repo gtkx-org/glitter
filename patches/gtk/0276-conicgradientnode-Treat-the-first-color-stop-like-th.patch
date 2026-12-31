@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:57:36 +0100
+Subject: [PATCH] conicgradientnode: Treat the first color stop like the others
+
+A gradient with colors in a color state from CICP values can be drawn
+any number of times with the Cairo renderer, whatever color state it is
+interpolated in.
+
+Test included.
+
+Packet: gsk-conic-gradient-color-state
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gskconicgradientnode.c b/gsk/gskconicgradientnode.c
+index 11ef3efc6f0235fc688b0934a0238531a16a3950..2134049e454035f2db35ebb97f0af4df40e33a5f 100644
+--- a/gsk/gskconicgradientnode.c
++++ b/gsk/gskconicgradientnode.c
+@@ -193,6 +193,8 @@ gsk_conic_gradient_node_draw (GskRenderNode *node,
+   else
+     {
+       g_array_append_val (stops, orig_stops[0]);
++      /* take a ref, since clear_stop removes one */
++      gdk_color_state_ref (orig_stops[0].color.color_state);
+ 
+       for (i = 1; i < n_stops; i++)
+         {
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index 538c07bbd7edd5838736e99419f317db2215e8ad..3a6d26dfde3837f14d6f7d25bebca544e2b3bcbe 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -252,6 +252,51 @@ test_conic_gradient_interpolation (void)
+     }
+ }
+ 
++static void
++test_conic_gradient_color_state (void)
++{
++  GdkCicpParams *params;
++  GdkColorState *color_state;
++  GskGradient *gradient;
++  GskRenderNode *node;
++  GdkColor color;
++  GError *error = NULL;
++
++  params = gdk_cicp_params_new ();
++  gdk_cicp_params_set_color_primaries (params, 9);
++  gdk_cicp_params_set_transfer_function (params, 13);
++  gdk_cicp_params_set_matrix_coefficients (params, 0);
++  gdk_cicp_params_set_range (params, GDK_CICP_RANGE_FULL);
++  color_state = gdk_cicp_params_build_color_state (params, &error);
++  g_assert_no_error (error);
++  g_object_unref (params);
++
++  gradient = gsk_gradient_new ();
++  gsk_gradient_set_interpolation (gradient, GDK_COLOR_STATE_OKLAB);
++  gdk_color_init (&color, color_state, (const float[4]) { 1, 0, 0, 1 });
++  gsk_gradient_add_stop (gradient, 0, 0.5, &color);
++  gdk_color_finish (&color);
++  gdk_color_init (&color, color_state, (const float[4]) { 0, 0, 1, 1 });
++  gsk_gradient_add_stop (gradient, 1, 0.5, &color);
++  gdk_color_finish (&color);
++  node = gsk_conic_gradient_node_new2 (&GRAPHENE_RECT_INIT (0, 0, 50, 50),
++                                       &GRAPHENE_POINT_INIT (25, 25),
++                                       0.f,
++                                       gradient);
++  gsk_gradient_free (gradient);
++
++  for (int i = 0; i < 20; i++)
++    cairo_surface_destroy (draw_node (node, 50, 50));
++
++  gsk_render_node_unref (node);
++
++  params = gdk_color_state_create_cicp_params (color_state);
++  g_assert_cmpuint (gdk_cicp_params_get_color_primaries (params), ==, 9);
++  g_assert_cmpuint (gdk_cicp_params_get_transfer_function (params), ==, 13);
++  g_object_unref (params);
++  gdk_color_state_unref (color_state);
++}
++
+ static void
+ test_container_disjoint (void)
+ {
+@@ -458,6 +503,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/rendernode/conic-gradient/angle", test_conic_gradient_angle);
+   g_test_add_func ("/rendernode/conic-gradient/corners", test_conic_gradient_corners);
+   g_test_add_func ("/rendernode/conic-gradient/interpolation", test_conic_gradient_interpolation);
++  g_test_add_func ("/rendernode/conic-gradient/color-state", test_conic_gradient_color_state);
+   g_test_add_func ("/rendernode/container/disjoint", test_container_disjoint);
+   g_test_add_func ("/renderer/cairo", test_cairo_renderer);
+   g_test_add_func ("/renderer/gl", test_gl_renderer);

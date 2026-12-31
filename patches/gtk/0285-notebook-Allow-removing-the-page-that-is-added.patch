@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 12:35:51 +0100
+Subject: [PATCH] notebook: Allow removing the page that is added
+
+A handler of page-added or switch-page can remove the new page. Tell the
+model of the pages about the page before these signals, so that it gets
+the addition before the removal. This works for a dropped tab too.
+
+Test included.
+
+Packet: gtk-notebook-remove-added-page-in-handler
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtknotebook.c b/gtk/gtknotebook.c
+index 710b7c0c4339464d1c66f545624e3abb5412104d..239d65c30d37f5498d9a6edbaff16abf9a8fe03a 100644
+--- a/gtk/gtknotebook.c
++++ b/gtk/gtknotebook.c
+@@ -3551,15 +3551,14 @@ do_detach_tab (GtkNotebook *from,
+                        "menu-label", menu_text,
+                        NULL);
+   gtk_notebook_insert_notebook_page (to, page, page_num);
+-  g_object_unref (page);
+ 
+-  page = gtk_notebook_get_page (to, child);
+   g_object_set (page,
+                 "tab-expand", tab_expand,
+                 "tab-fill", tab_fill,
+                 "reorderable", reorderable,
+                 "detachable", detachable,
+                 NULL);
++  g_object_unref (page);
+ 
+   g_free (tab_text);
+   g_free (menu_text);
+@@ -4196,6 +4195,10 @@ gtk_notebook_insert_notebook_page (GtkNotebook *notebook,
+   page->notify_visible_handler = g_signal_connect (page->child, "notify::visible",
+                                                    G_CALLBACK (page_visible_cb), notebook);
+ 
++  /* The handlers of the signals below can remove the page */
++  if (notebook->pages)
++    g_list_model_items_changed (notebook->pages, position, 0, 1);
++
+   g_signal_emit (notebook, notebook_signals[PAGE_ADDED], 0, page->child, position);
+ 
+   if (!gtk_notebook_has_current_page (notebook))
+@@ -4219,9 +4222,6 @@ gtk_notebook_insert_notebook_page (GtkNotebook *notebook,
+ 
+   update_arrow_state (notebook);
+ 
+-  if (notebook->pages)
+-    g_list_model_items_changed (notebook->pages, position, 0, 1);
+-
+   /* The page-added handler might have reordered the pages, re-get the position */
+   return gtk_notebook_page_num (notebook, page->child);
+ }
+diff --git a/testsuite/gtk/notebook.c b/testsuite/gtk/notebook.c
+index 62c6660bb132f92e856bbdb51d5148d8adceaa9e..c7f853ffbd8298b5621a1e1f158503776df98ea3 100644
+--- a/testsuite/gtk/notebook.c
++++ b/testsuite/gtk/notebook.c
+@@ -353,6 +353,66 @@ test_remove_page_when_adding (void)
+   gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (notebook)));
+ }
+ 
++static void
++count_pages (GListModel   *pages,
++             guint         position,
++             guint         removed,
++             guint         added,
++             unsigned int *n_pages)
++{
++  g_assert_cmpuint (position + removed, <=, *n_pages);
++  *n_pages = *n_pages - removed + added;
++  g_assert_cmpuint (g_list_model_get_n_items (pages), ==, *n_pages);
++}
++
++static void
++test_remove_page_from_model (gconstpointer data)
++{
++  const char *signal_name = data;
++  GtkWidget *notebook = create_notebook (0);
++  GListModel *pages = G_LIST_MODEL (gtk_notebook_get_pages (GTK_NOTEBOOK (notebook)));
++  unsigned int n_pages = 0;
++
++  g_signal_connect (pages, "items-changed", G_CALLBACK (count_pages), &n_pages);
++  g_signal_connect (notebook, signal_name, G_CALLBACK (remove_page_cb), NULL);
++  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), gtk_label_new ("page"), NULL);
++  g_assert_cmpuint (n_pages, ==, 0);
++  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), gtk_label_new ("page"), NULL);
++  g_assert_cmpuint (n_pages, ==, 1);
++
++  g_object_unref (pages);
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (notebook)));
++}
++
++static void
++test_remove_page_when_dropping (void)
++{
++  GtkWidget *window, *box, *from, *to, *tab;
++
++  from = gtk_notebook_new ();
++  gtk_notebook_set_group_name (GTK_NOTEBOOK (from), "test");
++  gtk_notebook_append_page (GTK_NOTEBOOK (from), gtk_label_new ("page"), NULL);
++  to = gtk_notebook_new ();
++  gtk_notebook_set_group_name (GTK_NOTEBOOK (to), "test");
++  tab = gtk_label_new ("Other tab");
++  gtk_notebook_append_page (GTK_NOTEBOOK (to), gtk_label_new ("other"), tab);
++
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_box_append (GTK_BOX (box), from);
++  gtk_box_append (GTK_BOX (box), to);
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  g_signal_connect (to, "page-added", G_CALLBACK (remove_page_cb), NULL);
++  drop_current_page (GTK_NOTEBOOK (from), tab);
++  g_assert_cmpint (gtk_notebook_get_n_pages (GTK_NOTEBOOK (from)), ==, 0);
++  g_assert_cmpint (gtk_notebook_get_n_pages (GTK_NOTEBOOK (to)), ==, 1);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ stop_switch_page (GtkNotebook *notebook)
+ {
+@@ -390,6 +450,9 @@ main (int argc, char *argv[])
+   g_test_add_func ("/notebook/remove-page/closing", test_remove_page_when_closing);
+   g_test_add_func ("/notebook/remove-page/adding", test_remove_page_when_adding);
+   g_test_add_func ("/notebook/remove-page/selecting", test_remove_page_when_selecting);
++  g_test_add_func ("/notebook/remove-page/dropping", test_remove_page_when_dropping);
++  g_test_add_data_func ("/notebook/remove-page/model-switch-page", "switch-page", test_remove_page_from_model);
++  g_test_add_data_func ("/notebook/remove-page/model-page-added", "page-added", test_remove_page_from_model);
+   g_test_add_data_func ("/notebook/empty-tabs-size/top", GINT_TO_POINTER (GTK_POS_TOP), test_empty_tabs_size);
+   g_test_add_data_func ("/notebook/empty-tabs-size/bottom", GINT_TO_POINTER (GTK_POS_BOTTOM), test_empty_tabs_size);
+   g_test_add_data_func ("/notebook/empty-tabs-size/left", GINT_TO_POINTER (GTK_POS_LEFT), test_empty_tabs_size);

@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 14:21:39 +0100
+Subject: [PATCH] textlayout: Use the direction that a tag sets
+
+The letters of a paragraph decided its direction, and the direction of a
+GtkTextTag counted only if there were none. A Hebrew sentence that starts with
+a Latin word could not be set from right to left. GTK 2.2 used the direction
+of the tag, and GTK 2.4 stopped when the letters began to count.
+
+Let the tag decide, and keep Pango from looking at the letters again.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3964
+Packet: gtk-text-tag-direction
+Bug: https://bugzilla.gnome.org/show_bug.cgi?id=135836
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktextattributes.c b/gtk/gtktextattributes.c
+index 32a8fdd39d34784c28636909fb33406d0fded83b..51809a1081155bb56c1bc99484e8e2ce8eb4a576 100644
+--- a/gtk/gtktextattributes.c
++++ b/gtk/gtktextattributes.c
+@@ -354,7 +354,10 @@ _gtk_text_attributes_fill_from_tags (GtkTextAttributes *dest,
+         dest->justification = vals->justification;
+ 
+       if (vals->direction != GTK_TEXT_DIR_NONE)
+-        dest->direction = vals->direction;
++        {
++          dest->direction = vals->direction;
++          dest->direction_set = TRUE;
++        }
+ 
+       if (tag->priv->left_margin_set)
+         {
+diff --git a/gtk/gtktextattributesprivate.h b/gtk/gtktextattributesprivate.h
+index eed75711803e8b465dceff968d3e1c1d61454cd6..042ccfbb57228f9a19ea53a7fc322ea92ec88fd6 100644
+--- a/gtk/gtktextattributesprivate.h
++++ b/gtk/gtktextattributesprivate.h
+@@ -94,6 +94,7 @@ struct _GtkTextAppearance
+  * @appearance: GtkTextAppearance for text.
+  * @justification: GtkJustification for text.
+  * @direction: GtkTextDirection for text.
++ * @direction_set: Whether a tag sets the direction.
+  * @font: `PangoFontDescription` for text.
+  * @font_scale: Font scale factor.
+  * @left_margin: Width of the left margin in pixels.
+@@ -161,6 +162,7 @@ struct _GtkTextAttributes
+   guint text_transform : 3; /* PangoTextTransform */
+   guint word : 1;
+   guint sentence : 1;
++  guint direction_set : 1;
+ };
+ 
+ GtkTextAttributes* gtk_text_attributes_new         (void);
+diff --git a/gtk/gtktextlayout.c b/gtk/gtktextlayout.c
+index 1b0e77229c0a6b93ba764ed6fc18f6c6f9ba63e1..e0efd4b15ad6b0942e819a02ccbb622e54b5e67f 100644
+--- a/gtk/gtktextlayout.c
++++ b/gtk/gtktextlayout.c
+@@ -1138,6 +1138,10 @@ set_para_values (GtkTextLayout      *layout,
+   int h_margin;
+   int h_padding;
+ 
++  /* A tag overrides the direction of the letters */
++  if (style->direction_set)
++    base_dir = PANGO_DIRECTION_NEUTRAL;
++
+   switch (base_dir)
+     {
+     /* If no base direction was found, then use the style direction */
+@@ -1169,6 +1173,9 @@ set_para_values (GtkTextLayout      *layout,
+   else
+     display->layout = pango_layout_new (layout->ltr_context);
+ 
++  if (style->direction_set)
++    pango_layout_set_auto_dir (display->layout, FALSE);
++
+   switch (style->justification)
+     {
+     case GTK_JUSTIFY_LEFT:
+diff --git a/testsuite/gtk/textview.c b/testsuite/gtk/textview.c
+index 399cb997d588c0ab03ee55dd50f4d9ba14bd7cf3..acf153a0c401d8b9f7330e5b9482972c91013ff9 100644
+--- a/testsuite/gtk/textview.c
++++ b/testsuite/gtk/textview.c
+@@ -793,6 +793,68 @@ test_iter_location_after_invisible_text (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++/* Whether the cursor is further to the right at the start of a line than at its end */
++static gboolean
++runs_left (GtkTextView *view,
++           int          line)
++{
++  GtkTextIter iter;
++  GdkRectangle start, end;
++
++  gtk_text_buffer_get_iter_at_line (gtk_text_view_get_buffer (view), &iter, line);
++  gtk_text_view_get_cursor_locations (view, &iter, &start, NULL);
++  if (!gtk_text_iter_ends_line (&iter))
++    gtk_text_iter_forward_to_line_end (&iter);
++  gtk_text_view_get_cursor_locations (view, &iter, &end, NULL);
++
++  return start.x > end.x;
++}
++
++static void
++test_tag_direction (void)
++{
++  GtkWidget *window, *view;
++  GtkTextBuffer *buffer;
++  GtkTextTag *tag;
++  GtkTextIter start, end;
++
++  view = gtk_text_view_new ();
++  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++  /* Latin, digits and Hebrew */
++  gtk_text_buffer_set_text (buffer, "Total: 12.\n12.\n\327\242\327\221\327\250.", -1);
++  tag = gtk_text_buffer_create_tag (buffer, NULL, NULL);
++  gtk_text_buffer_get_bounds (buffer, &start, &end);
++  gtk_text_buffer_apply_tag (buffer, tag, &start, &end);
++  /* The line with the cursor is a special case if it has no letters */
++  gtk_text_buffer_get_iter_at_line (buffer, &start, 1);
++  gtk_text_buffer_place_cursor (buffer, &start);
++
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 300);
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (view);
++
++  g_assert_false (runs_left (GTK_TEXT_VIEW (view), 0));
++  g_assert_false (runs_left (GTK_TEXT_VIEW (view), 1));
++  g_assert_true (runs_left (GTK_TEXT_VIEW (view), 2));
++
++  g_object_set (tag, "direction", GTK_TEXT_DIR_RTL, NULL);
++  for (int line = 0; line < 3; line++)
++    g_assert_true (runs_left (GTK_TEXT_VIEW (view), line));
++
++  g_object_set (tag, "direction", GTK_TEXT_DIR_LTR, NULL);
++  for (int line = 0; line < 3; line++)
++    g_assert_false (runs_left (GTK_TEXT_VIEW (view), line));
++
++  g_object_set (tag, "direction", GTK_TEXT_DIR_NONE, NULL);
++  g_assert_false (runs_left (GTK_TEXT_VIEW (view), 0));
++  g_assert_false (runs_left (GTK_TEXT_VIEW (view), 1));
++  g_assert_true (runs_left (GTK_TEXT_VIEW (view), 2));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -816,6 +878,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/textview/tag-property-off/size",
+                         &(TagPropertyTest) { "size-set", "size-points", 40 }, test_tag_property_off);
+   g_test_add_func ("/textview/transparent-tag", test_transparent_tag);
++  g_test_add_func ("/textview/tag-direction", test_tag_direction);
+   g_test_add_func ("/textview/iter-location/after-invisible-text", test_iter_location_after_invisible_text);
+ 
+   return g_test_run ();

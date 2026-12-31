@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 12:04:08 +0100
+Subject: [PATCH] a11y: Support temporary children in GetChildAtIndex
+
+An application can create the accessible for a child each time GTK asks
+for it. GetChildAtIndex answers with such a child too, as GetChildren
+does.
+
+Test included.
+
+Packet: gtk-a11y-temporary-child-at-index
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspicontext.c b/gtk/a11y/gtkatspicontext.c
+index d1517396633686efdee84b0b836d16900a956bbd..faa1b0a91709768f0ffa9b8195f884f6de716d34 100644
+--- a/gtk/a11y/gtkatspicontext.c
++++ b/gtk/a11y/gtkatspicontext.c
+@@ -700,13 +700,11 @@ handle_accessible_method (GDBusConnection       *connection,
+         }
+ 
+       if (child != NULL)
+-        {
+-          context = gtk_accessible_get_at_context (child);
+-          g_object_unref (child);
+-        }
++        context = gtk_accessible_get_at_context (child);
+ 
+       if (context == NULL)
+         {
++          g_clear_object (&child);
+           g_dbus_method_invocation_return_error (invocation,
+                                                  G_IO_ERROR,
+                                                  G_IO_ERROR_INVALID_ARGUMENT,
+@@ -721,6 +719,7 @@ handle_accessible_method (GDBusConnection       *connection,
+       g_dbus_method_invocation_return_value (invocation, g_variant_new ("(@(so))", ref));
+ 
+       g_object_unref (context);
++      g_object_unref (child);
+     }
+   else if (g_strcmp0 (method_name, "GetChildren") == 0)
+     {
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 52f7295ee2d4b39e8fe84d22313baf82a3b0c130..2844b34a4d8d35cae8796f25ed572e118dbc1898 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -564,6 +564,37 @@ test_transient_child (gconstpointer data)
+   g_object_unref (widget);
+ }
+ 
++static void
++test_transient_child_at_index (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *widget;
++  GVariant *reply;
++  char *destination, *path, *child_path;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  widget = g_object_ref_sink (g_object_new (parts_widget_get_type (), NULL));
++  get_reference (widget, &destination, &path);
++
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Accessible", "GetChildAtIndex",
++                            g_variant_new ("(i)", 0));
++  g_variant_get (reply, "((so))", NULL, &child_path);
++  g_assert_cmpstr (child_path, !=, path);
++  g_assert_cmpstr (child_path, !=, "/org/a11y/atspi/null");
++
++  g_free (child_path);
++  g_variant_unref (reply);
++  g_free (destination);
++  g_free (path);
++  g_object_unref (widget);
++}
++
+ /* An application that drops an accessible may give NULL for its context and
+  * its parent while GTK still has it.
+  */
+@@ -702,6 +733,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/no-accessible-parent", &bus, test_no_accessible_parent);
+   g_test_add_data_func ("/a11y/atspi/cache-lifetime", &bus, test_cache_lifetime);
+   g_test_add_data_func ("/a11y/atspi/transient-child", &bus, test_transient_child);
++  g_test_add_data_func ("/a11y/atspi/transient-child-at-index", &bus, test_transient_child_at_index);
+   g_test_add_data_func ("/a11y/atspi/dropped-accessible", &bus, test_dropped_accessible);
+   result = g_test_run ();
+ 

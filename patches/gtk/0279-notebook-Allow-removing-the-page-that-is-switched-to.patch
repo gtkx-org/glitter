@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:57:38 +0100
+Subject: [PATCH] notebook: Allow removing the page that is switched to
+
+A handler of switch-page can remove the new page. The notebook then
+keeps its current page, or takes another one when that page went away.
+
+Test included.
+
+Packet: gtk-notebook-remove-page-in-handler
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtknotebook.c b/gtk/gtknotebook.c
+index 89d4588364f6d1835113f2a5ba671fd46a9875d5..710b7c0c4339464d1c66f545624e3abb5412104d 100644
+--- a/gtk/gtknotebook.c
++++ b/gtk/gtknotebook.c
+@@ -2694,6 +2694,10 @@ gtk_notebook_gesture_pressed (GtkGestureClick *gesture,
+       gtk_notebook_switch_focus_tab (notebook, tab);
+       gtk_widget_grab_focus (widget);
+ 
++      /* A switch-page handler can remove the page */
++      if (!g_list_find (notebook->children, page))
++        return;
++
+       if (page_changed && !was_focus)
+         gtk_widget_child_focus (page->child, GTK_DIR_TAB_FORWARD);
+ 
+@@ -3603,9 +3607,9 @@ gtk_notebook_remove (GtkNotebook *notebook,
+ 
+   g_object_ref (widget);
+ 
+-  list = children->next;
+   gtk_notebook_real_remove (notebook, children);
+ 
++  list = g_list_nth (notebook->children, page_num);
+   while (list)
+     {
+       g_object_notify (G_OBJECT (list->data), "position");
+@@ -4356,7 +4360,12 @@ gtk_notebook_real_remove (GtkNotebook *notebook,
+     {
+       notebook->cur_page = NULL;
+       if (next_list && !destroying)
+-        gtk_notebook_switch_page (notebook, GTK_NOTEBOOK_PAGE_FROM_LIST (next_list));
++        {
++          gtk_notebook_switch_page (notebook, GTK_NOTEBOOK_PAGE_FROM_LIST (next_list));
++          /* A switch-page handler can remove the page */
++          if (g_list_position (notebook->children, next_list) < 0)
++            next_list = gtk_notebook_search_page (notebook, NULL, STEP_NEXT, TRUE);
++        }
+       if (notebook->operation == DRAG_OPERATION_REORDER && !notebook->remove_in_detach)
+         gtk_notebook_stop_reorder (notebook);
+     }
+@@ -5507,9 +5516,15 @@ gtk_notebook_real_switch_page (GtkNotebook     *notebook,
+                                guint            page_num)
+ {
+   GList *list = gtk_notebook_find_child (notebook, GTK_WIDGET (child));
+-  GtkNotebookPage *page = GTK_NOTEBOOK_PAGE_FROM_LIST (list);
++  GtkNotebookPage *page;
+   gboolean child_has_focus;
+ 
++  /* A handler can remove the page */
++  if (!list)
++    return;
++
++  page = GTK_NOTEBOOK_PAGE_FROM_LIST (list);
++
+   if (notebook->cur_page == page || !gtk_widget_get_visible (GTK_WIDGET (child)))
+     return;
+ 
+@@ -5610,6 +5625,10 @@ gtk_notebook_page_select (GtkNotebook *notebook,
+   page = notebook->focus_tab->data;
+   gtk_notebook_switch_page (notebook, page);
+ 
++  /* A switch-page handler can remove the page */
++  if (!g_list_find (notebook->children, page))
++    return FALSE;
++
+   if (move_focus)
+     {
+       switch (tab_pos)
+diff --git a/testsuite/gtk/notebook.c b/testsuite/gtk/notebook.c
+index 9c045c3fe8b3d7ba02c2828658ded0524c4e8dbe..62c6660bb132f92e856bbdb51d5148d8adceaa9e 100644
+--- a/testsuite/gtk/notebook.c
++++ b/testsuite/gtk/notebook.c
+@@ -16,6 +16,7 @@
+ #include <gtk/gtk.h>
+ #include "gdk/gdkdragprivate.h"
+ #include "gdk/gdkdropprivate.h"
++#include "gdk/gdkeventsprivate.h"
+ 
+ typedef GdkDrag TestDrag;
+ typedef GdkDragClass TestDragClass;
+@@ -240,12 +241,155 @@ test_empty_tabs_size (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static GtkWidget *
++create_notebook (guint n_pages)
++{
++  GtkWidget *window, *notebook;
++
++  notebook = gtk_notebook_new ();
++  for (guint i = 0; i < n_pages; i++)
++    gtk_notebook_append_page (GTK_NOTEBOOK (notebook), gtk_label_new ("page"), gtk_label_new ("tab"));
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), notebook);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  return notebook;
++}
++
++static void
++remove_page_cb (GtkNotebook *notebook,
++                GtkWidget   *child,
++                guint        page_num,
++                gpointer     data)
++{
++  g_signal_handlers_disconnect_by_func (notebook, remove_page_cb, data);
++  gtk_notebook_remove_page (notebook, page_num);
++}
++
++static void
++press_tab (GtkNotebook *notebook,
++           int          page_num)
++{
++  GtkWidget *tab = gtk_notebook_get_tab_label (notebook, gtk_notebook_get_nth_page (notebook, page_num));
++  GtkNative *native = gtk_widget_get_native (tab);
++  GdkSurface *surface = gtk_native_get_surface (native);
++  GdkDevice *device = gdk_seat_get_pointer (gdk_display_get_default_seat (gtk_widget_get_display (tab)));
++  GdkEvent *event;
++  graphene_point_t point;
++  double x, y;
++  gboolean handled;
++
++  g_assert_true (gtk_widget_compute_point (tab, GTK_WIDGET (native),
++                                           &GRAPHENE_POINT_INIT (gtk_widget_get_width (tab) / 2, gtk_widget_get_height (tab) / 2),
++                                           &point));
++  gtk_native_get_surface_transform (native, &x, &y);
++
++  event = gdk_motion_event_new (surface, device, NULL, GDK_CURRENT_TIME, 0, point.x + x, point.y + y, NULL);
++  g_signal_emit_by_name (surface, "event", event, &handled);
++  gdk_event_unref (event);
++  event = gdk_button_event_new (GDK_BUTTON_PRESS, surface, device, NULL, GDK_CURRENT_TIME, 0, GDK_BUTTON_PRIMARY, point.x + x, point.y + y, NULL);
++  g_signal_emit_by_name (surface, "event", event, &handled);
++  gdk_event_unref (event);
++}
++
++static void
++test_remove_page_when_switching (gconstpointer data)
++{
++  gboolean click = GPOINTER_TO_INT (data);
++  GtkWidget *notebook, *child;
++
++  if (gdk_display_get_default_seat (gdk_display_get_default ()) == NULL)
++    {
++      g_test_skip ("Display has no seat");
++      return;
++    }
++
++  notebook = create_notebook (3);
++  child = gtk_notebook_get_nth_page (GTK_NOTEBOOK (notebook), 0);
++
++  g_signal_connect (notebook, "switch-page", G_CALLBACK (remove_page_cb), NULL);
++  if (click)
++    press_tab (GTK_NOTEBOOK (notebook), 1);
++  else
++    gtk_notebook_set_current_page (GTK_NOTEBOOK (notebook), 1);
++
++  g_assert_cmpint (gtk_notebook_get_n_pages (GTK_NOTEBOOK (notebook)), ==, 2);
++  g_assert_true (gtk_notebook_get_nth_page (GTK_NOTEBOOK (notebook), 0) == child);
++  /* A click moves the focus to the tab, and then to the next one with its page */
++  g_assert_cmpint (gtk_notebook_get_current_page (GTK_NOTEBOOK (notebook)), ==, click ? 1 : 0);
++
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (notebook)));
++}
++
++static void
++test_remove_page_when_closing (void)
++{
++  GtkWidget *notebook = create_notebook (3);
++  GtkWidget *child = gtk_notebook_get_nth_page (GTK_NOTEBOOK (notebook), 2);
++
++  /* Removing the current page switches to the second one, which goes away too */
++  g_signal_connect (notebook, "switch-page", G_CALLBACK (remove_page_cb), NULL);
++  gtk_notebook_remove_page (GTK_NOTEBOOK (notebook), 0);
++
++  g_assert_cmpint (gtk_notebook_get_n_pages (GTK_NOTEBOOK (notebook)), ==, 1);
++  g_assert_true (gtk_notebook_get_nth_page (GTK_NOTEBOOK (notebook), 0) == child);
++  g_assert_cmpint (gtk_notebook_get_current_page (GTK_NOTEBOOK (notebook)), ==, 0);
++
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (notebook)));
++}
++
++static void
++test_remove_page_when_adding (void)
++{
++  GtkWidget *notebook = create_notebook (0);
++
++  g_signal_connect (notebook, "switch-page", G_CALLBACK (remove_page_cb), NULL);
++  g_assert_cmpint (gtk_notebook_append_page (GTK_NOTEBOOK (notebook), gtk_label_new ("page"), NULL), ==, -1);
++  g_assert_cmpint (gtk_notebook_get_n_pages (GTK_NOTEBOOK (notebook)), ==, 0);
++  g_assert_cmpint (gtk_notebook_get_current_page (GTK_NOTEBOOK (notebook)), ==, -1);
++
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (notebook)));
++}
++
++static void
++stop_switch_page (GtkNotebook *notebook)
++{
++  g_signal_stop_emission_by_name (notebook, "switch-page");
++}
++
++static void
++test_remove_page_when_selecting (void)
++{
++  GtkWidget *notebook = create_notebook (3);
++  gboolean handled;
++
++  /* Move the focus to a tab without switching to its page */
++  gtk_widget_grab_focus (notebook);
++  g_signal_connect (notebook, "switch-page", G_CALLBACK (stop_switch_page), NULL);
++  gtk_widget_child_focus (notebook, GTK_DIR_RIGHT);
++  g_signal_handlers_disconnect_by_func (notebook, stop_switch_page, NULL);
++  g_assert_cmpint (gtk_notebook_get_current_page (GTK_NOTEBOOK (notebook)), ==, 0);
++
++  g_signal_connect (notebook, "switch-page", G_CALLBACK (remove_page_cb), NULL);
++  g_signal_emit_by_name (notebook, "select-page", TRUE, &handled);
++  g_assert_cmpint (gtk_notebook_get_n_pages (GTK_NOTEBOOK (notebook)), ==, 2);
++
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (notebook)));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+   gtk_test_init (&argc, &argv);
+ 
+   g_test_add_func ("/notebook/drop-keeps-texts", test_drop_keeps_texts);
++  g_test_add_data_func ("/notebook/remove-page/switching", GINT_TO_POINTER (FALSE), test_remove_page_when_switching);
++  g_test_add_data_func ("/notebook/remove-page/clicking", GINT_TO_POINTER (TRUE), test_remove_page_when_switching);
++  g_test_add_func ("/notebook/remove-page/closing", test_remove_page_when_closing);
++  g_test_add_func ("/notebook/remove-page/adding", test_remove_page_when_adding);
++  g_test_add_func ("/notebook/remove-page/selecting", test_remove_page_when_selecting);
+   g_test_add_data_func ("/notebook/empty-tabs-size/top", GINT_TO_POINTER (GTK_POS_TOP), test_empty_tabs_size);
+   g_test_add_data_func ("/notebook/empty-tabs-size/bottom", GINT_TO_POINTER (GTK_POS_BOTTOM), test_empty_tabs_size);
+   g_test_add_data_func ("/notebook/empty-tabs-size/left", GINT_TO_POINTER (GTK_POS_LEFT), test_empty_tabs_size);

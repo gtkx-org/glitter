@@ -1,0 +1,231 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 11:57:36 +0100
+Subject: [PATCH] widget: Let handlers remove event controllers
+
+A handler of an event controller can remove any controller of the
+widget, itself included. The controllers that remain get the event, and
+the removed ones don't.
+
+Test included.
+
+Packet: gtk-widget-remove-controller-in-handler
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index 48c58cb62021a2daf9af4bfc57cf32d5d0d5fbaa..d7e3500bd0f41edc8c0cc1adea94088f9a029660 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -4804,25 +4804,21 @@ gtk_widget_run_controllers (GtkWidget           *widget,
+   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+   GtkEventController *controller;
+   gboolean handled = FALSE;
+-  GList *l;
++  GList *controllers, *l;
+ 
+   g_object_ref (widget);
+ 
+-  l = priv->event_controllers;
+-  while (l != NULL)
+-    {
+-      GList *next = l->next;
++  controllers = g_list_copy_deep (priv->event_controllers, (GCopyFunc) g_object_ref, NULL);
+ 
++  for (l = controllers; l; l = l->next)
++    {
+       if (!WIDGET_REALIZED_FOR_EVENT (widget, event))
+         break;
+ 
+       controller = l->data;
+ 
+-      if (controller == NULL)
+-        {
+-          priv->event_controllers = g_list_delete_link (priv->event_controllers, l);
+-        }
+-      else
++      /* Look for detached controllers */
++      if (gtk_event_controller_get_widget (controller) == widget)
+         {
+           GtkPropagationPhase controller_phase;
+ 
+@@ -4862,10 +4858,9 @@ gtk_widget_run_controllers (GtkWidget           *widget,
+                 break;
+             }
+         }
+-
+-      l = next;
+     }
+ 
++  g_list_free_full (controllers, g_object_unref);
+   g_object_unref (widget);
+ 
+   return handled;
+@@ -4878,7 +4873,7 @@ gtk_widget_handle_crossing (GtkWidget             *widget,
+                             double                 y)
+ {
+   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+-  GList *l;
++  GList *controllers, *l;
+ 
+   if (!priv->event_controllers)
+     return;
+@@ -4894,12 +4889,21 @@ gtk_widget_handle_crossing (GtkWidget             *widget,
+   if (crossing->new_descendent)
+     g_object_ref (crossing->new_descendent);
+ 
+-  for (l = priv->event_controllers; l; l = l->next)
++  controllers = g_list_copy_deep (priv->event_controllers, (GCopyFunc) g_object_ref, NULL);
++
++  for (l = controllers; l; l = l->next)
+     {
+       GtkEventController *controller = l->data;
++
++      /* Look for detached controllers */
++      if (gtk_event_controller_get_widget (controller) != widget)
++        continue;
++
+       gtk_event_controller_handle_crossing (controller, crossing, x, y);
+     }
+ 
++  g_list_free_full (controllers, g_object_unref);
++
+   if (crossing->old_target)
+     g_object_unref (crossing->old_target);
+   if (crossing->new_target)
+diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
+index c6aacf1d507f2a2eb7fb73ea0892d2153cc8837d..e500e73a899ad776bf34ba15edd69fbd56d5fc5e 100644
+--- a/testsuite/gtk/gestures.c
++++ b/testsuite/gtk/gestures.c
+@@ -1761,6 +1761,122 @@ test_press_in_text_view (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++remove_controller (GtkEventController *controller)
++{
++  gtk_widget_remove_controller (gtk_event_controller_get_widget (controller), controller);
++}
++
++static gboolean
++remove_other_controller (GtkEventController *controller,
++                         GdkEvent           *event,
++                         GtkEventController *other)
++{
++  remove_controller (other);
++
++  return GDK_EVENT_PROPAGATE;
++}
++
++static gboolean
++count_event (GtkEventController *controller,
++             GdkEvent           *event,
++             unsigned int       *count)
++{
++  (*count)++;
++
++  return GDK_EVENT_PROPAGATE;
++}
++
++static void
++test_remove_controller_event (void)
++{
++  GtkWidget *window, *image;
++  GtkEventController *controllers[3];
++  unsigned int counts[2] = { 0, };
++
++  window = gtk_window_new ();
++  if (gdk_display_get_default_seat (gtk_widget_get_display (window)) == NULL)
++    {
++      g_test_skip ("Display has no seat");
++      return;
++    }
++
++  image = gtk_image_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 400);
++  gtk_window_set_child (GTK_WINDOW (window), image);
++  show_toplevel (GTK_WINDOW (window));
++
++  /* The controller that was added last comes first */
++  for (gsize i = 0; i < G_N_ELEMENTS (controllers); i++)
++    {
++      controllers[i] = gtk_event_controller_legacy_new ();
++      gtk_widget_add_controller (image, controllers[i]);
++    }
++  point_update (&mouse_state, window, 200, 200);
++
++  g_signal_connect (controllers[0], "event", G_CALLBACK (count_event), &counts[0]);
++  g_signal_connect (controllers[1], "event", G_CALLBACK (count_event), &counts[1]);
++  g_signal_connect_object (controllers[2], "event", G_CALLBACK (remove_other_controller), controllers[1], 0);
++  point_press (&mouse_state, window, 1);
++  g_assert_cmpuint (counts[0], ==, 1);
++  g_assert_cmpuint (counts[1], ==, 0);
++
++  point_release (&mouse_state, 1);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++count_leave (GtkEventController *controller,
++             unsigned int       *count)
++{
++  (*count)++;
++}
++
++static void
++test_remove_controller_crossing (void)
++{
++  GtkWidget *window, *box, *first, *second;
++  GtkEventController *controller;
++  unsigned int count = 0;
++
++  window = gtk_window_new ();
++  if (gdk_display_get_default_seat (gtk_widget_get_display (window)) == NULL)
++    {
++      g_test_skip ("Display has no seat");
++      return;
++    }
++
++  first = gtk_image_new ();
++  second = gtk_image_new ();
++  box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_box_set_homogeneous (GTK_BOX (box), TRUE);
++  gtk_widget_set_hexpand (first, TRUE);
++  gtk_box_append (GTK_BOX (box), first);
++  gtk_box_append (GTK_BOX (box), second);
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 400);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  show_toplevel (GTK_WINDOW (window));
++
++  /* The controller that was added last comes first */
++  controller = gtk_event_controller_motion_new ();
++  g_signal_connect (controller, "leave", G_CALLBACK (count_leave), &count);
++  gtk_widget_add_controller (first, controller);
++  controller = gtk_event_controller_motion_new ();
++  g_signal_connect (controller, "leave", G_CALLBACK (remove_controller), NULL);
++  g_object_add_weak_pointer (G_OBJECT (controller), (gpointer *) &controller);
++  gtk_widget_add_controller (first, controller);
++
++  point_update (&mouse_state, window, 100, 200);
++  g_assert_nonnull (controller);
++  g_assert_cmpuint (count, ==, 0);
++  point_update (&mouse_state, window, 300, 200);
++  g_assert_null (controller);
++  g_assert_cmpuint (count, ==, 1);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1775,6 +1891,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/gestures/claim/early-capture", test_early_claim_capture);
+   g_test_add_func ("/gestures/claim/late-capture", test_late_claim_capture);
+   g_test_add_func ("/gestures/group", test_group);
++  g_test_add_func ("/gestures/remove-controller/event", test_remove_controller_event);
++  g_test_add_func ("/gestures/remove-controller/crossing", test_remove_controller_crossing);
+   g_test_add_func ("/gestures/drag/item-with-rubberband", test_drag_item_with_rubberband);
+   g_test_add_data_func ("/gestures/drag/in-window-handle/quick", GINT_TO_POINTER (TRUE), test_drag_in_window_handle);
+   g_test_add_data_func ("/gestures/drag/in-window-handle/slow", GINT_TO_POINTER (FALSE), test_drag_in_window_handle);

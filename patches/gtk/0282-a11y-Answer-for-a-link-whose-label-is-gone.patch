@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 12:04:10 +0100
+Subject: [PATCH] a11y: Answer for a link whose label is gone
+
+An assistive technology can still ask for the object of a link after its
+label went away. Answer with the null reference, as for other
+accessibles without a parent.
+
+Test included.
+
+Packet: gtk-a11y-link-without-label
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspihyperlink.c b/gtk/a11y/gtkatspihyperlink.c
+index c46ab82b44059c3f1498194ac9aedb7a5c1a75a9..d6103665a2201a30313b819c0a5c4e82cf98192a 100644
+--- a/gtk/a11y/gtkatspihyperlink.c
++++ b/gtk/a11y/gtkatspihyperlink.c
+@@ -28,6 +28,7 @@
+ #include "gtkaccessiblehypertextprivate.h"
+ #include "gtkatcontextprivate.h"
+ #include "gtkatspicontextprivate.h"
++#include "gtkatspiutilsprivate.h"
+ #include "gtkdebug.h"
+ 
+ #include <gio/gio.h>
+@@ -61,11 +62,20 @@ hyperlink_handle_method (GDBusConnection       *connection,
+       else
+         {
+           GtkAccessible *parent = gtk_accessible_get_accessible_parent (accessible);
+-          GtkATContext *parent_context = gtk_accessible_get_at_context (parent);
+-          GVariant *ref = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (parent_context));
++          GtkATContext *parent_context = NULL;
++          GVariant *ref;
++
++          if (parent != NULL)
++            parent_context = gtk_accessible_get_at_context (parent);
++
++          if (parent_context != NULL)
++            ref = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (parent_context));
++          else
++            ref = gtk_at_spi_null_ref ();
++
+           g_dbus_method_invocation_return_value (invocation, g_variant_new ("(@(so))", ref));
+-          g_object_unref (parent_context);
+-          g_object_unref (parent);
++          g_clear_object (&parent_context);
++          g_clear_object (&parent);
+         }
+     }
+   else if (g_strcmp0 (method_name, "GetURI") == 0)
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 2844b34a4d8d35cae8796f25ed572e118dbc1898..6fef6fb4dd98853296d7526c47b475e06bef9169 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -595,6 +595,57 @@ test_transient_child_at_index (gconstpointer data)
+   g_object_unref (widget);
+ }
+ 
++static void
++test_link_object (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *label;
++  GtkAccessibleHyperlink *link;
++  GtkATContext *context;
++  GVariant *reference, *reply;
++  const char *destination, *path;
++  char *label_destination, *label_path, *object_path;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  label = g_object_ref_sink (gtk_label_new (NULL));
++  gtk_label_set_markup (GTK_LABEL (label), "<a href=\"https://www.gtk.org\">GTK</a>");
++  get_reference (label, &label_destination, &label_path);
++  link = g_object_ref (gtk_accessible_hypertext_get_link (GTK_ACCESSIBLE_HYPERTEXT (label), 0));
++  context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (link));
++  gtk_at_context_realize (context);
++  reference = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (context));
++  g_variant_get (reference, "(&s&o)", &destination, &path);
++
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Hyperlink", "GetObject",
++                            g_variant_new ("(i)", 0));
++  g_variant_get (reply, "((so))", NULL, &object_path);
++  g_assert_cmpstr (object_path, ==, label_path);
++  g_free (object_path);
++  g_variant_unref (reply);
++
++  /* The link outlives its label */
++  g_object_unref (label);
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Hyperlink", "GetObject",
++                            g_variant_new ("(i)", 0));
++  g_variant_get (reply, "((so))", NULL, &object_path);
++  g_assert_cmpstr (object_path, ==, "/org/a11y/atspi/null");
++  g_free (object_path);
++  g_variant_unref (reply);
++
++  g_variant_unref (reference);
++  g_object_unref (context);
++  g_object_unref (link);
++  g_free (label_destination);
++  g_free (label_path);
++}
++
+ /* An application that drops an accessible may give NULL for its context and
+  * its parent while GTK still has it.
+  */
+@@ -734,6 +785,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/cache-lifetime", &bus, test_cache_lifetime);
+   g_test_add_data_func ("/a11y/atspi/transient-child", &bus, test_transient_child);
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-index", &bus, test_transient_child_at_index);
++  g_test_add_data_func ("/a11y/atspi/link-object", &bus, test_link_object);
+   g_test_add_data_func ("/a11y/atspi/dropped-accessible", &bus, test_dropped_accessible);
+   result = g_test_run ();
+ 

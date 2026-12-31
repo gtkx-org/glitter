@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Thu, 31 Dec 2026 14:26:39 +0100
+Subject: [PATCH] combo-row: Follow only the selection of the current model
+
+A handler of notify::selected can replace the model of the row. The row then
+announces its selected item once, and no longer follows the selection of the
+model before.
+
+Test included.
+
+Packet: adw-combo-row-replace-model-in-handler
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-combo-row.c b/src/adw-combo-row.c
+index 9c814cddbf18d2af32ef099af9636d1b427a010b..162cdb1fdd60b8efccf654a91a92c6713b2cf3ad 100644
+--- a/src/adw-combo-row.c
++++ b/src/adw-combo-row.c
+@@ -889,16 +889,16 @@ adw_combo_row_set_model (AdwComboRow *self,
+   if (!g_set_object (&priv->model, model))
+     return;
+ 
++  if (priv->selection) {
++    g_signal_handlers_disconnect_by_func (priv->selection, selection_changed, self);
++    g_signal_handlers_disconnect_by_func (priv->selection, selection_item_changed, self);
++    g_signal_handlers_disconnect_by_func (priv->selection, model_changed, self);
++  }
++
+   if (model == NULL) {
+     gtk_list_view_set_model (priv->list, NULL);
+     gtk_list_view_set_model (priv->current, NULL);
+ 
+-    if (priv->selection) {
+-      g_signal_handlers_disconnect_by_func (priv->selection, selection_changed, self);
+-      g_signal_handlers_disconnect_by_func (priv->selection, selection_item_changed, self);
+-      g_signal_handlers_disconnect_by_func (priv->selection, model_changed, self);
+-    }
+-
+     g_clear_object (&priv->selection);
+     g_clear_object (&priv->popup_selection);
+     g_clear_object (&priv->current_selection);
+diff --git a/tests/test-combo-row.c b/tests/test-combo-row.c
+index c69d4746a0b8075340937f12daa78970101014bf..a165ab6d2decf12fb3a57a7f2f9f259b3d2916b0 100644
+--- a/tests/test-combo-row.c
++++ b/tests/test-combo-row.c
+@@ -253,6 +253,71 @@ test_adw_combo_row_keep_default_factory (void)
+   g_object_unref (model);
+ }
+ 
++static void
++replace_model (AdwComboRow *row,
++               GParamSpec  *pspec,
++               GListModel  *model)
++{
++  adw_combo_row_set_model (row, model);
++}
++
++static void
++replace_model_and_unref (AdwComboRow *row,
++                         GParamSpec  *pspec,
++                         GListModel  *model)
++{
++  g_signal_handlers_disconnect_by_func (row, replace_model_and_unref, model);
++  adw_combo_row_set_model (row, model);
++  g_object_unref (row);
++}
++
++static GtkWidget *
++create_row (void)
++{
++  const char *items[] = { "one", "two", "three", NULL };
++  GtkStringList *model = gtk_string_list_new (items);
++  GtkWidget *row = g_object_ref_sink (adw_combo_row_new ());
++
++  adw_combo_row_set_model (ADW_COMBO_ROW (row), G_LIST_MODEL (model));
++  g_object_unref (model);
++
++  return row;
++}
++
++static void
++test_adw_combo_row_replace_model (void)
++{
++  const char *items[] = { "four", "five", NULL };
++  GListModel *model = G_LIST_MODEL (gtk_string_list_new (items));
++  GtkWidget *row = create_row ();
++  int n_items_notified = 0;
++
++  g_signal_connect (row, "notify::selected", G_CALLBACK (replace_model), model);
++  g_signal_connect_swapped (row, "notify::selected-item", G_CALLBACK (increment), &n_items_notified);
++  adw_combo_row_set_selected (ADW_COMBO_ROW (row), 2);
++  g_assert_true (adw_combo_row_get_model (ADW_COMBO_ROW (row)) == model);
++  g_assert_cmpuint (adw_combo_row_get_selected (ADW_COMBO_ROW (row)), ==, 0);
++  g_assert_cmpint (n_items_notified, ==, 1);
++
++  g_assert_finalize_object (row);
++  g_assert_finalize_object (model);
++}
++
++static void
++test_adw_combo_row_replace_model_dropped (void)
++{
++  const char *items[] = { "four", "five", NULL };
++  GListModel *model = G_LIST_MODEL (gtk_string_list_new (items));
++  GtkWidget *row = create_row ();
++
++  g_object_add_weak_pointer (G_OBJECT (row), (gpointer *) &row);
++  g_signal_connect (row, "notify::selected", G_CALLBACK (replace_model_and_unref), model);
++  adw_combo_row_set_selected (ADW_COMBO_ROW (row), 2);
++  g_assert_null (row);
++
++  g_assert_finalize_object (model);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -264,6 +329,8 @@ main (int   argc,
+   g_test_add_func("/Adwaita/ComboRow/selected", test_adw_combo_row_selected);
+   g_test_add_func("/Adwaita/ComboRow/use_subtitle", test_adw_combo_row_use_subtitle);
+   g_test_add_func ("/Adwaita/ComboRow/keep_default_factory", test_adw_combo_row_keep_default_factory);
++  g_test_add_func ("/Adwaita/ComboRow/replace_model", test_adw_combo_row_replace_model);
++  g_test_add_func ("/Adwaita/ComboRow/replace_model_dropped", test_adw_combo_row_replace_model_dropped);
+   g_test_add_data_func ("/Adwaita/ComboRow/focus_selected", GINT_TO_POINTER (FALSE), test_adw_combo_row_focus_selected);
+   g_test_add_data_func ("/Adwaita/ComboRow/focus_selected_search", GINT_TO_POINTER (TRUE), test_adw_combo_row_focus_selected);
+   g_test_add_func ("/Adwaita/ComboRow/search", test_adw_combo_row_search);
