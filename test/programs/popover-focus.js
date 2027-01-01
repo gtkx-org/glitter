@@ -74,8 +74,9 @@ const closeWithoutKeyboard = async () => {
     const activeChanges = [];
     const handler = window.connect("notify::is-active", () => activeChanges.push(window.is_active));
     popover.popup();
-    // Mutter closes the popover right away, because no event in the window came before it
-    await until(() => activeChanges.length > 0 && !popover.get_mapped(), "the popover opens and closes");
+    await until(() => activeChanges.length > 0, "the window becomes active");
+    popover.popdown();
+    await until(() => !popover.get_mapped(), "the popover closes");
     await drawFrames(window);
     window.disconnect(handler);
     popover.unparent();

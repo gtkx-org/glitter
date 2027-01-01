@@ -1,0 +1,433 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 04:11:16 +0100
+Subject: [PATCH] gpu: Draw component transfers with tables of any length
+
+The shader had room for 32 table values, for all channels together. The
+values after them were read as 0, so most colors came out wrong.
+
+Upload the tables as an image and read the values from that. The shader
+now looks up the entry for a color directly and no longer searches for
+it, which would be slow in a long table.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3604
+Packet: gtk-component-transfer-long-tables
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
+index b129936bc586732599430bfd6c51846ae6f38d41..67e1338c4b4efe42821fa37757c8bc3758bbbdb9 100644
+--- a/gsk/gpu/gskgpunodeprocessor.c
++++ b/gsk/gpu/gskgpunodeprocessor.c
+@@ -3795,8 +3795,7 @@ gsk_gpu_node_processor_add_color_matrix_node (GskGpuNodeProcessor *self,
+ static void
+ copy_component_transfer (const GskComponentTransfer *transfer,
+                          float                       params[4],
+-                         float                       table[32],
+-                         guint                      *n)
++                         GArray                     *tables)
+ {
+   params[0] = transfer->kind;
+   switch (transfer->kind)
+@@ -3817,31 +3816,54 @@ copy_component_transfer (const GskComponentTransfer *transfer,
+       break;
+     case GSK_COMPONENT_TRANSFER_DISCRETE:
+     case GSK_COMPONENT_TRANSFER_TABLE:
+-      if (*n + transfer->table.n >= 32)
+-        g_warning ("tables too big in component transfer");
+       params[1] = transfer->table.n;
+-      params[2] = *n;
+-      for (guint i = 0; i < transfer->table.n && *n + i < 32; i++)
+-        table[*n + i] = transfer->table.values[i];
+-      *n += transfer->table.n;
++      params[2] = tables->len;
++      g_array_append_vals (tables, transfer->table.values, transfer->table.n);
+       break;
+     default:
+       g_assert_not_reached ();
+     }
+ }
+ 
++/* Packs 4 values into each pixel, and continues long tables in the next row */
++static GskGpuImage *
++gsk_gpu_node_processor_upload_tables (GskGpuNodeProcessor *self,
++                                      GArray              *tables)
++{
++  GskGpuImage *image;
++  GdkTexture *texture;
++  GBytes *bytes;
++  gsize n_pixels, width, height;
++
++  n_pixels = (tables->len + 3) / 4;
++  width = MIN (n_pixels, 1024);
++  height = (n_pixels + width - 1) / width;
++  g_array_set_size (tables, 4 * width * height);
++
++  bytes = g_bytes_new (tables->data, tables->len * sizeof (float));
++  texture = gdk_memory_texture_new (width, height,
++                                    GDK_MEMORY_R32G32B32A32_FLOAT_PREMULTIPLIED,
++                                    bytes,
++                                    4 * sizeof (float) * width);
++  image = gsk_gpu_upload_texture_op_try (self->frame, FALSE, 0, GSK_SCALING_FILTER_NEAREST, texture);
++
++  g_object_unref (texture);
++  g_bytes_unref (bytes);
++
++  return image;
++}
++
+ static void
+ gsk_gpu_node_processor_add_component_transfer_node (GskGpuNodeProcessor *self,
+                                                     GskRenderNode       *node)
+ {
+-  GskGpuImage *image;
++  GskGpuImage *image, *tables_image;
+   GskRenderNode *child;
+   graphene_rect_t tex_rect;
+   float params[4];
+   graphene_vec4_t params_vec[4];
+-  float table[32];
+-  graphene_vec4_t table_vec[8];
+-  guint i, n;
++  GArray *tables;
++  guint i;
+ 
+   child = gsk_component_transfer_node_get_child (node);
+ 
+@@ -3854,18 +3876,26 @@ gsk_gpu_node_processor_add_component_transfer_node (GskGpuNodeProcessor *self,
+   if (image == NULL)
+     return;
+ 
+-  n = 0;
++  tables = g_array_new (FALSE, TRUE, sizeof (float));
+   for (i = 0; i < 4; i++)
+     {
+       copy_component_transfer (gsk_component_transfer_node_get_transfer (node, i),
+                                params,
+-                               table,
+-                               &n);
++                               tables);
+       graphene_vec4_init_from_float (&params_vec[i], params);
+     }
+-  for (i = 0; i < 8; i++)
++
++  /* The shader doesn't look at the second image without tables */
++  if (tables->len > 0)
++    tables_image = gsk_gpu_node_processor_upload_tables (self, tables);
++  else
++    tables_image = g_object_ref (image);
++  g_array_unref (tables);
++
++  if (tables_image == NULL)
+     {
+-      graphene_vec4_init_from_float (&table_vec[i], &table[4 * i]);
++      g_object_unref (image);
++      return;
+     }
+ 
+   gsk_gpu_component_transfer_op (self->frame,
+@@ -3876,21 +3906,16 @@ gsk_gpu_node_processor_add_component_transfer_node (GskGpuNodeProcessor *self,
+                                  &self->offset,
+                                  image,
+                                  GSK_GPU_SAMPLER_DEFAULT,
++                                 tables_image,
++                                 GSK_GPU_SAMPLER_NEAREST,
+                                  &params_vec[0],
+                                  &params_vec[1],
+                                  &params_vec[2],
+                                  &params_vec[3],
+-                                 &table_vec[0],
+-                                 &table_vec[1],
+-                                 &table_vec[2],
+-                                 &table_vec[3],
+-                                 &table_vec[4],
+-                                 &table_vec[5],
+-                                 &table_vec[6],
+-                                 &table_vec[7],
+                                  &node->bounds,
+                                  &tex_rect);
+ 
++  g_object_unref (tables_image);
+   g_object_unref (image);
+ }
+ 
+diff --git a/gsk/gpu/shaders/gskgpucomponenttransfer.glsl b/gsk/gpu/shaders/gskgpucomponenttransfer.glsl
+index 742615ff2eddcccef0e22f60194d308332ebaa2b..f313c254e06dbfbe4b3dd2ee83fb414fc31211b0 100644
+--- a/gsk/gpu/shaders/gskgpucomponenttransfer.glsl
++++ b/gsk/gpu/shaders/gskgpucomponenttransfer.glsl
+@@ -1,5 +1,5 @@
+ #ifdef GSK_PREAMBLE
+-textures = 1;
++textures = 2;
+ var_name = "gsk_gpu_component_transfer";
+ struct_name = "GskGpuComponentTransfer";
+ acs_equals_ccs = false;
+@@ -8,14 +8,6 @@ graphene_vec4_t params_r;
+ graphene_vec4_t params_g;
+ graphene_vec4_t params_b;
+ graphene_vec4_t params_a;
+-graphene_vec4_t table0;
+-graphene_vec4_t table1;
+-graphene_vec4_t table2;
+-graphene_vec4_t table3;
+-graphene_vec4_t table4;
+-graphene_vec4_t table5;
+-graphene_vec4_t table6;
+-graphene_vec4_t table7;
+ 
+ graphene_rect_t rect;
+ graphene_rect_t tex_rect;
+@@ -37,18 +29,10 @@ PASS_FLAT(0) vec4 _params_r;
+ PASS_FLAT(1) vec4 _params_g;
+ PASS_FLAT(2) vec4 _params_b;
+ PASS_FLAT(3) vec4 _params_a;
+-PASS_FLAT(4) vec4 _table0;
+-PASS_FLAT(5) vec4 _table1;
+-PASS_FLAT(6) vec4 _table2;
+-PASS_FLAT(7) vec4 _table3;
+-PASS_FLAT(8) vec4 _table4;
+-PASS_FLAT(9) vec4 _table5;
+-PASS_FLAT(10) vec4 _table6;
+-PASS_FLAT(11) vec4 _table7;
+-PASS(12) vec2 _pos;
+-PASS_FLAT(13) Rect _rect;
+-PASS(14) vec2 _tex_coord;
+-PASS_FLAT(15) float _opacity;
++PASS(4) vec2 _pos;
++PASS_FLAT(5) Rect _rect;
++PASS(6) vec2 _tex_coord;
++PASS_FLAT(7) float _opacity;
+ 
+ 
+ #ifdef GSK_VERTEX_SHADER
+@@ -68,14 +52,6 @@ run (out vec2 pos)
+   _params_g = in_params_g;
+   _params_b = in_params_b;
+   _params_a = in_params_a;
+-  _table0 = in_table0;
+-  _table1 = in_table1;
+-  _table2 = in_table2;
+-  _table3 = in_table3;
+-  _table4 = in_table4;
+-  _table5 = in_table5;
+-  _table6 = in_table6;
+-  _table7 = in_table7;
+ }
+ 
+ #endif
+@@ -87,23 +63,10 @@ run (out vec2 pos)
+ float
+ get_table_value (uint k)
+ {
+-  if (k < 4u)
+-    return _table0[k];
+-  else if (k < 8u)
+-    return _table1[k-4u];
+-  else if (k < 12u)
+-    return _table2[k-8u];
+-  else if (k < 16u)
+-    return _table3[k-12u];
+-  else if (k < 20u)
+-    return _table4[k-16u];
+-  else if (k < 24u)
+-    return _table5[k-20u];
+-  else if (k < 28u)
+-    return _table6[k-24u];
+-  else if (k < 32u)
+-    return _table7[k-28u];
+-  return 0.;
++  uint width = uint (textureSize (GSK_TEXTURE1, 0).x);
++  uint texel = k / 4u;
++
++  return texelFetch (GSK_TEXTURE1, ivec2 (texel % width, texel / width), 0)[k % 4u];
+ }
+ 
+ float
+@@ -150,29 +113,18 @@ apply_component_transfer (uint coord, float c)
+     {
+       float n = get_param(coord, 1u);
+       uint base = uint(get_param(coord, 2u));
+-      uint k;
+-      for (k = 0u; float(k) < n; k++)
+-        {
+-          if (float(k) <= c*n && c*n < float(k+1u))
+-            return get_table_value (base + k);
+-        }
+-      return get_table_value (base + k - 1u);
++      uint k = uint(clamp(c * n, 0., n - 1.));
++      return get_table_value (base + k);
+     }
+   else if (kind == GSK_COMPONENT_TRANSFER_TABLE)
+     {
+       float n = get_param(coord, 1u) - 1.;
+       uint base = uint(get_param(coord, 2u));
+-      uint k;
+-      for (k = 0u; float(k) < n; k++)
+-        {
+-          if (float(k) <= c*n && c*n < float(k+1u))
+-            {
+-              float vk = get_table_value (base + k);
+-              float vk2 = get_table_value (base + k + 1u);
+-              return vk + (c - float(k) / n) * n * (vk2 - vk);
+-            }
+-        }
+-      return get_table_value (base + k);
++      float pos = clamp(c * n, 0., n);
++      uint k = uint(pos);
++      float vk = get_table_value (base + k);
++      float vk2 = get_table_value (base + min(k + 1u, uint(n)));
++      return mix(vk, vk2, pos - float(k));
+     }
+ }
+ 
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index 3a6d26dfde3837f14d6f7d25bebca544e2b3bcbe..f6b255b22b29712cc28b3c8b5192cc37eed9ffad 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -323,6 +323,135 @@ test_container_disjoint (void)
+   gsk_render_node_unref (nodes[1]);
+ }
+ 
++static GskRenderNode *
++parse_node (const char *string)
++{
++  GskRenderNode *node;
++  GBytes *bytes;
++
++  bytes = g_bytes_new_static (string, strlen (string));
++  node = gsk_render_node_deserialize (bytes, NULL, NULL);
++  g_assert_nonnull (node);
++  g_bytes_unref (bytes);
++
++  return node;
++}
++
++static GBytes *
++render_to_bytes (GskRenderer           *renderer,
++                 GskRenderNode         *node,
++                 const graphene_rect_t *viewport)
++{
++  GdkTextureDownloader *downloader;
++  GdkTexture *texture;
++  GBytes *bytes;
++  gsize stride;
++
++  texture = gsk_renderer_render_texture (renderer, node, viewport);
++  downloader = gdk_texture_downloader_new (texture);
++  bytes = gdk_texture_downloader_download_bytes (downloader, &stride);
++
++  gdk_texture_downloader_free (downloader);
++  g_object_unref (texture);
++
++  return bytes;
++}
++
++static void
++assert_looks_like (GskRenderer *renderer,
++                   const char  *string,
++                   const char  *expected_string)
++{
++  GskRenderNode *node, *expected_node;
++  GBytes *bytes, *expected_bytes;
++  const guchar *data, *expected;
++  graphene_rect_t bounds;
++  gsize size, expected_size;
++
++  node = parse_node (string);
++  expected_node = parse_node (expected_string);
++  gsk_render_node_get_bounds (expected_node, &bounds);
++
++  bytes = render_to_bytes (renderer, node, &bounds);
++  expected_bytes = render_to_bytes (renderer, expected_node, &bounds);
++  data = g_bytes_get_data (bytes, &size);
++  expected = g_bytes_get_data (expected_bytes, &expected_size);
++
++  g_assert_cmpuint (size, ==, expected_size);
++  for (gsize i = 0; i < size; i++)
++    g_assert_cmpint (ABS (data[i] - expected[i]), <=, 2);
++
++  g_bytes_unref (bytes);
++  g_bytes_unref (expected_bytes);
++  gsk_render_node_unref (node);
++  gsk_render_node_unref (expected_node);
++}
++
++typedef struct
++{
++  const char *name;
++  GskRenderer * (* create_func) (void);
++  const char *node;
++  const char *expected;
++} LooksLikeTest;
++
++static void
++test_looks_like (gconstpointer data)
++{
++  const LooksLikeTest *test = data;
++  GskRenderer *renderer;
++  GError *error = NULL;
++
++  renderer = test->create_func ();
++  if (!gsk_renderer_realize_for_display (renderer, gdk_display_get_default (), &error))
++    {
++      g_test_skip_printf ("%s not available: %s", G_OBJECT_TYPE_NAME (renderer), error->message);
++      g_clear_error (&error);
++      g_object_unref (renderer);
++      return;
++    }
++
++  assert_looks_like (renderer, test->node, test->expected);
++
++  gsk_renderer_unrealize (renderer);
++  g_object_unref (renderer);
++}
++
++#define TABLES_NODE \
++  "component-transfer {" \
++  "  child: container {" \
++  "    color { bounds: 0 0 10 20; color: #000; }" \
++  "    color { bounds: 10 0 10 20; color: #111; }" \
++  "    color { bounds: 20 0 10 20; color: #555; }" \
++  "    color { bounds: 30 0 10 20; color: #666; }" \
++  "    color { bounds: 40 0 10 20; color: #aaa; }" \
++  "    color { bounds: 50 0 10 20; color: #bbb; }" \
++  "    color { bounds: 60 0 10 20; color: #eee; }" \
++  "    color { bounds: 70 0 10 20; color: #fff; }" \
++  "  }" \
++  "  red: table(1, 0.93333, 0.86667, 0.8, 0.73333, 0.66667, 0.6, 0.53333," \
++  "             0.46667, 0.4, 0.33333, 0.26667, 0.2, 0.13333, 0.06667, 0);" \
++  "  green: discrete(0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1);" \
++  "  blue: table(0, 0.13333, 0.26667, 0.4, 0.53333, 0.66667, 0.8, 0.93333," \
++  "              1, 1, 1, 1, 1, 1, 1, 1);" \
++  "}"
++
++#define TABLES_EXPECTED \
++  "color { bounds: 0 0 10 20; color: #f00; }" \
++  "color { bounds: 10 0 10 20; color: #ef2; }" \
++  "color { bounds: 20 0 10 20; color: #afa; }" \
++  "color { bounds: 30 0 10 20; color: #90c; }" \
++  "color { bounds: 40 0 10 20; color: #50f; }" \
++  "color { bounds: 50 0 10 20; color: #4ff; }" \
++  "color { bounds: 60 0 10 20; color: #10f; }" \
++  "color { bounds: 70 0 10 20; color: #0ff; }"
++
++static const LooksLikeTest looks_like_tests[] = {
++  { "/rendernode/component-transfer/tables/cairo", gsk_cairo_renderer_new, TABLES_NODE, TABLES_EXPECTED },
++  { "/rendernode/component-transfer/tables/gl", gsk_gl_renderer_new, TABLES_NODE, TABLES_EXPECTED },
++  { "/rendernode/component-transfer/tables/vulkan", gsk_vulkan_renderer_new, TABLES_NODE, TABLES_EXPECTED },
++};
++
+ static void
+ test_renderer (GskRenderer *renderer)
+ {
+@@ -505,6 +634,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/rendernode/conic-gradient/interpolation", test_conic_gradient_interpolation);
+   g_test_add_func ("/rendernode/conic-gradient/color-state", test_conic_gradient_color_state);
+   g_test_add_func ("/rendernode/container/disjoint", test_container_disjoint);
++  for (gsize i = 0; i < G_N_ELEMENTS (looks_like_tests); i++)
++    g_test_add_data_func (looks_like_tests[i].name, &looks_like_tests[i], test_looks_like);
+   g_test_add_func ("/renderer/cairo", test_cairo_renderer);
+   g_test_add_func ("/renderer/gl", test_gl_renderer);
+   g_test_add_func ("/renderer/vulkan", test_vulkan_renderer);

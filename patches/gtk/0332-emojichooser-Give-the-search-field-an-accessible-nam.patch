@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:41:06 +0100
+Subject: [PATCH] emojichooser: Give the search field an accessible name
+
+The search field takes the focus when the chooser opens, and a screen
+reader only said that it is an entry.
+
+Label it like the search field of the file chooser.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3901
+Packet: gtk-emoji-chooser-search-name
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/ui/gtkemojichooser.ui b/gtk/ui/gtkemojichooser.ui
+index 2ec5691ad5a6e4be120f71e69564a8faa0b5ba01..a535e73f276356283028450d0f9d18f4aeffdde1 100644
+--- a/gtk/ui/gtkemojichooser.ui
++++ b/gtk/ui/gtkemojichooser.ui
+@@ -14,6 +14,9 @@
+             </style>
+             <child>
+               <object class="GtkSearchEntry" id="search_entry">
++                <accessibility>
++                  <property name="label" translatable="yes">Search</property>
++                </accessibility>
+                 <property name="hexpand">1</property>
+                 <signal name="search-changed" handler="search_changed"/>
+                 <signal name="stop-search" handler="stop_search"/>
+diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
+index fc00412e3fd34a24a04374e37b10847d25b6b72b..5e5878b677574fb3c1b48b7ee9836d4c29acf372 100644
+--- a/testsuite/a11y/names.c
++++ b/testsuite/a11y/names.c
+@@ -777,6 +777,49 @@ test_name_frame_child_relation (void)
+   g_object_unref (label);
+ }
+ 
++static GtkWidget *
++find_child (GtkWidget *widget,
++            GType      type)
++{
++  GtkWidget *child, *res;
++
++  if (G_TYPE_CHECK_INSTANCE_TYPE (widget, type))
++    return widget;
++
++  for (child = gtk_widget_get_first_child (widget);
++       child;
++       child = gtk_widget_get_next_sibling (child))
++    {
++      res = find_child (child, type);
++      if (res)
++        return res;
++    }
++
++  return NULL;
++}
++
++static void
++test_name_emoji_chooser (void)
++{
++  GtkWidget *window, *button, *chooser;
++  char *name;
++
++  chooser = gtk_emoji_chooser_new ();
++  button = gtk_menu_button_new ();
++  gtk_menu_button_set_popover (GTK_MENU_BUTTON (button), chooser);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), button);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_popover_popup (GTK_POPOVER (chooser));
++
++  name = get_name (find_child (chooser, GTK_TYPE_SEARCH_ENTRY));
++  g_assert_cmpstr (name, ==, "Search");
++  g_free (name);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ setup_cell (GtkSignalListItemFactory *factory,
+             GtkListItem              *item)
+@@ -931,6 +974,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/name/expander", test_name_expander);
+   g_test_add_func ("/a11y/name/frame-child", test_name_frame_child);
+   g_test_add_func ("/a11y/name/frame-child-relation", test_name_frame_child_relation);
++  g_test_add_func ("/a11y/name/emoji-chooser", test_name_emoji_chooser);
+   g_test_add_func ("/a11y/name/columnview-cell", test_name_columnview_cell);
+   g_test_add_func ("/a11y/name/hidden-text", test_name_hidden_text);
+ 

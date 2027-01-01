@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:41:42 +0100
+Subject: [PATCH] a11y: Clear a platform state of a link that is not set
+
+gtk_accessible_hyperlink_set_platform_state() inverted the state instead
+of clearing it, so a link whose focused state was cleared twice was
+reported as focused.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3683
+Packet: gtk-label-link-focus
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkaccessiblehypertext.c b/gtk/gtkaccessiblehypertext.c
+index 0e60888dd94f70252ba5a10ea107f6c978d33831..bfdd09e054cc0681605decce0bf3154355c720ff 100644
+--- a/gtk/gtkaccessiblehypertext.c
++++ b/gtk/gtkaccessiblehypertext.c
+@@ -335,10 +335,17 @@ gtk_accessible_hyperlink_set_platform_state (GtkAccessibleHyperlink     *self,
+                                              GtkAccessiblePlatformState  state,
+                                              gboolean                    enabled)
+ {
++  unsigned int platform_state = self->platform_state;
++
+   if (enabled)
+-    self->platform_state |= 1 << state;
++    platform_state |= 1 << state;
+   else
+-    self->platform_state ^= 1 << state;
++    platform_state &= ~(1 << state);
++
++  if (self->platform_state == platform_state)
++    return;
++
++  self->platform_state = platform_state;
+ 
+   gtk_accessible_update_platform_state (GTK_ACCESSIBLE (self), state);
+ }
+diff --git a/testsuite/a11y/accessible.c b/testsuite/a11y/accessible.c
+index ddcc4e63d47452a580831dd1221b63c50ff3200f..d2280de4630d890961984b53149ec8e9edc3ab02 100644
+--- a/testsuite/a11y/accessible.c
++++ b/testsuite/a11y/accessible.c
+@@ -644,6 +644,33 @@ test_context_outlives_accessible (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_hyperlink_platform_state (void)
++{
++  GtkWidget *label = g_object_ref_sink (gtk_label_new ("GTK"));
++  GtkAccessibleTextRange bounds = { 0, 3 };
++  GtkAccessibleHyperlink *link;
++
++  link = gtk_accessible_hyperlink_new (GTK_ACCESSIBLE_HYPERTEXT (label), 0,
++                                       "https://www.gtk.org", &bounds);
++
++  gtk_accessible_hyperlink_set_platform_state (link, GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED, FALSE);
++  g_assert_false (gtk_accessible_get_platform_state (GTK_ACCESSIBLE (link),
++                                                     GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED));
++
++  gtk_accessible_hyperlink_set_platform_state (link, GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED, TRUE);
++  gtk_accessible_hyperlink_set_platform_state (link, GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED, TRUE);
++  g_assert_true (gtk_accessible_get_platform_state (GTK_ACCESSIBLE (link),
++                                                    GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED));
++
++  gtk_accessible_hyperlink_set_platform_state (link, GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED, FALSE);
++  g_assert_false (gtk_accessible_get_platform_state (GTK_ACCESSIBLE (link),
++                                                     GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED));
++
++  g_object_unref (link);
++  g_object_unref (label);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -703,6 +730,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/relation/set-size", GUINT_TO_POINTER (GTK_ACCESSIBLE_RELATION_SET_SIZE), test_int_relation);
+ 
+   g_test_add_func ("/a11y/context/outlives-accessible", test_context_outlives_accessible);
++  g_test_add_func ("/a11y/accessible/hyperlink-platform-state", test_hyperlink_platform_state);
+ 
+   return g_test_run ();
+ }

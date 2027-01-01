@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:40:43 +0100
+Subject: [PATCH] frame: Keep the relation that names the child
+
+A frame without a label removed the labelled-by relation of its child.
+A toggle button, a drop-down and an entry with a mnemonic label lost
+their names when they were put in such a frame. A frame with a label
+replaced the relation, so a button in it lost its own text.
+
+Keep a relation that names the child. The frame still labels the child
+when there is none, or when it is a drop-down that is only labelled by
+its selected item. It removes this label again when it loses the label or
+the child, and the drop-down gets its item back.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4126
+Packet: gtk-frame-child-relation
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkframe.c b/gtk/gtkframe.c
+index 30a8fa6d3d67bd5f8c7d20c37fe27055c2ee76c9..b8c2a18f557a3f2c7d1f4da304fa2153c8cccde3 100644
+--- a/gtk/gtkframe.c
++++ b/gtk/gtkframe.c
+@@ -24,6 +24,8 @@
+ 
+ #include "config.h"
+ #include <string.h>
++#include "gtkaccessibleprivate.h"
++#include "gtkdropdown.h"
+ #include "gtkframe.h"
+ #include "gtklabel.h"
+ #include "gtkprivate.h"
+@@ -386,21 +388,25 @@ gtk_frame_get_label (GtkFrame *frame)
+     return NULL;
+ }
+ 
++/* Call this before the label widget changes */
+ static void
+-update_accessible_relation (GtkFrame *frame)
++update_accessible_relation (GtkFrame  *frame,
++                            GtkWidget *old_label,
++                            GtkWidget *label)
+ {
+   GtkFramePrivate *priv = gtk_frame_get_instance_private (frame);
++  GtkWidget *own_label = NULL;
+ 
+   if (!priv->child)
+     return;
+ 
+-  if (priv->label_widget)
+-    gtk_accessible_update_relation (GTK_ACCESSIBLE (priv->child),
+-                                    GTK_ACCESSIBLE_RELATION_LABELLED_BY, priv->label_widget, NULL,
+-                                    -1);
+-  else
+-    gtk_accessible_reset_relation (GTK_ACCESSIBLE (priv->child),
+-                                   GTK_ACCESSIBLE_RELATION_LABELLED_BY);
++  /* The item that labels a drop-down is its value, and not what it is for */
++  if (GTK_IS_DROP_DOWN (priv->child))
++    own_label = GTK_WIDGET (gtk_widget_get_template_child (priv->child, GTK_TYPE_DROP_DOWN, "button_item"));
++
++  gtk_accessible_replace_default_label (GTK_ACCESSIBLE (priv->child),
++                                        old_label ? old_label : own_label,
++                                        label ? label : own_label);
+ }
+ 
+ /**
+@@ -425,6 +431,8 @@ gtk_frame_set_label_widget (GtkFrame  *frame,
+   if (priv->label_widget == label_widget)
+     return;
+ 
++  update_accessible_relation (frame, priv->label_widget, label_widget);
++
+   if (priv->label_widget)
+     gtk_widget_unparent (priv->label_widget);
+ 
+@@ -436,8 +444,6 @@ gtk_frame_set_label_widget (GtkFrame  *frame,
+       gtk_widget_set_parent (label_widget, GTK_WIDGET (frame));
+     }
+ 
+-  update_accessible_relation (frame);
+-
+   g_object_freeze_notify (G_OBJECT (frame));
+   g_object_notify_by_pspec (G_OBJECT (frame), frame_props[PROP_LABEL_WIDGET]);
+   g_object_notify_by_pspec (G_OBJECT (frame),  frame_props[PROP_LABEL]);
+@@ -685,16 +691,16 @@ gtk_frame_set_child (GtkFrame  *frame,
+   if (priv->child == child)
+     return;
+ 
++  update_accessible_relation (frame, priv->label_widget, NULL);
+   g_clear_pointer (&priv->child, gtk_widget_unparent);
+ 
+   if (child)
+     {
+       priv->child = child;
+       gtk_widget_set_parent (child, GTK_WIDGET (frame));
++      update_accessible_relation (frame, NULL, priv->label_widget);
+     }
+ 
+-  update_accessible_relation (frame);
+-
+   g_object_notify_by_pspec (G_OBJECT (frame), frame_props[PROP_CHILD]);
+ }
+ 
+diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
+index dd2947ff6e17f1c2908590706408edf282f8fc00..fc00412e3fd34a24a04374e37b10847d25b6b72b 100644
+--- a/testsuite/a11y/names.c
++++ b/testsuite/a11y/names.c
+@@ -708,6 +708,75 @@ test_name_frame_child (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++check_name_in_frame (GtkWidget  *child,
++                     const char *name_in_frame,
++                     const char *name_in_labelled_frame)
++{
++  GtkWidget *window, *frame;
++  char *name;
++
++  frame = gtk_frame_new (NULL);
++  gtk_frame_set_child (GTK_FRAME (frame), child);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), frame);
++  gtk_window_present (GTK_WINDOW (window));
++
++  name = get_name (child);
++  g_assert_cmpstr (name, ==, name_in_frame);
++  g_free (name);
++
++  gtk_frame_set_label (GTK_FRAME (frame), "old");
++  gtk_frame_set_label (GTK_FRAME (frame), "frame");
++
++  name = get_name (child);
++  g_assert_cmpstr (name, ==, name_in_labelled_frame);
++  g_free (name);
++
++  gtk_frame_set_label (GTK_FRAME (frame), NULL);
++
++  name = get_name (child);
++  g_assert_cmpstr (name, ==, name_in_frame);
++  g_free (name);
++
++  gtk_frame_set_label (GTK_FRAME (frame), "frame");
++  g_object_ref (child);
++  gtk_frame_set_child (GTK_FRAME (frame), NULL);
++  gtk_window_set_child (GTK_WINDOW (window), child);
++  g_object_unref (child);
++
++  name = get_name (child);
++  g_assert_cmpstr (name, ==, name_in_frame);
++  g_free (name);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_name_frame_child_relation (void)
++{
++  const char *items[] = { "item", NULL };
++  GtkWidget *label, *entry, *button;
++
++  label = g_object_ref_sink (gtk_label_new ("relation"));
++  entry = gtk_entry_new ();
++  gtk_label_set_mnemonic_widget (GTK_LABEL (label), entry);
++
++  check_name_in_frame (entry, "relation", "relation");
++  check_name_in_frame (gtk_entry_new (), "", "frame");
++  check_name_in_frame (gtk_toggle_button_new_with_label ("text"), "text", "text");
++  check_name_in_frame (gtk_drop_down_new_from_strings (items), "item", "frame");
++  check_name_in_frame (gtk_expander_new ("text"), "text", "text");
++  check_name_in_frame (gtk_expander_new (NULL), "", "frame");
++
++  button = gtk_button_new_with_label ("text");
++  gtk_button_set_icon_name (GTK_BUTTON (button), "edit-symbolic");
++  check_name_in_frame (button, "", "frame");
++
++  g_object_unref (label);
++}
++
+ static void
+ setup_cell (GtkSignalListItemFactory *factory,
+             GtkListItem              *item)
+@@ -861,6 +930,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/name/tree-expander-label", test_name_tree_expander_label);
+   g_test_add_func ("/a11y/name/expander", test_name_expander);
+   g_test_add_func ("/a11y/name/frame-child", test_name_frame_child);
++  g_test_add_func ("/a11y/name/frame-child-relation", test_name_frame_child_relation);
+   g_test_add_func ("/a11y/name/columnview-cell", test_name_columnview_cell);
+   g_test_add_func ("/a11y/name/hidden-text", test_name_hidden_text);
+ 

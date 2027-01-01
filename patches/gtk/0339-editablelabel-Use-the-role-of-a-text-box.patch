@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:56:17 +0100
+Subject: [PATCH] editablelabel: Use the role of a text box
+
+GtkEditableLabel had no accessible role, so GTK ignored its accessible
+label, and a screen reader said its text only. The text field that
+appears for editing was hidden from assistive technology, so a screen
+reader was silent when editing started.
+
+Use the role of a text box for both, and give the field the name and the
+description of the label. Report a label that can't be edited as read-only.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3726
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3647
+Packet: gtk-editable-label-role
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkatcontext.c b/gtk/gtkatcontext.c
+index 2ffffc8c0b139bbc5e4bf8e44cca2394a27cd193..e69ab55e09c95c24180abb739dda429abff6a9c9 100644
+--- a/gtk/gtkatcontext.c
++++ b/gtk/gtkatcontext.c
+@@ -44,6 +44,7 @@
+ #include "gtktogglebutton.h"
+ #include "gtkmenubutton.h"
+ #include "gtkdropdown.h"
++#include "gtkeditablelabel.h"
+ #include "gtkexpander.h"
+ #include "gtkframe.h"
+ #include "gtkcolordialogbutton.h"
+@@ -1749,6 +1750,17 @@ gboolean              check_duplicates)
+           self = parent;
+         }
+     }
++  /* The text of a GtkEditableLabel has the focus while it is edited */
++  else if (GTK_IS_TEXT (self->accessible))
++    {
++      GtkWidget *label = gtk_widget_get_ancestor (GTK_WIDGET (self->accessible), GTK_TYPE_EDITABLE_LABEL);
++
++      if (label != NULL && gtk_editable_get_delegate (GTK_EDITABLE (label)) == GTK_EDITABLE (self->accessible))
++        {
++          parent = gtk_accessible_get_at_context (GTK_ACCESSIBLE (label));
++          self = parent;
++        }
++    }
+ 
+   GPtrArray *nodes = g_ptr_array_new ();
+   GString *res = g_string_new ("");
+diff --git a/gtk/gtkeditablelabel.c b/gtk/gtkeditablelabel.c
+index 13cb76d2f3ebd64e62c91627ebd67c0a85b305e3..c703769fbbe76b42604e24e1dca5d488fbd321ca 100644
+--- a/gtk/gtkeditablelabel.c
++++ b/gtk/gtkeditablelabel.c
+@@ -82,6 +82,10 @@
+  *
+  * For all the subnodes added to the text node in various situations,
+  * see [class@Gtk.Text].
++ *
++ * # Accessibility
++ *
++ * `GtkEditableLabel` uses the [enum@Gtk.AccessibleRole.text_box] role.
+  */
+ 
+ struct _GtkEditableLabel
+@@ -333,7 +337,9 @@ gtk_editable_label_init (GtkEditableLabel *self)
+   self->stack = gtk_stack_new ();
+   self->label = gtk_label_new ("");
+   gtk_label_set_xalign (GTK_LABEL (self->label), 0.0);
+-  self->entry = gtk_text_new ();
++  self->entry = g_object_new (GTK_TYPE_TEXT,
++                              "accessible-role", GTK_ACCESSIBLE_ROLE_TEXT_BOX,
++                              NULL);
+ 
+   model = create_menu ();
+   self->popup_menu = gtk_popover_menu_new_from_model (model);
+@@ -427,6 +433,9 @@ gtk_editable_label_set_property (GObject      *object,
+ 
+             gtk_widget_action_set_enabled (GTK_WIDGET (self), "editing.start", editable);
+             gtk_widget_action_set_enabled (GTK_WIDGET (self), "editing.stop", editable);
++            gtk_accessible_update_property (GTK_ACCESSIBLE (self),
++                                            GTK_ACCESSIBLE_PROPERTY_READ_ONLY, !editable,
++                                            -1);
+           }
+           break;
+ 
+@@ -579,6 +588,7 @@ gtk_editable_label_class_init (GtkEditableLabelClass *class)
+ 
+   gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
+   gtk_widget_class_set_css_name (widget_class, "editablelabel");
++  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_TEXT_BOX);
+ }
+ 
+ /**
+diff --git a/testsuite/a11y/editablelabel.c b/testsuite/a11y/editablelabel.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..8162fe358da0d5ce2740000dbb317915c4407d7f
+--- /dev/null
++++ b/testsuite/a11y/editablelabel.c
+@@ -0,0 +1,89 @@
++#include <gtk/gtk.h>
++#include "gtk/gtkatcontextprivate.h"
++
++static void
++editable_label_role (void)
++{
++  GtkWidget *label = g_object_ref_sink (gtk_editable_label_new ("Shopping"));
++
++  gtk_test_accessible_assert_role (label, GTK_ACCESSIBLE_ROLE_TEXT_BOX);
++  gtk_test_accessible_assert_role (gtk_editable_get_delegate (GTK_EDITABLE (label)), GTK_ACCESSIBLE_ROLE_TEXT_BOX);
++
++  g_object_unref (label);
++}
++
++static void
++editable_label_read_only (void)
++{
++  GtkWidget *label = g_object_ref_sink (gtk_editable_label_new ("Shopping"));
++
++  gtk_editable_set_editable (GTK_EDITABLE (label), FALSE);
++  gtk_test_accessible_assert_property (label, GTK_ACCESSIBLE_PROPERTY_READ_ONLY, TRUE);
++
++  gtk_editable_set_editable (GTK_EDITABLE (label), TRUE);
++  gtk_test_accessible_assert_property (label, GTK_ACCESSIBLE_PROPERTY_READ_ONLY, FALSE);
++
++  g_object_unref (label);
++}
++
++static void
++assert_name_and_description (gpointer    accessible,
++                             const char *expected_name,
++                             const char *expected_description)
++{
++  GtkATContext *context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (accessible));
++  char *name = gtk_at_context_get_name (context);
++  char *description = gtk_at_context_get_description (context);
++
++  g_assert_cmpstr (name, ==, expected_name);
++  g_assert_cmpstr (description, ==, expected_description);
++
++  g_free (description);
++  g_free (name);
++  g_object_unref (context);
++}
++
++static void
++editable_label_name (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  GtkWidget *caption = gtk_label_new_with_mnemonic ("_Board");
++  GtkWidget *label = gtk_editable_label_new ("Shopping");
++  GtkEditable *field = gtk_editable_get_delegate (GTK_EDITABLE (label));
++
++  gtk_box_append (GTK_BOX (box), caption);
++  gtk_box_append (GTK_BOX (box), label);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++  assert_name_and_description (label, "", "");
++
++  gtk_editable_label_start_editing (GTK_EDITABLE_LABEL (label));
++  assert_name_and_description (field, "", "");
++
++  gtk_label_set_mnemonic_widget (GTK_LABEL (caption), label);
++  assert_name_and_description (label, "Board", "");
++  assert_name_and_description (field, "Board", "");
++
++  gtk_label_set_mnemonic_widget (GTK_LABEL (caption), NULL);
++  gtk_accessible_update_property (GTK_ACCESSIBLE (label),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "Board name",
++                                  GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, "Press Enter to rename",
++                                  -1);
++  assert_name_and_description (label, "Board name", "Press Enter to rename");
++  assert_name_and_description (field, "Board name", "Press Enter to rename");
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/a11y/editablelabel/role", editable_label_role);
++  g_test_add_func ("/a11y/editablelabel/read-only", editable_label_read_only);
++  g_test_add_func ("/a11y/editablelabel/name", editable_label_name);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/a11y/meson.build b/testsuite/a11y/meson.build
+index 1d7924bf5a562b5b87085e2fe57c4a3d1e8371eb..b7fc518c588528240cdb8eb3aab8c6016840c41b 100644
+--- a/testsuite/a11y/meson.build
++++ b/testsuite/a11y/meson.build
+@@ -37,6 +37,7 @@ tests = [
+ ]
+ 
+ internal_tests = [
++  { 'name': 'editablelabel' },
+   { 'name': 'inscription' },
+   { 'name': 'label' },
+   { 'name': 'text' },

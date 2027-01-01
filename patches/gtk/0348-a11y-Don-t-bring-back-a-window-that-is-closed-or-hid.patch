@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:45:56 +0100
+Subject: [PATCH] a11y: Don't bring back a window that is closed or hidden
+
+A window unrealizes its AT context when it is unmapped, but ATs can still
+read the widgets in it. The reference to their parent, or to the window
+that they label, realized the context again. The window came back as a
+frame without a name, and a closed application window logged a critical on
+Wayland because it has no surface.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3867
+Packet: gtk-a11y-closed-window
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspicontext.c b/gtk/a11y/gtkatspicontext.c
+index e7316914e3ae78f0c51e5a985d59e861c28e3c7b..2835d85a2c0258626e07795a2bec4c2cc929f3a8 100644
+--- a/gtk/a11y/gtkatspicontext.c
++++ b/gtk/a11y/gtkatspicontext.c
+@@ -333,6 +333,22 @@ collect_states (GtkAtSpiContext    *self,
+   g_variant_builder_add (builder, "u", (guint32) (states >> 32));
+ }
+ /* }}} */
++/* {{{ Realizing for references */
++/* Roots unrealize their context on unmap. Don't bring back a window that is
++ * closed or hidden for the objects that still refer to it.
++ */
++static gboolean
++realize_context_of (GtkAccessible *accessible,
++                    GtkATContext  *context)
++{
++  if (GTK_IS_ROOT (accessible) && !gtk_widget_get_mapped (GTK_WIDGET (accessible)))
++    return FALSE;
++
++  gtk_at_context_realize (context);
++
++  return TRUE;
++}
++/* }}} */
+ /* {{{ Relation handling */
+ static void
+ collect_relations (GtkAtSpiContext *self,
+@@ -381,10 +397,9 @@ collect_relations (GtkAtSpiContext *self,
+             gtk_accessible_get_at_context (GTK_ACCESSIBLE (l->data));
+ 
+           /* Realize the ATContext of the target, so we can ask for its ref */
+-          gtk_at_context_realize (target_ctx);
+-
+-          g_variant_builder_add (&b, "@(so)",
+-                                 gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (target_ctx)));
++          if (realize_context_of (GTK_ACCESSIBLE (l->data), target_ctx))
++            g_variant_builder_add (&b, "@(so)",
++                                   gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (target_ctx)));
+ 
+           g_object_unref (target_ctx);
+         }
+@@ -489,11 +504,8 @@ get_parent_context_ref (GtkAccessible *accessible)
+     {
+       GtkATContext *parent_context = gtk_accessible_get_at_context (parent);
+ 
+-      if (parent_context != NULL)
+-        {
+-          gtk_at_context_realize (parent_context);
+-          res = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (parent_context));
+-        }
++      if (parent_context != NULL && realize_context_of (parent, parent_context))
++        res = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (parent_context));
+ 
+       g_clear_object (&parent_context);
+       g_object_unref (parent);
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 6acb1e38645bc42785ddd7718a712ebc691a5c2e..218818bba4572faddc5fbd1096be890e4e59599e 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -1225,6 +1225,55 @@ test_focus_before_realize (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++/* The widgets of a hidden window still refer to it */
++static void
++test_hidden_window (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *window, *label;
++  GtkATContext *context;
++  GVariant *reply;
++  char *destination, *path;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  window = gtk_window_new ();
++  label = gtk_label_new ("Label");
++  gtk_window_set_child (GTK_WINDOW (window), label);
++  gtk_accessible_update_relation (GTK_ACCESSIBLE (window),
++                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY, label, NULL,
++                                  -1);
++  gtk_window_present (GTK_WINDOW (window));
++
++  get_reference (label, &destination, &path);
++  context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (window));
++  g_assert_true (gtk_at_context_is_realized (context));
++
++  gtk_widget_set_visible (window, FALSE);
++  g_assert_false (gtk_at_context_is_realized (context));
++
++  reply = call_application (bus, destination, path,
++                            "org.freedesktop.DBus.Properties", "Get",
++                            g_variant_new ("(ss)", "org.a11y.atspi.Accessible", "Parent"));
++  g_variant_unref (reply);
++  g_assert_false (gtk_at_context_is_realized (context));
++
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Accessible", "GetRelationSet",
++                            g_variant_new ("()"));
++  g_variant_unref (reply);
++  g_assert_false (gtk_at_context_is_realized (context));
++
++  g_object_unref (context);
++  g_free (destination);
++  g_free (path);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ /* A link has the focus while it is at the cursor of a label with the focus */
+ static void
+ test_link_focus (gconstpointer data)
+@@ -1770,6 +1819,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/announce", &bus, test_announce);
+   g_test_add_data_func ("/a11y/atspi/showing", &bus, test_showing);
+   g_test_add_data_func ("/a11y/atspi/focus-before-realize", &bus, test_focus_before_realize);
++  g_test_add_data_func ("/a11y/atspi/hidden-window", &bus, test_hidden_window);
+   g_test_add_data_func ("/a11y/atspi/link-focus", &bus, test_link_focus);
+   g_test_add_data_func ("/a11y/atspi/link-reference", &bus, test_link_reference);
+   g_test_add_data_func ("/a11y/atspi/selected-child", &bus, test_selected_child);

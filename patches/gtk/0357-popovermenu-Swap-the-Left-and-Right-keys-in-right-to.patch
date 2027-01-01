@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:38:58 +0100
+Subject: [PATCH] popovermenu: Swap the Left and Right keys in right-to-left
+ menus
+
+The arrow of an entry with a submenu points to the left in a
+right-to-left menu, but Right opened the submenu and Left closed it. In
+a menu bar, Left went to the item on the right.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3891
+Packet: gtk-menu-rtl-keys
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmodelbutton.c b/gtk/gtkmodelbutton.c
+index e7a7237b2e47f6405c0424dac383c2bc1a0371b5..1c23cbba6faab06b9c8a098033f8156879a89491 100644
+--- a/gtk/gtkmodelbutton.c
++++ b/gtk/gtkmodelbutton.c
+@@ -1178,24 +1178,27 @@ gtk_model_button_focus (GtkWidget        *widget,
+                         GtkDirectionType  direction)
+ {
+   GtkModelButton *button = GTK_MODEL_BUTTON (widget);
++  const gboolean is_ltr = gtk_widget_get_direction (widget) == GTK_TEXT_DIR_LTR;
++  const GtkDirectionType back = is_ltr ? GTK_DIR_LEFT : GTK_DIR_RIGHT;
++  const GtkDirectionType forward = is_ltr ? GTK_DIR_RIGHT : GTK_DIR_LEFT;
+ 
+   if (gtk_widget_is_focus (widget))
+     {
+-      if (direction == GTK_DIR_LEFT &&
++      if (direction == back &&
+           button->role == GTK_BUTTON_ROLE_TITLE &&
+           opens_menu (button))
+         {
+           switch_menu (button);
+           return TRUE;
+         }
+-      else if (direction == GTK_DIR_RIGHT &&
++      else if (direction == forward &&
+                button->role == GTK_BUTTON_ROLE_NORMAL &&
+                opens_menu (button))
+         {
+           switch_menu (button);
+           return TRUE;
+         }
+-      else if (direction == GTK_DIR_RIGHT &&
++      else if (direction == forward &&
+                button->role == GTK_BUTTON_ROLE_NORMAL &&
+                button->popover != NULL)
+         {
+diff --git a/gtk/gtkpopovermenu.c b/gtk/gtkpopovermenu.c
+index 315d7cdb8c8e936da908c7e3461c7de6b486e344..72e5f4abc04edf679cb5ade379b0a26a647cde7d 100644
+--- a/gtk/gtkpopovermenu.c
++++ b/gtk/gtkpopovermenu.c
+@@ -538,6 +538,7 @@ gtk_popover_menu_focus (GtkWidget        *widget,
+                         GtkDirectionType  direction)
+ {
+   GtkPopoverMenu *menu = GTK_POPOVER_MENU (widget);
++  const GtkDirectionType back = gtk_widget_get_direction (widget) == GTK_TEXT_DIR_LTR ? GTK_DIR_LEFT : GTK_DIR_RIGHT;
+ 
+   menu->n_key_moves++;
+ 
+@@ -551,7 +552,7 @@ gtk_popover_menu_focus (GtkWidget        *widget,
+         {
+           if (gtk_widget_child_focus (menu->open_submenu, direction))
+             return TRUE;
+-          if (direction == GTK_DIR_LEFT)
++          if (direction == back)
+             {
+               gtk_popover_menu_close_submenu (menu);
+               return TRUE;
+@@ -570,7 +571,7 @@ gtk_popover_menu_focus (GtkWidget        *widget,
+            */
+           if (gtk_widget_get_ancestor (widget, GTK_TYPE_POPOVER_MENU_BAR) ||
+               (gtk_popover_menu_get_parent_menu (menu) &&
+-               direction == GTK_DIR_LEFT))
++               direction == back))
+             return FALSE;
+           else
+             return TRUE;
+diff --git a/gtk/gtkpopovermenubar.c b/gtk/gtkpopovermenubar.c
+index 837d7a5b09587b77fac621a5374e1d5a432ecb11..6f0b0fc975fa8ba3a3f06e5d9bc3546c7565c63a 100644
+--- a/gtk/gtkpopovermenubar.c
++++ b/gtk/gtkpopovermenubar.c
+@@ -222,6 +222,7 @@ gtk_popover_menu_bar_focus (GtkWidget        *widget,
+                             GtkDirectionType  direction)
+ {
+   GtkPopoverMenuBar *bar = GTK_POPOVER_MENU_BAR (widget);
++  const gboolean is_ltr = gtk_widget_get_direction (widget) == GTK_TEXT_DIR_LTR;
+   GtkWidget *next;
+ 
+   if (bar->active_item &&
+@@ -231,7 +232,7 @@ gtk_popover_menu_bar_focus (GtkWidget        *widget,
+         return TRUE;
+     }
+ 
+-  if (direction == GTK_DIR_LEFT)
++  if (direction == (is_ltr ? GTK_DIR_LEFT : GTK_DIR_RIGHT))
+     {
+       if (bar->active_item)
+         next = gtk_widget_get_prev_sibling (GTK_WIDGET (bar->active_item));
+@@ -241,7 +242,7 @@ gtk_popover_menu_bar_focus (GtkWidget        *widget,
+       if (next == NULL)
+         next = gtk_widget_get_last_child (GTK_WIDGET (bar));
+     }
+-  else if (direction == GTK_DIR_RIGHT)
++  else if (direction == (is_ltr ? GTK_DIR_RIGHT : GTK_DIR_LEFT))
+     {
+       if (bar->active_item)
+         next = gtk_widget_get_next_sibling (GTK_WIDGET (bar->active_item));
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 34bfeeae8b7f1434b6326daf3dcfe779aceae38a..127bd574849e4896b9f24a5502f1b1016f1270ba 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -1420,6 +1420,71 @@ test_focused_entry (gconstpointer data)
+   g_object_unref (model);
+ }
+ 
++/* The arrow of an entry with a submenu points to the left */
++static void
++test_rtl_submenu (gconstpointer data)
++{
++  GtkPopoverMenuFlags flags = GPOINTER_TO_UINT (data);
++  GtkWidget *popover, *entry, *focus;
++  GMenu *model;
++  GtkRoot *root;
++
++  gtk_widget_set_default_direction (GTK_TEXT_DIR_RTL);
++  model = create_model ();
++  popover = open_menu (model, flags);
++  root = gtk_widget_get_root (popover);
++  entry = find_button (popover, "Open");
++  g_assert_true (gtk_widget_grab_focus (entry));
++
++  gtk_widget_child_focus (popover, GTK_DIR_RIGHT);
++  g_assert_true (gtk_root_get_focus (root) == entry);
++  g_assert_null (find_button (popover, "Nested"));
++
++  g_assert_true (gtk_widget_child_focus (popover, GTK_DIR_LEFT));
++  focus = gtk_root_get_focus (root);
++  g_assert_true (focus != entry);
++  g_assert_nonnull (find_button (popover, "Nested"));
++
++  g_assert_true (gtk_widget_child_focus (popover, GTK_DIR_RIGHT));
++  g_assert_true (gtk_root_get_focus (root) == entry);
++
++  close_menu (popover);
++  g_object_unref (model);
++  gtk_widget_set_default_direction (GTK_TEXT_DIR_LTR);
++}
++
++static void
++test_rtl_bar (void)
++{
++  GtkWidget *window, *bar, *first, *second;
++  GMenu *model, *submenu;
++
++  gtk_widget_set_default_direction (GTK_TEXT_DIR_RTL);
++  submenu = create_model ();
++  model = g_menu_new ();
++  g_menu_append_submenu (model, "First", G_MENU_MODEL (submenu));
++  g_menu_append_submenu (model, "Second", G_MENU_MODEL (submenu));
++  g_menu_append_submenu (model, "Third", G_MENU_MODEL (submenu));
++  bar = gtk_popover_menu_bar_new_from_model (G_MENU_MODEL (model));
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), bar);
++  gtk_window_present (GTK_WINDOW (window));
++
++  first = gtk_widget_get_first_child (bar);
++  second = gtk_widget_get_next_sibling (first);
++  g_assert_true (gtk_widget_grab_focus (first));
++  g_assert_true (gtk_widget_activate (first));
++  g_assert_true (gtk_widget_child_focus (bar, GTK_DIR_LEFT));
++  g_assert_true (gtk_widget_get_visible (gtk_widget_get_last_child (second)));
++  g_assert_true (gtk_widget_child_focus (bar, GTK_DIR_RIGHT));
++  g_assert_true (gtk_widget_get_visible (gtk_widget_get_last_child (first)));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (model);
++  g_object_unref (submenu);
++  gtk_widget_set_default_direction (GTK_TEXT_DIR_LTR);
++}
++
+ /* The pointer enters the entry again when the submenu closes */
+ static void
+ test_leave_submenu_under_pointer (void)
+@@ -1601,6 +1666,9 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/popover/menu/leave-nested-submenu/escape", GINT_TO_POINTER (FALSE), test_leave_nested_submenu);
+   g_test_add_data_func ("/popover/menu/leave-nested-submenu/left", GINT_TO_POINTER (TRUE), test_leave_nested_submenu);
+   g_test_add_func ("/popover/menu/leave-submenu-under-pointer", test_leave_submenu_under_pointer);
++  g_test_add_data_func ("/popover/menu/rtl/sliding", GUINT_TO_POINTER (GTK_POPOVER_MENU_SLIDING), test_rtl_submenu);
++  g_test_add_data_func ("/popover/menu/rtl/nested", GUINT_TO_POINTER (GTK_POPOVER_MENU_NESTED), test_rtl_submenu);
++  g_test_add_func ("/popover/menu-bar/rtl", test_rtl_bar);
+   g_test_add_func ("/popover/menu/selected-after-close", test_selected_after_close);
+   g_test_add_data_func ("/popover/menu/only-item/down", GINT_TO_POINTER (GTK_DIR_DOWN), test_only_item);
+   g_test_add_data_func ("/popover/menu/only-item/tab", GINT_TO_POINTER (GTK_DIR_TAB_FORWARD), test_only_item);

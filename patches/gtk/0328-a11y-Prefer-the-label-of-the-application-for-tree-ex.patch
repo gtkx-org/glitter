@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:37:48 +0100
+Subject: [PATCH] a11y: Prefer the label of the application for tree expanders
+
+A tree expander is labelled by its child, and this relation won over a
+label that the application had set. In a tree whose rows do not take the
+focus, an application could not tell a screen reader what a row shows by
+an icon or a color.
+
+Use the label when there is one, as for buttons.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3826
+Packet: gtk-tree-expander-label-ignored
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkatcontext.c b/gtk/gtkatcontext.c
+index 225c2d075266e00881ada6b67b84f2e87fff8a0f..5e9e6eecfd9a00cef8c1160c41b91723d0ccda4e 100644
+--- a/gtk/gtkatcontext.c
++++ b/gtk/gtkatcontext.c
+@@ -48,6 +48,7 @@
+ #include "gtkfontdialogbutton.h"
+ #include "gtkscalebutton.h"
+ #include "gtktextprivate.h"
++#include "gtktreeexpander.h"
+ #include "print/gtkprinteroptionwidgetprivate.h"
+ 
+ #ifdef HAVE_ACCESSKIT
+@@ -1472,7 +1473,8 @@ gtk_at_context_prefers_label (GtkATContext *self)
+   GList *list;
+ 
+   if (!GTK_IS_BUTTON (self->accessible) &&
+-      !GTK_IS_DROP_DOWN (self->accessible))
++      !GTK_IS_DROP_DOWN (self->accessible) &&
++      !GTK_IS_TREE_EXPANDER (self->accessible))
+     return FALSE;
+ 
+   if (!gtk_accessible_attribute_set_contains (self->properties, GTK_ACCESSIBLE_PROPERTY_LABEL))
+diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
+index 3e9a534ee54f8bece027443495fbe194f4b664c2..6e68530847396b31a1da59cdf185916540af2133 100644
+--- a/testsuite/a11y/names.c
++++ b/testsuite/a11y/names.c
+@@ -633,6 +633,15 @@ test_name_button_label (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_name_tree_expander_label (void)
++{
++  GtkWidget *expander = gtk_tree_expander_new ();
++
++  gtk_tree_expander_set_child (GTK_TREE_EXPANDER (expander), gtk_label_new ("text"));
++  check_application_label (expander, "text");
++}
++
+ static void
+ setup_cell (GtkSignalListItemFactory *factory,
+             GtkListItem              *item)
+@@ -783,6 +792,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/description/described-twice", test_description_described_twice);
+   g_test_add_func ("/a11y/name/dropdown-selected", test_name_dropdown_selected);
+   g_test_add_func ("/a11y/name/button-label", test_name_button_label);
++  g_test_add_func ("/a11y/name/tree-expander-label", test_name_tree_expander_label);
+   g_test_add_func ("/a11y/name/columnview-cell", test_name_columnview_cell);
+   g_test_add_func ("/a11y/name/hidden-text", test_name_hidden_text);
+ 

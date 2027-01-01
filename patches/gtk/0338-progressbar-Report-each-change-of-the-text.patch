@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:53:24 +0100
+Subject: [PATCH] progressbar: Report each change of the text
+
+gtk_progress_bar_set_text() and gtk_progress_bar_set_show_text() did not
+update the accessible value text, so a screen reader got the text of the
+last fraction: "2 of 4 files" for a bar that shows "3 of 4 files".
+
+Setting the text to NULL emptied the label until the next fraction,
+although the documentation says that it shows the percentage.
+
+Update the label and the value text together whenever one of the three
+properties changes.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3656
+Packet: gtk-progress-bar-value-text
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkprogressbar.c b/gtk/gtkprogressbar.c
+index c845284ca77907d8765b087db39e28989b99ce16..a070c98c9a68a2becc5bae4b959392af8d36c51b 100644
+--- a/gtk/gtkprogressbar.c
++++ b/gtk/gtkprogressbar.c
+@@ -631,6 +631,26 @@ get_current_text (GtkProgressBar *pbar)
+     return g_strdup_printf (C_("progress bar label", "%.0f %%"), pbar->fraction * 100.0);
+ }
+ 
++static void
++update_text (GtkProgressBar *pbar)
++{
++  if (pbar->label)
++    {
++      char *text = get_current_text (pbar);
++
++      gtk_label_set_label (GTK_LABEL (pbar->label), text);
++      gtk_accessible_update_property (GTK_ACCESSIBLE (pbar),
++                                      GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT, text,
++                                      -1);
++
++      g_free (text);
++    }
++  else
++    {
++      gtk_accessible_reset_property (GTK_ACCESSIBLE (pbar), GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT);
++    }
++}
++
+ static gboolean
+ tick_cb (GtkWidget     *widget,
+          GdkFrameClock *frame_clock,
+@@ -774,18 +794,10 @@ void
+ gtk_progress_bar_set_fraction (GtkProgressBar *pbar,
+                                double          fraction)
+ {
+-  char *text = NULL;
+-
+   g_return_if_fail (GTK_IS_PROGRESS_BAR (pbar));
+ 
+   pbar->fraction = CLAMP (fraction, 0.0, 1.0);
+ 
+-  if (pbar->label)
+-    {
+-      text = get_current_text (pbar);
+-      gtk_label_set_label (GTK_LABEL (pbar->label), text);
+-    }
+-
+   gtk_progress_bar_set_activity_mode (pbar, FALSE);
+   gtk_widget_queue_allocate (pbar->trough_widget);
+   update_fraction_classes (pbar);
+@@ -795,19 +807,7 @@ gtk_progress_bar_set_fraction (GtkProgressBar *pbar,
+                                   GTK_ACCESSIBLE_PROPERTY_VALUE_MIN, 0.0,
+                                   GTK_ACCESSIBLE_PROPERTY_VALUE_NOW, fraction,
+                                   -1);
+-
+-  if (text != NULL)
+-    {
+-      gtk_accessible_update_property (GTK_ACCESSIBLE (pbar),
+-                                      GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT, text,
+-                                      -1);
+-    }
+-  else
+-    {
+-      gtk_accessible_reset_property (GTK_ACCESSIBLE (pbar), GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT);
+-    }
+-
+-  g_free (text);
++  update_text (pbar);
+ 
+   g_object_notify_by_pspec (G_OBJECT (pbar), progress_props[PROP_FRACTION]);
+ }
+@@ -874,8 +874,7 @@ gtk_progress_bar_set_text (GtkProgressBar *pbar,
+   g_free (pbar->text);
+   pbar->text = g_strdup (text);
+ 
+-  if (pbar->label)
+-    gtk_label_set_label (GTK_LABEL (pbar->label), text);
++  update_text (pbar);
+ 
+   g_object_notify_by_pspec (G_OBJECT (pbar), progress_props[PROP_TEXT]);
+ }
+@@ -910,23 +909,20 @@ gtk_progress_bar_set_show_text (GtkProgressBar *pbar,
+ 
+   if (show_text)
+     {
+-      char *text = get_current_text (pbar);
+-
+       pbar->label = g_object_new (GTK_TYPE_LABEL,
+                                   "accessible-role", GTK_ACCESSIBLE_ROLE_NONE,
+                                   "css-name", "text",
+-                                  "label", text,
+                                   "ellipsize", pbar->ellipsize,
+                                   NULL);
+       gtk_widget_insert_after (pbar->label, GTK_WIDGET (pbar), NULL);
+-
+-      g_free (text);
+     }
+   else
+     {
+       g_clear_pointer (&pbar->label, gtk_widget_unparent);
+     }
+ 
++  update_text (pbar);
++
+   g_object_notify_by_pspec (G_OBJECT (pbar), progress_props[PROP_SHOW_TEXT]);
+ }
+ 
+diff --git a/testsuite/a11y/progressbar.c b/testsuite/a11y/progressbar.c
+index ea6adb16d88cb2e5479619bfa0a96b789f176ae1..5fd62de26b1dcb3f787ec2a681fc7753da650888 100644
+--- a/testsuite/a11y/progressbar.c
++++ b/testsuite/a11y/progressbar.c
+@@ -48,6 +48,32 @@ progress_bar_properties (void)
+   g_object_unref (widget);
+ }
+ 
++static void
++progress_bar_text (void)
++{
++  GtkProgressBar *bar = g_object_ref_sink (GTK_PROGRESS_BAR (gtk_progress_bar_new ()));
++  const char *percentage = "50\342\200\212%";
++  GtkWidget *label;
++
++  gtk_progress_bar_set_fraction (bar, 0.5);
++  gtk_progress_bar_set_show_text (bar, TRUE);
++  label = gtk_widget_get_first_child (GTK_WIDGET (bar));
++  gtk_test_accessible_assert_property (bar, GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT, percentage);
++
++  gtk_progress_bar_set_text (bar, "2 of 4");
++  g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (label)), ==, "2 of 4");
++  gtk_test_accessible_assert_property (bar, GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT, "2 of 4");
++
++  gtk_progress_bar_set_text (bar, NULL);
++  g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (label)), ==, percentage);
++  gtk_test_accessible_assert_property (bar, GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT, percentage);
++
++  gtk_progress_bar_set_show_text (bar, FALSE);
++  g_assert_false (gtk_test_accessible_has_property (GTK_ACCESSIBLE (bar), GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT));
++
++  g_object_unref (bar);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -56,6 +82,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/progressbar/role", progress_bar_role);
+   g_test_add_func ("/a11y/progressbar/state", progress_bar_state);
+   g_test_add_func ("/a11y/progressbar/properties", progress_bar_properties);
++  g_test_add_func ("/a11y/progressbar/text", progress_bar_text);
+ 
+   return g_test_run ();
+ }

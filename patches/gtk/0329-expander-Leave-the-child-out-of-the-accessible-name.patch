@@ -1,0 +1,192 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:38:31 +0100
+Subject: [PATCH] expander: Leave the child out of the accessible name
+
+The name of an expander comes from its content, so an expanded one was
+named by its label and all the text inside it. A screen reader read all
+of this text each time the expander took the focus.
+
+Label the expander by its label widget, as upstream's !10845 does, but
+keep a labelled-by relation that the application sets when the label
+changes later. Use the label of the application when there is one, as for
+buttons.
+
+Test included.
+
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8596
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3533
+Packet: gtk-expander-name
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10845
+Applied-Upstream: no
+
+diff --git a/gtk/gtkaccessible.c b/gtk/gtkaccessible.c
+index 16954d152767f611827181a96161aeb1edaf3b80..b70ea71a5269d8428c61598ee6bf756815c3fb63 100644
+--- a/gtk/gtkaccessible.c
++++ b/gtk/gtkaccessible.c
+@@ -798,6 +798,53 @@ gtk_accessible_reset_relation (GtkAccessible         *self,
+   g_object_unref (context);
+ }
+ 
++/*< private >
++ * gtk_accessible_replace_default_label:
++ * @self: an accessible object
++ * @old_label: (nullable): the widget that labels @self by default so far
++ * @label: (nullable): the widget that labels @self by default from now on
++ *
++ * Changes the labelled-by relation of @self, but keeps one that is set by
++ * the application.
++ */
++void
++gtk_accessible_replace_default_label (GtkAccessible *self,
++                                      GtkWidget     *old_label,
++                                      GtkWidget     *label)
++{
++  GtkATContext *context;
++  gboolean is_default = TRUE;
++
++  if (old_label == label)
++    return;
++
++  context = gtk_accessible_get_at_context (self);
++  if (context == NULL)
++    return;
++
++  if (gtk_at_context_has_accessible_relation (context, GTK_ACCESSIBLE_RELATION_LABELLED_BY))
++    {
++      GtkAccessibleValue *value = gtk_at_context_get_accessible_relation (context,
++                                                                          GTK_ACCESSIBLE_RELATION_LABELLED_BY);
++      GList *list = gtk_reference_list_accessible_value_get (value);
++
++      /* The list is empty when its widgets are gone */
++      is_default = list == NULL || (list->data == old_label && list->next == NULL);
++    }
++
++  g_object_unref (context);
++
++  if (!is_default)
++    return;
++
++  if (label != NULL)
++    gtk_accessible_update_relation (self,
++                                    GTK_ACCESSIBLE_RELATION_LABELLED_BY, label, NULL,
++                                    -1);
++  else
++    gtk_accessible_reset_relation (self, GTK_ACCESSIBLE_RELATION_LABELLED_BY);
++}
++
+ /**
+  * gtk_accessible_announce:
+  * @self: an accessible object
+diff --git a/gtk/gtkaccessibleprivate.h b/gtk/gtkaccessibleprivate.h
+index e317ef8c3b80658e3cd81331b47054c26e7cdaa6..aa2d51c420f332f3f970524cc9263c7c8b3814b9 100644
+--- a/gtk/gtkaccessibleprivate.h
++++ b/gtk/gtkaccessibleprivate.h
+@@ -101,4 +101,8 @@ void            gtk_accessible_bounds_changed   (GtkAccessible *self);
+ 
+ gboolean        gtk_accessible_is_password_text (GtkAccessible *accessible);
+ 
++void            gtk_accessible_replace_default_label (GtkAccessible *self,
++                                                      GtkWidget     *old_label,
++                                                      GtkWidget     *label);
++
+ G_END_DECLS
+diff --git a/gtk/gtkatcontext.c b/gtk/gtkatcontext.c
+index 5e9e6eecfd9a00cef8c1160c41b91723d0ccda4e..3afe8175f5eb9a2989900e8bede317f5883c8c94 100644
+--- a/gtk/gtkatcontext.c
++++ b/gtk/gtkatcontext.c
+@@ -44,6 +44,7 @@
+ #include "gtktogglebutton.h"
+ #include "gtkmenubutton.h"
+ #include "gtkdropdown.h"
++#include "gtkexpander.h"
+ #include "gtkcolordialogbutton.h"
+ #include "gtkfontdialogbutton.h"
+ #include "gtkscalebutton.h"
+@@ -1474,6 +1475,7 @@ gtk_at_context_prefers_label (GtkATContext *self)
+ 
+   if (!GTK_IS_BUTTON (self->accessible) &&
+       !GTK_IS_DROP_DOWN (self->accessible) &&
++      !GTK_IS_EXPANDER (self->accessible) &&
+       !GTK_IS_TREE_EXPANDER (self->accessible))
+     return FALSE;
+ 
+diff --git a/gtk/gtkexpander.c b/gtk/gtkexpander.c
+index 09e5611365b84148b79144f4a10c59d9cb32dc7e..40d9dec66844523b8b2c10be178899cb6a01198c 100644
+--- a/gtk/gtkexpander.c
++++ b/gtk/gtkexpander.c
+@@ -110,7 +110,8 @@
+  *
+  * # Accessibility
+  *
+- * `GtkExpander` uses the [enum@Gtk.AccessibleRole.button] role.
++ * `GtkExpander` uses the [enum@Gtk.AccessibleRole.button] role. Its label
++ * is the default accessible name.
+  */
+ 
+ #include "config.h"
+@@ -1109,6 +1110,8 @@ gtk_expander_set_label_widget (GtkExpander *expander,
+   if (expander->label_widget == label_widget)
+     return;
+ 
++  gtk_accessible_replace_default_label (GTK_ACCESSIBLE (expander), expander->label_widget, label_widget);
++
+   if (expander->label_widget)
+     gtk_box_remove (GTK_BOX (expander->title_widget), expander->label_widget);
+ 
+diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
+index 6e68530847396b31a1da59cdf185916540af2133..c7701e60b99ee910f35efcf511ac5263da600e95 100644
+--- a/testsuite/a11y/names.c
++++ b/testsuite/a11y/names.c
+@@ -642,6 +642,43 @@ test_name_tree_expander_label (void)
+   check_application_label (expander, "text");
+ }
+ 
++static void
++test_name_expander (void)
++{
++  GtkWidget *window, *expander, *label;
++  char *name;
++
++  expander = gtk_expander_new ("text");
++  gtk_expander_set_child (GTK_EXPANDER (expander), gtk_label_new ("child"));
++  gtk_expander_set_expanded (GTK_EXPANDER (expander), TRUE);
++  check_application_label (expander, "text");
++
++  expander = gtk_expander_new ("old");
++  gtk_expander_set_child (GTK_EXPANDER (expander), gtk_label_new ("child"));
++  gtk_expander_set_expanded (GTK_EXPANDER (expander), TRUE);
++  gtk_expander_set_label (GTK_EXPANDER (expander), "new");
++  check_application_label (expander, "new");
++
++  label = gtk_label_new ("relation");
++  expander = gtk_expander_new ("old");
++  gtk_expander_set_child (GTK_EXPANDER (expander), label);
++  gtk_expander_set_expanded (GTK_EXPANDER (expander), TRUE);
++  gtk_accessible_update_relation (GTK_ACCESSIBLE (expander),
++                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY, label, NULL,
++                                  -1);
++  gtk_expander_set_label (GTK_EXPANDER (expander), "new");
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), expander);
++  gtk_window_present (GTK_WINDOW (window));
++
++  name = get_name (expander);
++  g_assert_cmpstr (name, ==, "relation");
++  g_free (name);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ setup_cell (GtkSignalListItemFactory *factory,
+             GtkListItem              *item)
+@@ -793,6 +830,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/name/dropdown-selected", test_name_dropdown_selected);
+   g_test_add_func ("/a11y/name/button-label", test_name_button_label);
+   g_test_add_func ("/a11y/name/tree-expander-label", test_name_tree_expander_label);
++  g_test_add_func ("/a11y/name/expander", test_name_expander);
+   g_test_add_func ("/a11y/name/columnview-cell", test_name_columnview_cell);
+   g_test_add_func ("/a11y/name/hidden-text", test_name_hidden_text);
+ 

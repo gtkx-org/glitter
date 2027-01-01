@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:38:22 +0100
+Subject: [PATCH] widget: Don't expand for the content of a popover
+
+A popover has a surface of its own and takes no space in its parent.
+While it was open, its content still made the parent expand, because
+gtk_widget_compute_expand() only skipped hidden widgets. The widgets
+beside a box, a grid, a fixed, a list box or a flow box with an open
+popover moved away.
+
+Skip the widgets that layout managers leave out.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3869
+Packet: gtk-popover-content-expand
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index d1d16e1a4fecebbeff6c81a498c80fe941b19e08..747b87775bfdb6e3dd5b6332cdee8f8ede698c79 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -8466,6 +8466,9 @@ gtk_widget_queue_compute_expand (GtkWidget *widget)
+  * visibility does not need to be checked separately. Non-visible
+  * widgets are not expanded.
+  *
++ * Widgets with a surface of their own, such as popovers, are not
++ * expanded either.
++ *
+  * The computed expand value uses either the expand setting explicitly
+  * set on the widget itself, or, if none has been explicitly set,
+  * the widget may expand if some of its children do.
+@@ -8480,8 +8483,10 @@ gtk_widget_compute_expand (GtkWidget      *widget,
+ 
+   g_return_val_if_fail (GTK_IS_WIDGET (widget), FALSE);
+ 
+-  /* We never make a widget expand if not even showing. */
+-  if (!_gtk_widget_get_visible (widget))
++  /* We never make a widget expand if its parent gives it no space:
++   * when it is not showing, or has a surface of its own.
++   */
++  if (!gtk_widget_should_layout (widget))
+     return FALSE;
+ 
+   gtk_widget_update_computed_expand (widget);
+diff --git a/testsuite/gtk/regression-tests.c b/testsuite/gtk/regression-tests.c
+index 92245320f70e88fdc04675a623208234f2c8bdbb..1d99fdcf0669f1d17751d2647548c0d7d261c02f 100644
+--- a/testsuite/gtk/regression-tests.c
++++ b/testsuite/gtk/regression-tests.c
+@@ -720,6 +720,35 @@ test_overlay_replace_layout_manager (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_popover_expand (void)
++{
++  const GType types[] = { GTK_TYPE_BOX, GTK_TYPE_GRID, GTK_TYPE_FIXED, GTK_TYPE_LIST_BOX, GTK_TYPE_FLOW_BOX };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (types); i++)
++    {
++      GtkWidget *window = gtk_window_new ();
++      GtkWidget *parent = g_object_new (types[i], NULL);
++      GtkWidget *popover = gtk_popover_new ();
++      GtkWidget *label = gtk_label_new ("Content");
++
++      gtk_widget_set_hexpand (label, TRUE);
++      gtk_widget_set_vexpand (label, TRUE);
++      gtk_popover_set_child (GTK_POPOVER (popover), label);
++      gtk_widget_set_parent (popover, parent);
++      gtk_window_set_child (GTK_WINDOW (window), parent);
++      gtk_window_present (GTK_WINDOW (window));
++
++      gtk_popover_popup (GTK_POPOVER (popover));
++      g_assert_true (gtk_widget_get_visible (popover));
++      g_assert_false (gtk_widget_compute_expand (parent, GTK_ORIENTATION_HORIZONTAL));
++      g_assert_false (gtk_widget_compute_expand (parent, GTK_ORIENTATION_VERTICAL));
++
++      gtk_widget_unparent (popover);
++      gtk_window_destroy (GTK_WINDOW (window));
++    }
++}
++
+ static void
+ test_popover_refuse_layout_manager (void)
+ {
+@@ -987,6 +1016,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/regression/colordialogbutton/set-after-dispose", test_color_dialog_button_set_after_dispose);
+   g_test_add_func ("/regression/fontdialogbutton/set-after-dispose", test_font_dialog_button_set_after_dispose);
+   g_test_add_func ("/regression/fontdialogbutton/set-level", test_font_dialog_button_set_level);
++  g_test_add_func ("/regression/popover/expand", test_popover_expand);
+   g_test_add_func ("/regression/popover/refuse-layout-manager", test_popover_refuse_layout_manager);
+   g_test_add_func ("/regression/overlay/replace-layout-manager", test_overlay_replace_layout_manager);
+   g_test_add_data_func ("/regression/textview/reset-buffer", NULL, test_text_view_reset_buffer);

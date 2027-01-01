@@ -5,7 +5,7 @@ set -euo pipefail
 libraries=$(realpath "$1")
 shift
 cd "$(dirname "$0")"
-[ $# -gt 0 ] || set -- list-scroll popover-focus menu-key submenu-selected submenu-rest item-drag header-drag nested-swipe
+[ $# -gt 0 ] || set -- list-scroll popover-focus popover-outside menu-key submenu-selected submenu-rest item-drag header-drag nested-swipe
 
 in_mutter() {
   if [ "$1" = nested-swipe ]; then

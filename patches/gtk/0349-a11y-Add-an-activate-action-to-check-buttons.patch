@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mateo <matedominguez2@gmail.com>
+Date: Thu, 17 Dec 2026 16:35:27 -0300
+Subject: [PATCH] a11y: Add an "activate" action to check buttons
+
+A check button had no action, so assistive technologies could neither
+check it nor select a radio button, except with synthesized input.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10873>
+
+Reduced to check buttons, and adapted to GTK 4.22, which has an action
+muxer. The test is Glitter's.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3550
+Packet: gtk-a11y-check-button-action
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/6583
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10873
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspiaction.c b/gtk/a11y/gtkatspiaction.c
+index 1e89fcdfa929fe7c23b2452e07edd941197073c8..04640d14d3a0cb64e343961b38f1c08e4b808bb3 100644
+--- a/gtk/a11y/gtkatspiaction.c
++++ b/gtk/a11y/gtkatspiaction.c
+@@ -30,6 +30,7 @@
+ #include "gtkactionable.h"
+ #include "gtkactionmuxerprivate.h"
+ #include "gtkbutton.h"
++#include "gtkcheckbutton.h"
+ #include "gtkcolorswatchprivate.h"
+ #include "gtkentryprivate.h"
+ #include "gtkexpander.h"
+@@ -820,6 +821,22 @@ static const GDBusInterfaceVTable search_entry_action_vtable = {
+ /* }}} */
+ /* {{{ GtkWidget */
+ 
++static gboolean
++activate_widget (GtkAtSpiContext *context)
++{
++  GtkAccessible *accessible = gtk_at_context_get_accessible (GTK_AT_CONTEXT (context));
++
++  return gtk_widget_activate (GTK_WIDGET (accessible));
++}
++
++static const Action activate_action = {
++  .name = "activate",
++  .localized_name = NC_("accessibility", "Activate"),
++  .description = NC_("accessibility", "Activates the widget"),
++  .keybinding = "",
++  .activate = activate_widget,
++};
++
+ static gboolean
+ is_valid_action (GtkActionMuxer *muxer,
+                  const char     *action_name)
+@@ -924,17 +941,28 @@ widget_handle_method (GDBusConnection       *connection,
+     actions = gtk_action_muxer_list_actions (muxer, TRUE);
+ 
+   int n_actions = actions != NULL ? g_strv_length (actions) : 0;
++  int n_builtin = GTK_IS_CHECK_BUTTON (widget) ? 1 : 0;
++  int action_idx = -1;
++  int node_idx;
++
++  if (g_variant_is_of_type (parameters, G_VARIANT_TYPE ("(i)")))
++    g_variant_get (parameters, "(i)", &action_idx);
++
++  if (action_idx >= 0 && action_idx < n_builtin)
++    {
++      action_handle_method (self, method_name, parameters, invocation, &activate_action, n_builtin);
++      g_strfreev (actions);
++      return;
++    }
++
++  node_idx = action_idx >= 0 ? action_idx - n_builtin : -1;
+ 
+   /* XXX: We need more fields in the action API */
+   if (g_strcmp0 (method_name, "GetName") == 0 ||
+       g_strcmp0 (method_name, "GetLocalizedName") == 0 ||
+       g_strcmp0 (method_name, "GetDescription") == 0)
+     {
+-      int action_idx;
+-
+-      g_variant_get (parameters, "(i)", &action_idx);
+-
+-      const char *action = get_action_at_index (muxer, actions, n_actions, action_idx);
++      const char *action = get_action_at_index (muxer, actions, n_actions, node_idx);
+ 
+       if (action != NULL && gtk_widget_is_sensitive (widget))
+         g_dbus_method_invocation_return_value (invocation, g_variant_new ("(s)", action));
+@@ -947,11 +975,7 @@ widget_handle_method (GDBusConnection       *connection,
+     }
+   else if (g_strcmp0 (method_name, "DoAction") == 0)
+     {
+-      int action_idx;
+-
+-      g_variant_get (parameters, "(i)", &action_idx);
+-
+-      const char *action = get_action_at_index (muxer, actions, n_actions, action_idx);
++      const char *action = get_action_at_index (muxer, actions, n_actions, node_idx);
+ 
+       if (action != NULL && gtk_widget_is_sensitive (widget))
+         {
+@@ -970,11 +994,7 @@ widget_handle_method (GDBusConnection       *connection,
+     }
+   else if (g_strcmp0 (method_name, "GetKeyBinding") == 0)
+     {
+-      int action_idx;
+-
+-      g_variant_get (parameters, "(i)", &action_idx);
+-
+-      const char *action = get_action_at_index (muxer, actions, n_actions, action_idx);
++      const char *action = get_action_at_index (muxer, actions, n_actions, node_idx);
+ 
+       if (action != NULL && gtk_widget_is_sensitive (widget))
+         g_dbus_method_invocation_return_value (invocation, g_variant_new ("(s)", ""));
+@@ -989,6 +1009,17 @@ widget_handle_method (GDBusConnection       *connection,
+     {
+       GVariantBuilder builder = G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE ("a(sss)"));
+ 
++      if (n_builtin > 0)
++        {
++          char *keybinding = get_keybinding (self);
++
++          g_variant_builder_add (&builder, "(sss)",
++                                 g_dpgettext2 (GETTEXT_PACKAGE, "accessibility", activate_action.localized_name),
++                                 g_dpgettext2 (GETTEXT_PACKAGE, "accessibility", activate_action.description),
++                                 keybinding);
++          g_free (keybinding);
++        }
++
+       if (n_actions >= 0 && gtk_widget_is_sensitive (widget))
+         add_muxer_actions (muxer, actions, n_actions, &builder);
+ 
+@@ -1026,7 +1057,8 @@ widget_handle_get_property (GDBusConnection  *connection,
+   int n_actions = actions != NULL ? g_strv_length (actions) : 0;
+ 
+   if (g_strcmp0 (property_name, "NActions") == 0)
+-    res = g_variant_new ("i", get_valid_actions (muxer, actions, n_actions));
++    res = g_variant_new_int32 (get_valid_actions (muxer, actions, n_actions) +
++                               (GTK_IS_CHECK_BUTTON (widget) ? 1 : 0));
+   else
+     g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                  "Unknown property '%s'", property_name);
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 218818bba4572faddc5fbd1096be890e4e59599e..f8769ba59c57da4dac420a50f00258392eb13690 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -1274,6 +1274,56 @@ test_hidden_window (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_check_button_action (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *window, *button;
++  GVariant *reply;
++  char *destination, *path;
++  const char *name;
++  gboolean activated;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  window = gtk_window_new ();
++  button = gtk_check_button_new_with_label ("Check");
++  gtk_window_set_child (GTK_WINDOW (window), button);
++  gtk_window_present (GTK_WINDOW (window));
++
++  get_reference (button, &destination, &path);
++
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Action", "GetName",
++                            g_variant_new ("(i)", 0));
++  g_variant_get (reply, "(&s)", &name);
++  g_assert_cmpstr (name, ==, "activate");
++  g_variant_unref (reply);
++
++  for (int i = 0; i < 3; i++)
++    {
++      /* An insensitive button stays as it is */
++      if (i == 2)
++        gtk_widget_set_sensitive (button, FALSE);
++
++      reply = call_application (bus, destination, path,
++                                "org.a11y.atspi.Action", "DoAction",
++                                g_variant_new ("(i)", 0));
++      g_variant_get (reply, "(b)", &activated);
++      g_variant_unref (reply);
++      g_assert_cmpint (activated, ==, i < 2);
++      g_assert_cmpint (gtk_check_button_get_active (GTK_CHECK_BUTTON (button)), ==, i == 0);
++    }
++
++  g_free (destination);
++  g_free (path);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ /* A link has the focus while it is at the cursor of a label with the focus */
+ static void
+ test_link_focus (gconstpointer data)
+@@ -1820,6 +1870,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/showing", &bus, test_showing);
+   g_test_add_data_func ("/a11y/atspi/focus-before-realize", &bus, test_focus_before_realize);
+   g_test_add_data_func ("/a11y/atspi/hidden-window", &bus, test_hidden_window);
++  g_test_add_data_func ("/a11y/atspi/check-button-action", &bus, test_check_button_action);
+   g_test_add_data_func ("/a11y/atspi/link-focus", &bus, test_link_focus);
+   g_test_add_data_func ("/a11y/atspi/link-reference", &bus, test_link_reference);
+   g_test_add_data_func ("/a11y/atspi/selected-child", &bus, test_selected_child);

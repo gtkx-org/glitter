@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Benjamin Otte <otte@redhat.com>
+Date: Wed, 29 Apr 2026 07:26:21 +0200
+Subject: [PATCH] rendernodeparser: Don't print extra semicolon
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9884>
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4129
+Packet: gtk-displacement-node-serialization
+Forwarded: not-needed
+Applied-Upstream: 4.23.1, commit:94c4fe4efa17ff97a8b1c06b9e9e79d365711f82
+
+diff --git a/gsk/gskrendernodeparser.c b/gsk/gskrendernodeparser.c
+index 0a0db7af6d0ca05ee2e390d7ecb6658b1755025a..329134fcbb1be570136dab70816f02c376973a27 100644
+--- a/gsk/gskrendernodeparser.c
++++ b/gsk/gskrendernodeparser.c
+@@ -5988,7 +5988,6 @@ append_channels_param (Printer         *p,
+                           param_name,
+                           channel_names[channel1],
+                           channel_names[channel2]);
+-  g_string_append (p->str, ";\n");
+ }
+ 
+ static void

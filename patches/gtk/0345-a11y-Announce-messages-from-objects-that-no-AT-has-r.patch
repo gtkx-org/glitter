@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:42:43 +0100
+Subject: [PATCH] a11y: Announce messages from objects that no AT has read
+
+gtk_accessible_announce() dropped the message when the AT context was not
+realized, which it is once an assistive technology has read the object or
+the object has had the focus. Realize the context of a widget in a window
+that is shown, as for a platform state.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3690
+Packet: gtk-a11y-announce-unrealized
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkatcontext.c b/gtk/gtkatcontext.c
+index e69ab55e09c95c24180abb739dda429abff6a9c9..4ebbe0d576589a7fc96bf7dcd1e63a6483f61ff8 100644
+--- a/gtk/gtkatcontext.c
++++ b/gtk/gtkatcontext.c
+@@ -1858,6 +1858,14 @@ gtk_at_context_announce (GtkATContext                      *self,
+                          const char                        *message,
+                          GtkAccessibleAnnouncementPriority  priority)
+ {
++  /* A context can't be realized before its widget is in a window, and roots
++   * unrealize theirs on unmap, to hide the window from ATs
++   */
++  if (GTK_IS_ROOT (self->accessible)
++      ? gtk_widget_get_mapped (GTK_WIDGET (self->accessible))
++      : GTK_IS_WIDGET (self->accessible) && gtk_widget_get_realized (GTK_WIDGET (self->accessible)))
++    gtk_at_context_realize (self);
++
+   if (!self->realized)
+     return;
+ 
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 0b1420449284ae9b85a5d10875376a37a1ba74c7..0c363d43dd52223c844d32d9d3574b3e4496bc94 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -1065,6 +1065,54 @@ test_text_without_contents (gconstpointer data)
+   g_object_unref (widget);
+ }
+ 
++/* No assistive technology has read the label */
++static void
++test_announce (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *window, *label;
++  GtkATContext *context;
++  guint id;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  window = gtk_window_new ();
++  label = gtk_label_new ("Status");
++
++  /* ATs don't see a widget outside of a window, or one in a window that was never shown */
++  gtk_accessible_announce (GTK_ACCESSIBLE (label), "Unrooted",
++                           GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
++  gtk_window_set_child (GTK_WINDOW (window), label);
++  gtk_accessible_announce (GTK_ACCESSIBLE (label), "Unrealized",
++                           GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
++  context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (label));
++  g_assert_false (gtk_at_context_is_realized (context));
++  g_object_unref (context);
++
++  gtk_window_present (GTK_WINDOW (window));
++
++  id = start_events (bus, window);
++  gtk_accessible_announce (GTK_ACCESSIBLE (label), "Sent",
++                           GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
++  add_event_source (label, "label");
++  assert_events (bus, label, "Announcement", "label Announcement 1");
++
++  /* ATs don't see a window that is hidden */
++  gtk_widget_set_visible (window, FALSE);
++  context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (window));
++  gtk_accessible_announce (GTK_ACCESSIBLE (window), "Hidden",
++                           GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
++  g_assert_false (gtk_at_context_is_realized (context));
++  g_object_unref (context);
++
++  stop_events (bus, id);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ /* A link has the focus while it is at the cursor of a label with the focus */
+ static void
+ test_link_focus (gconstpointer data)
+@@ -1607,6 +1655,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-index", &bus, test_transient_child_at_index);
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-point", &bus, test_transient_child_at_point);
+   g_test_add_data_func ("/a11y/atspi/link-object", &bus, test_link_object);
++  g_test_add_data_func ("/a11y/atspi/announce", &bus, test_announce);
+   g_test_add_data_func ("/a11y/atspi/link-focus", &bus, test_link_focus);
+   g_test_add_data_func ("/a11y/atspi/link-reference", &bus, test_link_reference);
+   g_test_add_data_func ("/a11y/atspi/selected-child", &bus, test_selected_child);

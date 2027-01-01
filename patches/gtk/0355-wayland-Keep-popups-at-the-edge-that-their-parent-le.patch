@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:38:05 +0100
+Subject: [PATCH] wayland: Keep popups at the edge that their parent left by
+
+Wayland only takes an anchor inside of the parent surface. An anchor
+outside of it was replaced by the top left pixel of the parent, so an
+open popover jumped to that corner when its widget was scrolled out of
+the window.
+
+Use the nearest part of the parent instead.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3848
+Packet: gtk-popup-anchor-outside-parent
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/wayland/gdkpopup-wayland.c b/gdk/wayland/gdkpopup-wayland.c
+index cdd59b2db6ad6ea776c8f60bd21fe5a464b3e8dd..ee0cb4db45c928b63b1b845edf2cfb757f6acac3 100644
+--- a/gdk/wayland/gdkpopup-wayland.c
++++ b/gdk/wayland/gdkpopup-wayland.c
+@@ -787,6 +787,19 @@ update_popup_layout_state (GdkWaylandPopup *wayland_popup,
+   GDK_SURFACE (wayland_popup)->popup.surface_anchor = surface_anchor;
+ }
+ 
++static void
++clamp_to_parent (int *start,
++                 int *size,
++                 int  parent_start,
++                 int  parent_size)
++{
++  int first = *start - parent_start;
++  int end = CLAMP (first + *size, 1, MAX (parent_size, 1));
++
++  *start = CLAMP (first, 0, end - 1);
++  *size = end - *start;
++}
++
+ static gpointer
+ create_dynamic_positioner (GdkWaylandPopup *wayland_popup,
+                            int              width,
+@@ -831,20 +844,11 @@ create_dynamic_positioner (GdkWaylandPopup *wayland_popup,
+ 
+   /* Wayland protocol requires that the anchor rect is specified
+    * wrt. to the parent geometry, and that it is non-empty and
+-   * contained in the parent geometry.
++   * contained in the parent geometry. The nearest part of the
++   * parent stands in for an anchor rect outside of it.
+    */
+-  if (!gdk_rectangle_intersect (&parent_geometry, &anchor_rect, &anchor_rect))
+-    {
+-      anchor_rect.x = 0;
+-      anchor_rect.y = 0;
+-      anchor_rect.width = 1;
+-      anchor_rect.height = 1;
+-    }
+-  else
+-    {
+-      anchor_rect.x -= parent_geometry.x;
+-      anchor_rect.y -= parent_geometry.y;
+-    }
++  clamp_to_parent (&anchor_rect.x, &anchor_rect.width, parent_geometry.x, parent_geometry.width);
++  clamp_to_parent (&anchor_rect.y, &anchor_rect.height, parent_geometry.y, parent_geometry.height);
+ 
+   gdk_popup_layout_get_offset (layout, &rect_anchor_dx, &rect_anchor_dy);
+ 

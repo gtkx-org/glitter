@@ -1,0 +1,276 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 04:11:16 +0100
+Subject: [PATCH] gl: Draw blurs without GL_CLAMP_TO_BORDER
+
+Blurs, blurred shadows and displacements need textures that are
+transparent outside of their bounds. OpenGL ES 3.0 and 3.1 can only do
+that with an extension, and GTK did not check for it. Without it, the
+content is repeated beside itself. The virgl driver always has the
+extension. If the host can't clamp to the border, the shadow's color
+fills the area around the shadow or the context is lost.
+
+Add a border-clamp feature that is off for virgl and for drivers
+without the extension, and make the shaders clamp when it is off.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4033
+Packet: gtk-gl-border-clamp
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/docs/reference/gtk/running.md b/docs/reference/gtk/running.md
+index 766f0f03a15c5afd55530e95bd108947eb75f332..e49433ffce0d7edc1cf0aac02d118510ae33b90d 100644
+--- a/docs/reference/gtk/running.md
++++ b/docs/reference/gtk/running.md
+@@ -417,6 +417,9 @@ does not support them.
+ `external-objects-win32`
+ : GL_EXT_memory_object_win32 and GL_EXT_semaphore_win32
+ 
++`border-clamp`
++: GL_EXT_texture_border_clamp
++
+ ### `GDK_VULKAN_DISABLE`
+ 
+ This variable can be set to a list of values, which cause GDK to
+diff --git a/gdk/gdkglcontext.c b/gdk/gdkglcontext.c
+index caf88ed95e7cf4179c493ac0e21234dab09cc035..674d2371bd9ffaee1443f1a50964065118f3d89c 100644
+--- a/gdk/gdkglcontext.c
++++ b/gdk/gdkglcontext.c
+@@ -109,6 +109,7 @@ const GdkDebugKey gdk_gl_feature_keys[] = {
+   { "external-objects", GDK_GL_FEATURE_EXTERNAL_OBJECTS, "GL_EXT_memory_object and GL_EXT_semaphore"},
+   { "external-objects-win32", GDK_GL_FEATURE_EXTERNAL_OBJECTS_WIN32, "GL_EXT_memory_object_win32 and GL_EXT_semaphore_win32" },
+   { "blend-func-extended", GDK_GL_FEATURE_BLEND_FUNC_EXTENDED, "GL_EXT_blend_func_extended" },
++  { "border-clamp", GDK_GL_FEATURE_BORDER_CLAMP, "GL_EXT_texture_border_clamp" },
+ };
+ 
+ typedef struct _GdkGLContextPrivate GdkGLContextPrivate;
+@@ -1821,6 +1822,15 @@ gdk_gl_context_check_features (GdkGLContext *context)
+       epoxy_has_gl_extension ("GL_EXT_blend_func_extended"))
+     features |= GDK_GL_FEATURE_BLEND_FUNC_EXTENDED;
+ 
++  /* virgl has the extension even if the host of the virtual machine can't
++   * clamp to the border
++   */
++  if ((gdk_gl_context_check_version (context, "3.0", "3.2") ||
++       epoxy_has_gl_extension ("GL_OES_texture_border_clamp") ||
++       epoxy_has_gl_extension ("GL_EXT_texture_border_clamp")) &&
++      !g_str_has_prefix ((const char *) glGetString (GL_RENDERER), "virgl"))
++    features |= GDK_GL_FEATURE_BORDER_CLAMP;
++
+   return features;
+ }
+ 
+diff --git a/gdk/gdkglcontextprivate.h b/gdk/gdkglcontextprivate.h
+index e0702f808b4c95f0f44f46f32538aac4395c4131..f347eca2afa8d672316e18e3000de0a54e519dfd 100644
+--- a/gdk/gdkglcontextprivate.h
++++ b/gdk/gdkglcontextprivate.h
+@@ -35,6 +35,7 @@ typedef enum {
+   GDK_GL_FEATURE_EXTERNAL_OBJECTS           = 1 << 3,
+   GDK_GL_FEATURE_EXTERNAL_OBJECTS_WIN32     = 1 << 4,
+   GDK_GL_FEATURE_BLEND_FUNC_EXTENDED        = 1 << 5,
++  GDK_GL_FEATURE_BORDER_CLAMP               = 1 << 6,
+ } GdkGLFeatures;
+ 
+ #define GDK_GL_N_FEATURES 3
+diff --git a/gsk/gpu/gskgldevice.c b/gsk/gpu/gskgldevice.c
+index c5d39a37d3babd327a08b80877bb0edfaf5c859b..b11d54361aa7ec03fb3f2c6cb3a0c989fdb6ff81 100644
+--- a/gsk/gpu/gskgldevice.c
++++ b/gsk/gpu/gskgldevice.c
+@@ -182,6 +182,16 @@ gsk_gl_device_init (GskGLDevice *self)
+   self->gl_programs = g_hash_table_new_full (gl_program_key_hash, gl_program_key_equal, g_free, free_gl_program);
+ }
+ 
++static gboolean
++gsk_gl_device_has_gl_feature (GskGLDevice   *self,
++                              GdkGLFeatures  feature)
++{
++  GdkDisplay *display = gsk_gpu_device_get_display (GSK_GPU_DEVICE (self));
++  GdkGLContext *context = gdk_display_get_gl_context (display);
++
++  return gdk_gl_context_has_feature (context, feature);
++}
++
+ static void
+ gsk_gl_device_setup_samplers (GskGLDevice *self)
+ {
+@@ -198,7 +208,8 @@ gsk_gl_device_setup_samplers (GskGLDevice *self)
+     [GSK_GPU_SAMPLER_TRANSPARENT] = {
+       .min_filter = GL_LINEAR,
+       .mag_filter = GL_LINEAR,
+-      .wrap = GL_CLAMP_TO_BORDER,
++      .wrap = gsk_gl_device_has_gl_feature (self, GDK_GL_FEATURE_BORDER_CLAMP) ? GL_CLAMP_TO_BORDER
++                                                                               : GL_CLAMP_TO_EDGE,
+     },
+     [GSK_GPU_SAMPLER_REPEAT] = {
+       .min_filter = GL_LINEAR,
+@@ -385,16 +396,6 @@ print_shader_info (const char *prefix,
+     }
+ }
+ 
+-static gboolean
+-gsk_gl_device_has_gl_feature (GskGLDevice   *self,
+-                              GdkGLFeatures  feature)
+-{
+-  GdkDisplay *display = gsk_gpu_device_get_display (GSK_GPU_DEVICE (self));
+-  GdkGLContext *context = gdk_display_get_gl_context (display);
+-
+-  return gdk_gl_context_has_feature (context, feature);
+-}
+-
+ static GLuint
+ gsk_gl_device_load_shader (GskGLDevice       *self,
+                            const char        *program_name,
+@@ -429,6 +430,9 @@ gsk_gl_device_load_shader (GskGLDevice       *self,
+       g_assert (!gsk_gpu_shader_flags_has_external_textures (flags));
+     }
+ 
++  if (!gsk_gl_device_has_gl_feature (self, GDK_GL_FEATURE_BORDER_CLAMP))
++    g_string_append (preamble, "#define GSK_NO_BORDER_CLAMP 1\n");
++
+   /* work with AMD's compiler, too */
+   if (gsk_gpu_shader_flags_has_external_texture0 (flags))
+     g_string_append (preamble, "#define GSK_TEXTURE0_IS_EXTERNAL 1\n");
+diff --git a/gsk/gpu/shaders/common.glsl b/gsk/gpu/shaders/common.glsl
+index ddf53f62620b365aaf0d3c41b6ac5f41a26a59a9..fca75eac4b3fb6dffd22687e9e52b09b2680ae91 100644
+--- a/gsk/gpu/shaders/common.glsl
++++ b/gsk/gpu/shaders/common.glsl
+@@ -157,6 +157,24 @@ gsk_texture_straight_alpha (sampler2D tex,
+   return mix (mix (tl, tr, pos.x), mix (bl, br, pos.x), pos.y);
+ }
+ 
++/* For textures with GSK_GPU_SAMPLER_TRANSPARENT, which clamps to the edge
++ * if the driver can't clamp to the border
++ */
++#ifdef GSK_NO_BORDER_CLAMP
++float
++gsk_transparent_border (vec2 size,
++                        vec2 pos)
++{
++  vec2 inside = clamp (min (pos, 1.0 - pos) * size + 0.5, 0.0, 1.0);
++  return inside.x * inside.y;
++}
++
++#define gsk_texture_transparent(tex, pos) \
++  (texture (tex, pos) * gsk_transparent_border (vec2 (textureSize (tex, 0)), pos))
++#else
++#define gsk_texture_transparent(tex, pos) texture (tex, pos)
++#endif
++
+ #if GSK_N_TEXTURES > 0
+ vec4
+ gsk_texture0 (vec2 pos)
+diff --git a/gsk/gpu/shaders/gskgpublur.glsl b/gsk/gpu/shaders/gskgpublur.glsl
+index e1858ce18277f966e3f7c60db912e04038576c42..24acb6494b9e71fb45cc53b7c0b99f231212d71e 100644
+--- a/gsk/gpu/shaders/gskgpublur.glsl
++++ b/gsk/gpu/shaders/gskgpublur.glsl
+@@ -57,15 +57,15 @@ run (out vec4 color,
+      out vec2 position)
+ {
+   vec3 incremental_gaussian = _initial_gaussian;
+-  vec4 sum = texture (GSK_TEXTURE0, _tex_coord) * incremental_gaussian.x;
++  vec4 sum = gsk_texture_transparent (GSK_TEXTURE0, _tex_coord) * incremental_gaussian.x;
+   float coefficient_sum = incremental_gaussian.x;
+   incremental_gaussian.xy *= incremental_gaussian.yz;
+   vec2 p = _tex_blur_step;
+ 
+   for (uint i = 0u; i < _samples_per_side; i++)
+     {
+-      sum += texture (GSK_TEXTURE0, _tex_coord - p) * incremental_gaussian.x;
+-      sum += texture (GSK_TEXTURE0, _tex_coord + p) * incremental_gaussian.x;
++      sum += gsk_texture_transparent (GSK_TEXTURE0, _tex_coord - p) * incremental_gaussian.x;
++      sum += gsk_texture_transparent (GSK_TEXTURE0, _tex_coord + p) * incremental_gaussian.x;
+ 
+       coefficient_sum += 2.0 * incremental_gaussian.x;
+       incremental_gaussian.xy *= incremental_gaussian.yz;
+diff --git a/gsk/gpu/shaders/gskgpudisplacement.glsl b/gsk/gpu/shaders/gskgpudisplacement.glsl
+index 4c3fd25b2579a24328bb6da9688042fe296e96cb..02150f54ea0c061286aa74fde86b91c720e0d071 100644
+--- a/gsk/gpu/shaders/gskgpudisplacement.glsl
++++ b/gsk/gpu/shaders/gskgpudisplacement.glsl
+@@ -62,13 +62,13 @@ void
+ run (out vec4 color,
+      out vec2 position)
+ {
+-  vec4 displace_sample = texture (GSK_TEXTURE0, _displacement_coord);
++  vec4 displace_sample = gsk_texture_transparent (GSK_TEXTURE0, _displacement_coord);
+   vec2 displace = vec2 (displace_sample[_channels[0]], displace_sample[_channels[1]]);
+   displace = _scale * (displace - _offset);
+   displace = clamp (displace, -_max, _max);
+   vec2 child_coord = rect_get_coord (_child_rect, _pos + displace);
+ 
+-  color = output_color_alpha (texture (GSK_TEXTURE1, child_coord),
++  color = output_color_alpha (gsk_texture_transparent (GSK_TEXTURE1, child_coord),
+                               rect_coverage (_rect, _pos) *
+                               _opacity);
+   position = _pos;
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index 95f91da34816ed4f285aa706a65ab1033024b0a6..7f4c6a2af4cec3a97664fa97fa4eac8b7147427b 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -555,6 +555,48 @@ test_looks_like (gconstpointer data)
+ #define PERSPECTIVE_EXPECTED \
+   "color { bounds: 0 0 50 50; color: red; }"
+ 
++/* The gray rectangles cover all pixels that the blurs reach */
++#define BLUR_EXPECTED \
++  "color { bounds: 0 0 180 80; color: white; }" \
++  "color { bounds: 16 16 48 48; color: gray; }" \
++  "color { bounds: 116 16 48 48; color: gray; }"
++
++#define BLUR_NODE \
++  "color { bounds: 0 0 180 80; color: white; }" \
++  "blur { blur: 12; child: color { bounds: 30 30 20 20; color: blue; } }" \
++  "shadow { shadows: red 0 0 12; child: color { bounds: 130 30 20 20; color: black; } }" \
++  "color { bounds: 16 16 48 48; color: gray; }" \
++  "color { bounds: 116 16 48 48; color: gray; }"
++
++/* Few drivers can't clamp to the border, but every driver can do without it */
++static void
++test_blur_no_border_clamp (void)
++{
++  GdkDisplay *display;
++  GskRenderer *renderer;
++  GError *error = NULL;
++
++  g_setenv ("GDK_GL_DISABLE", "border-clamp", TRUE);
++  display = gdk_display_open (NULL);
++  renderer = gsk_gl_renderer_new ();
++
++  if (gsk_renderer_realize_for_display (renderer, display, &error))
++    {
++      assert_looks_like (renderer, BLUR_NODE, BLUR_EXPECTED);
++      gsk_renderer_unrealize (renderer);
++      gdk_gl_context_clear_current ();
++    }
++  else
++    {
++      g_test_skip_printf ("GskGLRenderer not available: %s", error->message);
++      g_clear_error (&error);
++    }
++
++  g_object_unref (renderer);
++  gdk_display_close (display);
++  g_unsetenv ("GDK_GL_DISABLE");
++}
++
+ static const LooksLikeTest looks_like_tests[] = {
+   { "/rendernode/component-transfer/tables/cairo", gsk_cairo_renderer_new, TABLES_NODE, TABLES_EXPECTED },
+   { "/rendernode/component-transfer/tables/gl", gsk_gl_renderer_new, TABLES_NODE, TABLES_EXPECTED },
+@@ -564,6 +606,8 @@ static const LooksLikeTest looks_like_tests[] = {
+   { "/rendernode/component-transfer/offset/vulkan", gsk_vulkan_renderer_new, OFFSET_NODE, OFFSET_EXPECTED },
+   { "/rendernode/transform/perspective-clip/gl", gsk_gl_renderer_new, PERSPECTIVE_NODE, PERSPECTIVE_EXPECTED },
+   { "/rendernode/transform/perspective-clip/vulkan", gsk_vulkan_renderer_new, PERSPECTIVE_NODE, PERSPECTIVE_EXPECTED },
++  { "/rendernode/blur/outside/gl", gsk_gl_renderer_new, BLUR_NODE, BLUR_EXPECTED },
++  { "/rendernode/blur/outside/vulkan", gsk_vulkan_renderer_new, BLUR_NODE, BLUR_EXPECTED },
+ };
+ 
+ static void
+@@ -837,6 +881,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/rendernode/container/disjoint", test_container_disjoint);
+   for (gsize i = 0; i < G_N_ELEMENTS (looks_like_tests); i++)
+     g_test_add_data_func (looks_like_tests[i].name, &looks_like_tests[i], test_looks_like);
++  g_test_add_func ("/rendernode/blur/no-border-clamp", test_blur_no_border_clamp);
+   g_test_add_func ("/renderer/gl-stroke-masks", test_gl_stroke_masks);
+   g_test_add_func ("/renderer/cairo", test_cairo_renderer);
+   g_test_add_func ("/renderer/gl", test_gl_renderer);

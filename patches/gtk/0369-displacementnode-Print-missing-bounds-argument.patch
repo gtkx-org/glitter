@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Benjamin Otte <otte@redhat.com>
+Date: Wed, 29 Apr 2026 08:25:30 +0200
+Subject: [PATCH] displacementnode: Print missing bounds argument
+
+oops
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9884>
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4129
+Packet: gtk-displacement-node-serialization
+Forwarded: not-needed
+Applied-Upstream: 4.23.1, commit:29ed87897c498bccb9bbb3ae6494de73b749f1c8
+
+diff --git a/gsk/gskrendernodeparser.c b/gsk/gskrendernodeparser.c
+index 329134fcbb1be570136dab70816f02c376973a27..2283c5477314bf41020ae1eb436164321413d2d4 100644
+--- a/gsk/gskrendernodeparser.c
++++ b/gsk/gskrendernodeparser.c
+@@ -6768,6 +6768,7 @@ G_GNUC_END_IGNORE_DEPRECATIONS
+         scale = gsk_displacement_node_get_scale (node);
+         offset = gsk_displacement_node_get_offset (node);
+         start_node (p, "displacement", node_name);
++        append_rect_param (p, "bounds", &node->bounds);
+         append_node_param (p, "child", gsk_displacement_node_get_child (node));
+         append_node_param (p, "displacement", gsk_displacement_node_get_displacement (node));
+         append_two_float_param (p, "max", max->width, max->height);
+diff --git a/testsuite/gsk/meson.build b/testsuite/gsk/meson.build
+index f67e9ae306b83c747c3ebd2e662db554fcbfdf43..45fee969309f6fc9a5d415cf5c22098163fe4723 100644
+--- a/testsuite/gsk/meson.build
++++ b/testsuite/gsk/meson.build
+@@ -467,6 +467,8 @@ node_parser_tests = [
+   'debug-fail.node',
+   'debug-fail.ref.node',
+   'debug-fail.errors',
++  'displacement.node',
++  'displacement.ref.node',
+   'empty-blend.node',
+   'empty-blend.ref.node',
+   'empty-blur.node',
+diff --git a/testsuite/gsk/nodeparser/displacement.node b/testsuite/gsk/nodeparser/displacement.node
+new file mode 100644
+index 0000000000000000000000000000000000000000..59aa974e95eaf59f61d4b6371cc52cbc1d8e08a1
+--- /dev/null
++++ b/testsuite/gsk/nodeparser/displacement.node
+@@ -0,0 +1,15 @@
++displacement {
++  bounds: 10 20 30 40;
++  child: color {
++    bounds: 10 20 30 40;
++    color: green;
++  }
++  displacement: color {
++    bounds: 15 25 20 30;
++    color: red;
++  }
++  max: 8 9;
++  scale: 16 17;
++  offset: 0.25 0.75;
++  channels: blue alpha;
++}
+diff --git a/testsuite/gsk/nodeparser/displacement.ref.node b/testsuite/gsk/nodeparser/displacement.ref.node
+new file mode 100644
+index 0000000000000000000000000000000000000000..2b8ade85aa4c2ccfeed0c7b27fc8e3df79524c8c
+--- /dev/null
++++ b/testsuite/gsk/nodeparser/displacement.ref.node
+@@ -0,0 +1,15 @@
++displacement {
++  bounds: 10 20 30 40;
++  child: color {
++    bounds: 10 20 30 40;
++    color: rgb(0,128,0);
++  }
++  displacement: color {
++    bounds: 15 25 20 30;
++    color: rgb(255,0,0);
++  }
++  max: 8 9;
++  scale: 16 17;
++  offset: 0.25 0.75;
++  channels: blue alpha;
++}

@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:39:53 +0100
+Subject: [PATCH] dropdown: Don't warn when searching without a model
+
+Typing in the search entry of a drop-down without a model, or pressing
+Escape there, logged a critical.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4115
+Packet: gtk-dropdown-search-without-model
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdropdown.c b/gtk/gtkdropdown.c
+index ce50519b9f42d7916ae3ec5c954b12449bbcdbe9..6d75e0914bf6201e49499b741fa2a9ae4a82d36e 100644
+--- a/gtk/gtkdropdown.c
++++ b/gtk/gtkdropdown.c
+@@ -353,6 +353,9 @@ search_changed (GtkSearchEntry *entry, gpointer data)
+   const char *text;
+   GtkFilter *filter;
+ 
++  if (self->filter_model == NULL)
++    return;
++
+   text  = gtk_editable_get_text (GTK_EDITABLE (entry));
+ 
+   filter = gtk_filter_list_model_get_filter (GTK_FILTER_LIST_MODEL (self->filter_model));
+@@ -374,6 +377,9 @@ search_stop (GtkSearchEntry *entry, gpointer data)
+   GtkDropDown *self = data;
+   GtkFilter *filter;
+ 
++  if (self->filter_model == NULL)
++    return;
++
+   filter = gtk_filter_list_model_get_filter (GTK_FILTER_LIST_MODEL (self->filter_model));
+   if (GTK_IS_STRING_FILTER (filter))
+     {
+diff --git a/testsuite/gtk/dropdown.c b/testsuite/gtk/dropdown.c
+index a6bb4f53ebc206ca136e8cb8b844c0e6a0d2d725..2b43cdf556ab5fa1a6f755669c40f5b429ad4d98 100644
+--- a/testsuite/gtk/dropdown.c
++++ b/testsuite/gtk/dropdown.c
+@@ -231,6 +231,22 @@ test_search_activate (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_search_without_model (void)
++{
++  GtkWidget *drop_down = create_drop_down (4, 1);
++  GtkWidget *entry = find_descendant (drop_down, GTK_TYPE_SEARCH_ENTRY);
++  GtkWidget *window;
++
++  gtk_drop_down_set_enable_search (GTK_DROP_DOWN (drop_down), TRUE);
++  window = open_drop_down (drop_down);
++  gtk_drop_down_set_model (GTK_DROP_DOWN (drop_down), NULL);
++  g_signal_emit_by_name (entry, "search-changed");
++  g_signal_emit_by_name (entry, "stop-search");
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ unset_model (GtkDropDown *drop_down)
+ {
+@@ -358,6 +374,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/dropdown/focus/no-selection", test_focus_without_selection);
+   g_test_add_func ("/dropdown/search/first-match", test_search_first_match);
+   g_test_add_func ("/dropdown/search/activate", test_search_activate);
++  g_test_add_func ("/dropdown/search/without-model", test_search_without_model);
+ 
+   return g_test_run ();
+ }

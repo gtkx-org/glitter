@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:36:16 +0100
+Subject: [PATCH] a11y: Return an error for a link that does not exist
+
+An assistive technology can ask a label for a link that it does not have,
+for example when the text has changed in the meantime. GetLink used the
+missing link without a check, and the application ended.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4056
+Packet: gtk-a11y-missing-link
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspihypertext.c b/gtk/a11y/gtkatspihypertext.c
+index e248d56798deb381edcb0933ed5d24940125a2a3..98b57c24d0dc3043464be9f508d314c314391592 100644
+--- a/gtk/a11y/gtkatspihypertext.c
++++ b/gtk/a11y/gtkatspihypertext.c
+@@ -62,6 +62,15 @@ hypertext_handle_method (GDBusConnection       *connection,
+       g_variant_get (parameters, "(i)", &index);
+ 
+       link = gtk_accessible_hypertext_get_link (hypertext, index);
++      if (link == NULL)
++        {
++          g_dbus_method_invocation_return_error (invocation,
++                                                 G_IO_ERROR,
++                                                 G_IO_ERROR_INVALID_ARGUMENT,
++                                                 "No link with index %d", index);
++          return;
++        }
++
+       ctx = gtk_accessible_get_at_context (GTK_ACCESSIBLE (link));
+       ref = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (ctx));
+ 
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 58d393bcf4630dbd55758fbe8834cb02a472ec51..04e0063195f5e78ebd4d531397cb359eef078895 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -414,12 +414,13 @@ on_call_complete (GObject      *source,
+ }
+ 
+ static GVariant *
+-call_application (TestBus    *bus,
+-                  const char *destination,
+-                  const char *path,
+-                  const char *interface,
+-                  const char *method,
+-                  GVariant   *parameters)
++try_call_application (TestBus     *bus,
++                      const char  *destination,
++                      const char  *path,
++                      const char  *interface,
++                      const char  *method,
++                      GVariant    *parameters,
++                      GError     **error)
+ {
+   AsyncCall call = { 0 };
+ 
+@@ -436,10 +437,28 @@ call_application (TestBus    *bus,
+                           on_call_complete,
+                           &call);
+   WAIT_UNTIL (call.done);
+-  g_assert_no_error (call.error);
++  if (call.error != NULL)
++    g_propagate_error (error, call.error);
+   return call.reply;
+ }
+ 
++static GVariant *
++call_application (TestBus    *bus,
++                  const char *destination,
++                  const char *path,
++                  const char *interface,
++                  const char *method,
++                  GVariant   *parameters)
++{
++  GError *error = NULL;
++  GVariant *reply;
++
++  reply = try_call_application (bus, destination, path, interface, method, parameters, &error);
++  g_assert_no_error (error);
++
++  return reply;
++}
++
+ static void
+ get_reference (GtkWidget  *widget,
+                char      **destination,
+@@ -718,6 +737,52 @@ test_link_object (gconstpointer data)
+   g_free (label_path);
+ }
+ 
++static void
++test_missing_link (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *label;
++  GVariant *reply;
++  GError *error = NULL;
++  char *destination, *path, *link_path;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  label = g_object_ref_sink (gtk_label_new ("No links"));
++  get_reference (label, &destination, &path);
++
++  reply = try_call_application (bus, destination, path,
++                                "org.a11y.atspi.Hypertext", "GetLink",
++                                g_variant_new ("(i)", 0), &error);
++  g_assert_null (reply);
++  g_assert_nonnull (error);
++  g_clear_error (&error);
++
++  gtk_label_set_markup (GTK_LABEL (label), "<a href=\"https://www.gtk.org\">GTK</a>");
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Hypertext", "GetLink",
++                            g_variant_new ("(i)", 0));
++  g_variant_get (reply, "((so))", NULL, &link_path);
++  g_assert_cmpstr (link_path, !=, "/org/a11y/atspi/null");
++  g_free (link_path);
++  g_variant_unref (reply);
++
++  reply = try_call_application (bus, destination, path,
++                                "org.a11y.atspi.Hypertext", "GetLink",
++                                g_variant_new ("(i)", 1), &error);
++  g_assert_null (reply);
++  g_assert_nonnull (error);
++  g_clear_error (&error);
++
++  g_free (destination);
++  g_free (path);
++  g_object_unref (label);
++}
++
+ /* An application that drops an accessible may give NULL for its context and
+  * its parent while GTK still has it.
+  */
+@@ -1035,6 +1100,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-index", &bus, test_transient_child_at_index);
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-point", &bus, test_transient_child_at_point);
+   g_test_add_data_func ("/a11y/atspi/link-object", &bus, test_link_object);
++  g_test_add_data_func ("/a11y/atspi/missing-link", &bus, test_missing_link);
+   g_test_add_data_func ("/a11y/atspi/dropped-accessible", &bus, test_dropped_accessible);
+   g_test_add_data_func ("/a11y/atspi/labelled-by", &bus, test_labelled_by);
+   g_test_add_data_func ("/a11y/atspi/column-header", &bus, test_column_header);

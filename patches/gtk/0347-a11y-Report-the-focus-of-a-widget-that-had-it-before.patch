@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:44:26 +0100
+Subject: [PATCH] a11y: Report the focus of a widget that had it before it was
+ realized
+
+The focus of an unrealized widget is not reported. A revealer realizes
+its child in the first frame of its animation, so a screen reader said
+nothing when a search bar opened for the first time and its entry took
+the focus. Report the focus once the widget is realized.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3853
+Packet: gtk-a11y-focus-before-realize
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index 899c237c89722d64ef593e76f09e6e7c33d04dee..d1d16e1a4fecebbeff6c81a498c80fe941b19e08 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -3592,6 +3592,11 @@ gtk_widget_realize (GtkWidget *widget)
+ 
+   g_signal_emit (widget, widget_signals[REALIZE], 0);
+ 
++  /* ATs are not told about the focus of an unrealized widget */
++  if (priv->has_focus)
++    gtk_accessible_update_platform_state (GTK_ACCESSIBLE (widget),
++                                          GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED);
++
+ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+   if (priv->context)
+     gtk_style_context_set_scale (priv->context, gtk_widget_get_scale_factor (widget));
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 7fe44449fc8dfea77e3eb1b88e9c7f46a1b9e540..6acb1e38645bc42785ddd7718a712ebc691a5c2e 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -1160,6 +1160,71 @@ test_showing (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++/* A revealer realizes its child in the first frame of its animation */
++static void
++test_focus_before_realize (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *window, *box, *button, *bar, *entry, *text, *revealer, *label;
++  GtkAccessibleHyperlink *link;
++  guint id;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  window = gtk_window_new ();
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  button = gtk_button_new_with_label ("Button");
++  bar = gtk_search_bar_new ();
++  entry = gtk_search_entry_new ();
++  text = GTK_WIDGET (gtk_editable_get_delegate (GTK_EDITABLE (entry)));
++  gtk_search_bar_set_child (GTK_SEARCH_BAR (bar), entry);
++  gtk_search_bar_connect_entry (GTK_SEARCH_BAR (bar), GTK_EDITABLE (entry));
++  revealer = gtk_revealer_new ();
++  label = gtk_label_new (NULL);
++  gtk_label_set_markup (GTK_LABEL (label), "<a href=\"https://www.gtk.org\">GTK</a>");
++  gtk_revealer_set_child (GTK_REVEALER (revealer), label);
++  gtk_box_append (GTK_BOX (box), bar);
++  gtk_box_append (GTK_BOX (box), revealer);
++  gtk_box_append (GTK_BOX (box), button);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++
++  if (!present_active (window))
++    {
++      g_test_skip ("No window gets the keyboard focus");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  gtk_widget_grab_focus (button);
++
++  id = start_events (bus, window);
++  add_event_source (button, "button");
++  add_event_source (entry, "entry");
++
++  gtk_search_bar_set_search_mode (GTK_SEARCH_BAR (bar), TRUE);
++  g_assert_true (gtk_widget_has_focus (text));
++  WAIT_UNTIL (gtk_widget_get_mapped (text));
++  assert_events (bus, text, "focused", "button focused 0, entry focused 1");
++
++  /* A link in a label gets the focus after the label */
++  link = gtk_accessible_hypertext_get_link (GTK_ACCESSIBLE_HYPERTEXT (label), 0);
++  gtk_revealer_set_reveal_child (GTK_REVEALER (revealer), TRUE);
++  gtk_widget_grab_focus (label);
++  g_assert_true (gtk_widget_has_focus (label));
++  g_assert_false (gtk_widget_get_realized (label));
++  add_event_source (label, "label");
++  add_event_source (link, "link");
++  WAIT_UNTIL (gtk_widget_get_mapped (label));
++  assert_events (bus, label, "focused", "entry focused 0, label focused 1, link focused 1");
++
++  stop_events (bus, id);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ /* A link has the focus while it is at the cursor of a label with the focus */
+ static void
+ test_link_focus (gconstpointer data)
+@@ -1704,6 +1769,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/link-object", &bus, test_link_object);
+   g_test_add_data_func ("/a11y/atspi/announce", &bus, test_announce);
+   g_test_add_data_func ("/a11y/atspi/showing", &bus, test_showing);
++  g_test_add_data_func ("/a11y/atspi/focus-before-realize", &bus, test_focus_before_realize);
+   g_test_add_data_func ("/a11y/atspi/link-focus", &bus, test_link_focus);
+   g_test_add_data_func ("/a11y/atspi/link-reference", &bus, test_link_reference);
+   g_test_add_data_func ("/a11y/atspi/selected-child", &bus, test_selected_child);

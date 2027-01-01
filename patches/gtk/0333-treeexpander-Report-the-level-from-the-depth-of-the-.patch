@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:41:44 +0100
+Subject: [PATCH] treeexpander: Report the level from the depth of the row
+
+The level of a row without children was one too high, because the
+expander counts the space of the missing icon as a level. A screen
+reader presented such a row as a child of the row above it. Without
+GtkTreeExpander:indent-for-depth, every row had the level 1.
+
+Report the depth of the row, which does not depend on how the expander
+indents it.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3455
+Packet: gtk-tree-expander-level
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktreeexpander.c b/gtk/gtktreeexpander.c
+index ce2ce1199b81116b1c51d305a1eb955c4168665e..7ea43f6db69f42376bf5d880d51f8f2a9ba9429a 100644
+--- a/gtk/gtktreeexpander.c
++++ b/gtk/gtktreeexpander.c
+@@ -262,7 +262,7 @@ gtk_tree_expander_update_for_list_row (GtkTreeExpander *self)
+ 
+       /* The level property is >= 1 */
+       gtk_accessible_update_property (GTK_ACCESSIBLE (self),
+-                                      GTK_ACCESSIBLE_PROPERTY_LEVEL, depth + 1,
++                                      GTK_ACCESSIBLE_PROPERTY_LEVEL, gtk_tree_list_row_get_depth (self->list_row) + 1,
+                                       -1);
+ 
+       while (child)
+diff --git a/testsuite/a11y/meson.build b/testsuite/a11y/meson.build
+index 81e38a13ff350ffdd1deb13999e1c6209ba8aca3..1d7924bf5a562b5b87085e2fe57c4a3d1e8371eb 100644
+--- a/testsuite/a11y/meson.build
++++ b/testsuite/a11y/meson.build
+@@ -31,6 +31,7 @@ tests = [
+   { 'name': 'stack' },
+   { 'name': 'switch' },
+   { 'name': 'togglebutton' },
++  { 'name': 'treeexpander' },
+   { 'name': 'value' },
+   { 'name': 'window' },
+ ]
+diff --git a/testsuite/a11y/treeexpander.c b/testsuite/a11y/treeexpander.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..63643742d5a9d351599cd1bbb4ff485afa685e1e
+--- /dev/null
++++ b/testsuite/a11y/treeexpander.c
+@@ -0,0 +1,69 @@
++#include <gtk/gtk.h>
++
++static GListModel *
++create_children (gpointer item,
++                 gpointer data)
++{
++  const char *children[] = { "child", NULL };
++
++  if (g_str_equal (gtk_string_object_get_string (item), "parent"))
++    return G_LIST_MODEL (gtk_string_list_new (children));
++
++  return NULL;
++}
++
++static GtkTreeListModel *
++create_model (gboolean autoexpand)
++{
++  const char *items[] = { "parent", "leaf", NULL };
++
++  return gtk_tree_list_model_new (G_LIST_MODEL (gtk_string_list_new (items)),
++                                  FALSE, autoexpand,
++                                  create_children, NULL, NULL);
++}
++
++static GtkWidget *
++create_expander (GtkTreeListRow *row)
++{
++  GtkWidget *expander = g_object_ref_sink (gtk_tree_expander_new ());
++
++  gtk_tree_expander_set_list_row (GTK_TREE_EXPANDER (expander), row);
++
++  return expander;
++}
++
++static void
++tree_expander_level (void)
++{
++  GtkTreeListModel *model = create_model (TRUE);
++  const int levels[] = { 1, 2, 1 };
++
++  g_assert_cmpuint (g_list_model_get_n_items (G_LIST_MODEL (model)), ==, G_N_ELEMENTS (levels));
++
++  for (guint i = 0; i < G_N_ELEMENTS (levels); i++)
++    {
++      GtkTreeListRow *row = gtk_tree_list_model_get_row (model, i);
++      GtkWidget *expander = create_expander (row);
++
++      gtk_test_accessible_assert_property (expander, GTK_ACCESSIBLE_PROPERTY_LEVEL, levels[i]);
++
++      gtk_tree_expander_set_indent_for_depth (GTK_TREE_EXPANDER (expander), FALSE);
++      gtk_tree_expander_set_indent_for_icon (GTK_TREE_EXPANDER (expander), FALSE);
++      gtk_test_accessible_assert_property (expander, GTK_ACCESSIBLE_PROPERTY_LEVEL, levels[i]);
++
++      g_object_unref (expander);
++      g_object_unref (row);
++    }
++
++  g_object_unref (model);
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/a11y/treeexpander/level", tree_expander_level);
++
++  return g_test_run ();
++}

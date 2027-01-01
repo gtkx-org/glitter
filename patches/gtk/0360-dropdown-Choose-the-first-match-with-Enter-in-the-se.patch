@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:40:31 +0100
+Subject: [PATCH] dropdown: Choose the first match with Enter in the search
+ entry
+
+The popup of a drop-down selects the first match of a search, but Enter
+in the search entry did nothing. The user had to go to the list first.
+
+Choose the selected row. Apply the text that was just typed before,
+because the search entry waits for a pause in the typing.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3476
+Packet: gtk-dropdown-search-enter
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdropdown.c b/gtk/gtkdropdown.c
+index 6d75e0914bf6201e49499b741fa2a9ae4a82d36e..b25253a00c980706148d16bb519616615e1c30c5 100644
+--- a/gtk/gtkdropdown.c
++++ b/gtk/gtkdropdown.c
+@@ -390,6 +390,27 @@ search_stop (GtkSearchEntry *entry, gpointer data)
+     }
+ }
+ 
++static void
++search_activated (GtkSearchEntry *entry, gpointer data)
++{
++  GtkDropDown *self = data;
++  GtkFilter *filter;
++  guint selected;
++
++  if (self->filter_model == NULL)
++    return;
++
++  /* The entry waits for a pause in the typing before it emits ::search-changed */
++  filter = gtk_filter_list_model_get_filter (GTK_FILTER_LIST_MODEL (self->filter_model));
++  if (GTK_IS_STRING_FILTER (filter) &&
++      g_strcmp0 (gtk_string_filter_get_search (GTK_STRING_FILTER (filter)), gtk_editable_get_text (GTK_EDITABLE (entry))) != 0)
++    search_changed (entry, self);
++
++  selected = gtk_single_selection_get_selected (GTK_SINGLE_SELECTION (self->popup_selection));
++  if (selected != GTK_INVALID_LIST_POSITION)
++    row_activated (GTK_LIST_VIEW (self->popup_list), selected, self);
++}
++
+ static void
+ gtk_drop_down_dispose (GObject *object)
+ {
+@@ -775,6 +796,7 @@ gtk_drop_down_class_init (GtkDropDownClass *klass)
+   gtk_widget_class_bind_template_callback (widget_class, popover_closed);
+   gtk_widget_class_bind_template_callback (widget_class, search_changed);
+   gtk_widget_class_bind_template_callback (widget_class, search_stop);
++  gtk_widget_class_bind_template_callback (widget_class, search_activated);
+ 
+   gtk_widget_class_set_css_name (widget_class, I_("dropdown"));
+   gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_COMBO_BOX);
+diff --git a/gtk/ui/gtkdropdown.ui b/gtk/ui/gtkdropdown.ui
+index 975e9f328d564cfcb48b7aaabe7043d5e91048df..7749ef08f1cd4211079a4fa99d6829256c916a58 100644
+--- a/gtk/ui/gtkdropdown.ui
++++ b/gtk/ui/gtkdropdown.ui
+@@ -72,6 +72,7 @@
+                   <object class="GtkSearchEntry" id="search_entry">
+                     <signal name="search-changed" handler="search_changed"/>
+                     <signal name="stop-search" handler="search_stop"/>
++                    <signal name="activate" handler="search_activated"/>
+                     <property name="hexpand">1</property>
+                     <property name="max-width-chars">6</property>
+                     <property name="width-chars">6</property>
+diff --git a/testsuite/gtk/dropdown.c b/testsuite/gtk/dropdown.c
+index 2b43cdf556ab5fa1a6f755669c40f5b429ad4d98..2dc9dae6e860176b0a2c5ef8699662cd0e2cb4c5 100644
+--- a/testsuite/gtk/dropdown.c
++++ b/testsuite/gtk/dropdown.c
+@@ -231,6 +231,52 @@ test_search_activate (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++press_enter (GtkWidget *window)
++{
++  g_signal_emit_by_name (gtk_root_get_focus (GTK_ROOT (window)), "activate");
++}
++
++static void
++test_search_enter (gconstpointer data)
++{
++  gboolean wait = GPOINTER_TO_INT (data);
++  GtkWidget *drop_down = create_drop_down (200, 190);
++  GtkWidget *popover = find_descendant (drop_down, GTK_TYPE_POPOVER);
++  GtkWidget *window;
++
++  gtk_drop_down_set_enable_search (GTK_DROP_DOWN (drop_down), TRUE);
++  window = open_drop_down (drop_down);
++
++  if (wait)
++    search (drop_down, "12");
++  else
++    gtk_editable_set_text (GTK_EDITABLE (find_descendant (popover, GTK_TYPE_SEARCH_ENTRY)), "12");
++  press_enter (window);
++
++  g_assert_cmpuint (gtk_drop_down_get_selected (GTK_DROP_DOWN (drop_down)), ==, 12);
++  g_assert_false (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (find_descendant (drop_down, GTK_TYPE_TOGGLE_BUTTON))));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_search_enter_without_match (void)
++{
++  GtkWidget *drop_down = create_drop_down (4, 1);
++  GtkWidget *window;
++
++  gtk_drop_down_set_enable_search (GTK_DROP_DOWN (drop_down), TRUE);
++  window = open_drop_down (drop_down);
++  search (drop_down, "x");
++  press_enter (window);
++
++  g_assert_cmpuint (gtk_drop_down_get_selected (GTK_DROP_DOWN (drop_down)), ==, 1);
++  g_assert_true (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (find_descendant (drop_down, GTK_TYPE_TOGGLE_BUTTON))));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_search_without_model (void)
+ {
+@@ -243,6 +289,7 @@ test_search_without_model (void)
+   gtk_drop_down_set_model (GTK_DROP_DOWN (drop_down), NULL);
+   g_signal_emit_by_name (entry, "search-changed");
+   g_signal_emit_by_name (entry, "stop-search");
++  g_signal_emit_by_name (entry, "activate");
+ 
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+@@ -374,6 +421,9 @@ main (int argc, char *argv[])
+   g_test_add_func ("/dropdown/focus/no-selection", test_focus_without_selection);
+   g_test_add_func ("/dropdown/search/first-match", test_search_first_match);
+   g_test_add_func ("/dropdown/search/activate", test_search_activate);
++  g_test_add_data_func ("/dropdown/search/enter/after-search", GINT_TO_POINTER (TRUE), test_search_enter);
++  g_test_add_data_func ("/dropdown/search/enter/while-typing", GINT_TO_POINTER (FALSE), test_search_enter);
++  g_test_add_func ("/dropdown/search/enter/without-match", test_search_enter_without_match);
+   g_test_add_func ("/dropdown/search/without-model", test_search_without_model);
+ 
+   return g_test_run ();

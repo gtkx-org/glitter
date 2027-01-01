@@ -1,0 +1,347 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:37:33 +0100
+Subject: [PATCH] a11y: Realize objects before returning a reference to them
+
+GetLink, GetSelectedChild and the GetObject of a link returned a null
+reference for an object that no assistive technology had read yet. A
+screen reader then did not know which row of a list was selected, and
+libatspi aborts on such a reference to a link. Realize the object first,
+as GetChildAtIndex does.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3752
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3560
+Packet: gtk-a11y-null-references
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspihyperlink.c b/gtk/a11y/gtkatspihyperlink.c
+index d6103665a2201a30313b819c0a5c4e82cf98192a..ff829ea834aeb53ac8d30a2c67d65e566cf5ffc4 100644
+--- a/gtk/a11y/gtkatspihyperlink.c
++++ b/gtk/a11y/gtkatspihyperlink.c
+@@ -69,7 +69,11 @@ hyperlink_handle_method (GDBusConnection       *connection,
+             parent_context = gtk_accessible_get_at_context (parent);
+ 
+           if (parent_context != NULL)
+-            ref = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (parent_context));
++            {
++              /* Realize the parent ATContext in order to get its ref */
++              gtk_at_context_realize (parent_context);
++              ref = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (parent_context));
++            }
+           else
+             ref = gtk_at_spi_null_ref ();
+ 
+diff --git a/gtk/a11y/gtkatspihypertext.c b/gtk/a11y/gtkatspihypertext.c
+index 98b57c24d0dc3043464be9f508d314c314391592..9dbb988776f0b208768ea3c81c5f8fe512642b18 100644
+--- a/gtk/a11y/gtkatspihypertext.c
++++ b/gtk/a11y/gtkatspihypertext.c
+@@ -72,6 +72,10 @@ hypertext_handle_method (GDBusConnection       *connection,
+         }
+ 
+       ctx = gtk_accessible_get_at_context (GTK_ACCESSIBLE (link));
++
++      /* Realize the ATContext of the link in order to get its ref */
++      gtk_at_context_realize (ctx);
++
+       ref = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (ctx));
+ 
+       g_dbus_method_invocation_return_value (invocation, g_variant_new ("(@(so))", ref));
+diff --git a/gtk/a11y/gtkatspiselection.c b/gtk/a11y/gtkatspiselection.c
+index fc2a6323b92deb441adc88225ddf2a3322e36f4d..fe6b5e0ffa518bb62a71f392feeaee7878633626 100644
+--- a/gtk/a11y/gtkatspiselection.c
++++ b/gtk/a11y/gtkatspiselection.c
+@@ -94,6 +94,10 @@ listbox_handle_method (GDBusConnection       *connection,
+       else
+         {
+           GtkATContext *ctx = gtk_accessible_get_at_context (GTK_ACCESSIBLE (counter.child));
++
++          /* Realize the child ATContext in order to get its ref */
++          gtk_at_context_realize (ctx);
++
+           g_dbus_method_invocation_return_value (invocation,
+             g_variant_new ("(@(so))", gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (ctx))));
+           g_object_unref (ctx);
+@@ -274,6 +278,10 @@ listview_handle_method (GDBusConnection       *connection,
+       else
+         {
+           GtkATContext *ctx = gtk_accessible_get_at_context (GTK_ACCESSIBLE (child));
++
++          /* Realize the child ATContext in order to get its ref */
++          gtk_at_context_realize (ctx);
++
+           g_dbus_method_invocation_return_value (invocation,
+             g_variant_new ("(@(so))", gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (ctx))));
+           g_object_unref (ctx);
+@@ -508,6 +516,10 @@ flowbox_handle_method (GDBusConnection       *connection,
+       else
+         {
+           GtkATContext *ctx = gtk_accessible_get_at_context (GTK_ACCESSIBLE (counter.child));
++
++          /* Realize the child ATContext in order to get its ref */
++          gtk_at_context_realize (ctx);
++
+           g_dbus_method_invocation_return_value (invocation,
+             g_variant_new ("(@(so))", gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (ctx))));
+           g_object_unref (ctx);
+@@ -775,6 +787,10 @@ stackswitcher_handle_method (GDBusConnection       *connection,
+       else
+         {
+           GtkATContext *ctx = gtk_accessible_get_at_context (GTK_ACCESSIBLE (child));
++
++          /* Realize the child ATContext in order to get its ref */
++          gtk_at_context_realize (ctx);
++
+           g_dbus_method_invocation_return_value (invocation,
+             g_variant_new ("(@(so))", gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (ctx))));
+           g_object_unref (ctx);
+@@ -906,6 +922,10 @@ notebook_handle_method (GDBusConnection       *connection,
+       else
+         {
+           GtkATContext *ctx = gtk_accessible_get_at_context (GTK_ACCESSIBLE (child));
++
++          /* Realize the child ATContext in order to get its ref */
++          gtk_at_context_realize (ctx);
++
+           g_dbus_method_invocation_return_value (invocation,
+             g_variant_new ("(@(so))", gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (ctx))));
+           g_object_unref (ctx);
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index b98bf4365b56c37b4abd57ce3a96231ce0756f64..6042b5623f813a5b4130a0d4ca5cbff7cb5d38ce 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -361,6 +361,63 @@ no_contents_widget_init (NoContentsWidget *self)
+ {
+ }
+ 
++typedef struct
++{
++  GtkWidget               parent_instance;
++  GtkAccessibleHyperlink *link;
++} LinkWidget;
++
++typedef struct
++{
++  GtkWidgetClass parent_class;
++} LinkWidgetClass;
++
++static unsigned int
++link_widget_get_n_links (GtkAccessibleHypertext *self)
++{
++  return 1;
++}
++
++static GtkAccessibleHyperlink *
++link_widget_get_link (GtkAccessibleHypertext *self,
++                      unsigned int            index)
++{
++  return ((LinkWidget *) self)->link;
++}
++
++static void
++link_widget_hypertext_init (GtkAccessibleHypertextInterface *iface)
++{
++  iface->get_n_links = link_widget_get_n_links;
++  iface->get_link = link_widget_get_link;
++}
++
++G_DEFINE_TYPE_WITH_CODE (LinkWidget, link_widget, GTK_TYPE_WIDGET,
++                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE_HYPERTEXT, link_widget_hypertext_init))
++
++static void
++link_widget_dispose (GObject *object)
++{
++  g_clear_object (&((LinkWidget *) object)->link);
++
++  G_OBJECT_CLASS (link_widget_parent_class)->dispose (object);
++}
++
++static void
++link_widget_class_init (LinkWidgetClass *klass)
++{
++  G_OBJECT_CLASS (klass)->dispose = link_widget_dispose;
++}
++
++static void
++link_widget_init (LinkWidget *self)
++{
++  GtkAccessibleTextRange bounds = { 0, 4 };
++
++  self->link = gtk_accessible_hyperlink_new (GTK_ACCESSIBLE_HYPERTEXT (self), 0,
++                                             "https://www.gtk.org", &bounds);
++}
++
+ static void
+ registry_method_call (GDBusConnection       *connection,
+                       const char            *sender,
+@@ -865,6 +922,159 @@ test_text_without_contents (gconstpointer data)
+   g_object_unref (widget);
+ }
+ 
++/* No assistive technology has read the link, or the widget that it is in */
++static void
++test_link_reference (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *widget;
++  GtkATContext *context;
++  GVariant *reply, *reference;
++  char *destination, *path, *link_path;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  widget = g_object_ref_sink (g_object_new (link_widget_get_type (), NULL));
++  get_reference (widget, &destination, &path);
++
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Hypertext", "GetLink",
++                            g_variant_new ("(i)", 0));
++  g_variant_get (reply, "((so))", NULL, &link_path);
++  g_assert_cmpstr (link_path, !=, "/org/a11y/atspi/null");
++
++  g_free (link_path);
++  g_variant_unref (reply);
++  g_free (destination);
++  g_free (path);
++  g_object_unref (widget);
++
++  widget = g_object_ref_sink (g_object_new (link_widget_get_type (), NULL));
++  context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (((LinkWidget *) widget)->link));
++  gtk_at_context_realize (context);
++  reference = gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (context));
++  g_variant_get (reference, "(so)", &destination, &link_path);
++
++  reply = call_application (bus, destination, link_path,
++                            "org.a11y.atspi.Hyperlink", "GetObject",
++                            g_variant_new ("(i)", 0));
++  g_variant_get (reply, "((so))", NULL, &path);
++  g_assert_cmpstr (path, !=, "/org/a11y/atspi/null");
++
++  g_variant_unref (reply);
++  g_variant_unref (reference);
++  g_object_unref (context);
++  g_free (destination);
++  g_free (path);
++  g_free (link_path);
++  g_object_unref (widget);
++}
++
++static void
++setup_row (GtkSignalListItemFactory *factory,
++           GtkListItem              *item)
++{
++  gtk_list_item_set_child (item, gtk_label_new ("Row"));
++}
++
++static GtkWidget *
++create_selection_widget (GType type)
++{
++  GtkWidget *widget = g_object_new (type, NULL);
++
++  if (type == GTK_TYPE_LIST_BOX)
++    {
++      gtk_list_box_append (GTK_LIST_BOX (widget), gtk_label_new ("Row"));
++      gtk_list_box_select_row (GTK_LIST_BOX (widget), gtk_list_box_get_row_at_index (GTK_LIST_BOX (widget), 0));
++    }
++  else if (type == GTK_TYPE_FLOW_BOX)
++    {
++      gtk_flow_box_append (GTK_FLOW_BOX (widget), gtk_label_new ("Child"));
++      gtk_flow_box_select_child (GTK_FLOW_BOX (widget), gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (widget), 0));
++    }
++  else if (type == GTK_TYPE_LIST_VIEW || type == GTK_TYPE_GRID_VIEW)
++    {
++      const char * const strings[] = { "One", "Two", NULL };
++      GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++      GtkSelectionModel *model = GTK_SELECTION_MODEL (gtk_single_selection_new (G_LIST_MODEL (gtk_string_list_new (strings))));
++
++      g_signal_connect (factory, "setup", G_CALLBACK (setup_row), NULL);
++      g_object_set (widget, "factory", factory, "model", model, NULL);
++      g_object_unref (factory);
++      g_object_unref (model);
++    }
++  else if (type == GTK_TYPE_STACK_SWITCHER)
++    {
++      GtkWidget *stack = g_object_ref_sink (gtk_stack_new ());
++
++      gtk_stack_add_titled (GTK_STACK (stack), gtk_label_new ("Page"), "page", "Page");
++      gtk_stack_switcher_set_stack (GTK_STACK_SWITCHER (widget), GTK_STACK (stack));
++      g_object_unref (stack);
++    }
++  else if (type == GTK_TYPE_NOTEBOOK)
++    {
++      gtk_notebook_append_page (GTK_NOTEBOOK (widget), gtk_label_new ("Page"), gtk_label_new ("Tab"));
++    }
++
++  return widget;
++}
++
++/* The selected child of a widget that no assistive technology has read */
++static void
++test_selected_child (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GType types[] = {
++    GTK_TYPE_LIST_BOX,
++    GTK_TYPE_FLOW_BOX,
++    GTK_TYPE_LIST_VIEW,
++    GTK_TYPE_GRID_VIEW,
++    GTK_TYPE_STACK_SWITCHER,
++    GTK_TYPE_NOTEBOOK,
++  };
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  for (gsize i = 0; i < G_N_ELEMENTS (types); i++)
++    {
++      GtkWidget *window = gtk_window_new ();
++      GtkWidget *widget = create_selection_widget (types[i]);
++      GVariant *reply;
++      char *destination, *path, *child_path;
++
++      g_test_message ("%s", g_type_name (types[i]));
++
++      gtk_window_set_child (GTK_WINDOW (window), widget);
++      gtk_window_present (GTK_WINDOW (window));
++      WAIT_UNTIL (gtk_widget_get_width (widget) > 0);
++
++      /* The tabs of a notebook are in a widget inside its header */
++      if (types[i] == GTK_TYPE_NOTEBOOK)
++        widget = gtk_widget_get_first_child (gtk_widget_get_first_child (widget));
++
++      get_reference (widget, &destination, &path);
++      reply = call_application (bus, destination, path,
++                                "org.a11y.atspi.Selection", "GetSelectedChild",
++                                g_variant_new ("(i)", 0));
++      g_variant_get (reply, "((so))", NULL, &child_path);
++      g_assert_cmpstr (child_path, !=, "/org/a11y/atspi/null");
++
++      g_free (child_path);
++      g_variant_unref (reply);
++      g_free (destination);
++      g_free (path);
++      gtk_window_destroy (GTK_WINDOW (window));
++    }
++}
++
+ /* An application that drops an accessible may give NULL for its context and
+  * its parent while GTK still has it.
+  */
+@@ -1182,6 +1392,8 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-index", &bus, test_transient_child_at_index);
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-point", &bus, test_transient_child_at_point);
+   g_test_add_data_func ("/a11y/atspi/link-object", &bus, test_link_object);
++  g_test_add_data_func ("/a11y/atspi/link-reference", &bus, test_link_reference);
++  g_test_add_data_func ("/a11y/atspi/selected-child", &bus, test_selected_child);
+   g_test_add_data_func ("/a11y/atspi/missing-link", &bus, test_missing_link);
+   g_test_add_data_func ("/a11y/atspi/text-without-contents", &bus, test_text_without_contents);
+   g_test_add_data_func ("/a11y/atspi/dropped-accessible", &bus, test_dropped_accessible);
