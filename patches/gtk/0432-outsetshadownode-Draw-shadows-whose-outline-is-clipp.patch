@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anthony DePasquale <anthony@depasquale.org>
+Date: Mon, 28 Dec 2026 22:53:19 +0100
+Subject: [PATCH] outsetshadownode: Draw shadows whose outline is clipped
+
+The Cairo renderer left out an outset shadow if its outline was outside of
+the clip, although the shadow could reach into it.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10921>
+
+Adapted to GTK 4.22, which does not snap the outline to pixels. A unit
+test replaces the image test.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4268
+Packet: gtk-cairo-shadow-clipped
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10921
+Applied-Upstream: main, commit:3c1dffcc4e9c13272efb685e498e492707693f2b
+
+diff --git a/gsk/gskoutsetshadownode.c b/gsk/gskoutsetshadownode.c
+index 8bf34c3cfa773264ffa15b642db4b4544c664bf0..cb6d715e04fee6afdb3483d4af73d8040142cdab 100644
+--- a/gsk/gskoutsetshadownode.c
++++ b/gsk/gskoutsetshadownode.c
+@@ -88,8 +88,12 @@ gsk_outset_shadow_node_draw (GskRenderNode *node,
+   if (gdk_color_is_clear (&self->color))
+     return;
+ 
++  gsk_rounded_rect_init_copy (&clip_box, &self->outline);
++  gsk_outset_shadow_get_extents (self, &top, &right, &bottom, &left);
++  gsk_rounded_rect_shrink (&clip_box, -top, -right, -bottom, -left);
++
+   _graphene_rect_init_from_clip_extents (&clip_rect, cr);
+-  if (!gsk_rounded_rect_intersects_rect (&self->outline, &clip_rect))
++  if (!gsk_rect_intersects (&clip_box.bounds, &clip_rect))
+     return;
+ 
+   blur_radius = self->blur_radius / 2;
+@@ -98,10 +102,6 @@ gsk_outset_shadow_node_draw (GskRenderNode *node,
+ 
+   cairo_save (cr);
+ 
+-  gsk_rounded_rect_init_copy (&clip_box, &self->outline);
+-  gsk_outset_shadow_get_extents (self, &top, &right, &bottom, &left);
+-  gsk_rounded_rect_shrink (&clip_box, -top, -right, -bottom, -left);
+-
+   cairo_set_fill_rule (cr, CAIRO_FILL_RULE_EVEN_ODD);
+   gsk_rounded_rect_path (&self->outline, cr);
+   gdk_cairo_rect (cr, &clip_box.bounds);
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index 9366921cb1730949e4238e32997da43b21757384..d14700435092226bec2c1a09d988a0aaf69ed465 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -223,6 +223,27 @@ test_outset_shadow_corners (void)
+     }
+ }
+ 
++static void
++test_outset_shadow_outline_clipped (void)
++{
++  GskRenderNode *shadow, *node;
++  cairo_surface_t *surface;
++
++  shadow = gsk_outset_shadow_node_new (&GSK_ROUNDED_RECT_INIT (0, 0, 50, 50),
++                                       &(GdkRGBA) { 1, 0, 0, 1 },
++                                       60, 0, 0, 0);
++  node = gsk_clip_node_new (shadow, &GRAPHENE_RECT_INIT (60, 0, 50, 50));
++  surface = draw_node (node, 110, 50);
++
++  for (int y = 0; y < 50; y++)
++    for (int x = 60; x < 110; x++)
++      g_assert_cmphex (get_pixel (surface, x, y), ==, 0xffff0000);
++
++  cairo_surface_destroy (surface);
++  gsk_render_node_unref (node);
++  gsk_render_node_unref (shadow);
++}
++
+ static void
+ test_linear_gradient_premultiplied (void)
+ {
+@@ -1014,6 +1035,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/rendernode/varargs", test_rendernode_varargs);
+   g_test_add_func ("/rendernode/border/uniform", test_bordernode_uniform);
+   g_test_add_func ("/rendernode/outset-shadow/corners", test_outset_shadow_corners);
++  g_test_add_func ("/rendernode/outset-shadow/outline-clipped", test_outset_shadow_outline_clipped);
+   g_test_add_func ("/rendernode/linear-gradient/premultiplied", test_linear_gradient_premultiplied);
+   g_test_add_func ("/rendernode/conic-gradient/angle", test_conic_gradient_angle);
+   g_test_add_func ("/rendernode/conic-gradient/corners", test_conic_gradient_corners);

@@ -2,10 +2,10 @@
 
 Glitter is [GTKX](https://github.com/gtkx-org/gtkx)'s distribution of GTK and libadwaita: the upstream releases with our patches on top, built so that every application can carry its own copy. It runs on any system with glibc 2.28 or later.
 
-An archive holds GTK, libadwaita, the libraries they need where a system's own are too old, and `glitter.node`. That module opens the libraries by path when Node loads it, before anything asks for them by soname:
+An archive holds GTK, libadwaita, Cairo, the other libraries they need where a system's own are too old, and `glitter.node`. That module opens the libraries by path when Node loads it, before anything asks for them by soname:
 
-- GTK and libadwaita always come from Glitter.
-- A supporting library comes from the system when it is new enough, and from Glitter otherwise. `loader/groups.def` lists them with the versions they need.
+- GTK, libadwaita and Cairo always come from Glitter.
+- Any other supporting library comes from the system when it is new enough, and from Glitter otherwise. `loader/groups.def` lists them with the versions they need.
 - A shared copy in `/usr/lib/glitter/<major version>` is used instead of the application's own when it is not older.
 - GtkSourceView, VTE and libshumate have archives of their own. The loader opens such a library when the copy in use has it, or else the application's own copy, and leaves it to the system otherwise.
 - libshumate's archive also holds libsoup and json-glib, which `loader/libshumate.def` lists. They are used only with that libshumate, and only where the system has none that is new enough.
@@ -77,7 +77,7 @@ test/npm                          # install the packages in dist/npm/ and compar
 
 `test/pointer` runs the programs in `test/programs`, or only those you name. To run them with a GTK build on your own system, give its library folder to `test/programs/run`.
 
-`test/install` takes any folder with a deb and an rpm, so you can also give it the packages of a real application. It starts the command in the package's desktop file, and fails when the application shows no window, when one of its processes takes GTK or libadwaita from the system, when a library is loaded twice, and when the application logs a critical message.
+`test/install` takes any folder with a deb and an rpm, so you can also give it the packages of a real application. It starts the command in the package's desktop file, and fails when the application shows no window, when one of its processes takes GTK, libadwaita or Cairo from the system, when a library is loaded twice, and when the application logs a critical message.
 
 ## Patches
 

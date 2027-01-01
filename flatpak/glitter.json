@@ -17,6 +17,29 @@
       ]
     },
     {
+      "name": "cairo",
+      "buildsystem": "meson",
+      "config-opts": [
+        "--buildtype=release",
+        "--optimization=2",
+        "-Dtests=disabled",
+        "-Dspectre=disabled",
+        "-Dgtk2-utils=disabled",
+        "-Dsymbol-lookup=disabled",
+        "-Dxlib=enabled",
+        "-Dxcb=enabled",
+        "-Dglib=enabled",
+        "-Dfontconfig=enabled",
+        "-Dfreetype=enabled",
+        "-Dlzo=disabled"
+      ],
+      "cleanup": ["/bin", "/include", "/lib/cairo", "/lib/pkgconfig"],
+      "sources": [
+        { "type": "archive", "library": "cairo" },
+        { "type": "patch", "library": "cairo" }
+      ]
+    },
+    {
       "name": "pango",
       "buildsystem": "meson",
       "config-opts": [

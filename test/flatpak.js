@@ -40,8 +40,8 @@ app.connect("activate", () => {
         const [, maps] = GLib.file_get_contents("/proc/self/maps");
         const text = new TextDecoder().decode(maps);
         const files = new Set(text.split("\n").map((line) => line.slice(line.indexOf("/"))));
-        const libraries = [...files].filter((file) => /\/lib(?:gtk-4|gtksourceview-5|adwaita-1|pango\w*-1\.0|shumate-1\.0|vte-2\.91-gtk4)\.so/.test(file));
-        check(libraries.length === 8, `loads ${libraries.join(" ")}`);
+        const libraries = [...files].filter((file) => /\/lib(?:gtk-4|gtksourceview-5|adwaita-1|cairo[\w-]*|pango\w*-1\.0|shumate-1\.0|vte-2\.91-gtk4)\.so/.test(file));
+        check(libraries.length === 11, `loads ${libraries.join(" ")}`);
         check(libraries.every((library) => library.startsWith("/app/lib/")), `loads ${libraries.join(" ")}`);
         check(ellipsizedHeight(16) === 16, "an ellipsized line has the line height that was set");
         check(text.includes("/libim-ibus.so"), "loads the input method of the runtime");

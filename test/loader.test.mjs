@@ -73,10 +73,12 @@ afterEach(() => {
     }
 });
 
-test("opens the GTK and libadwaita beside the loader", () => {
+test("opens the GTK, libadwaita and Cairo beside the loader", () => {
     const folders = foldersOf(own);
     assert.equal(folders.get("libgtk-4.so"), `${own}/lib`);
     assert.equal(folders.get("libadwaita-1.so"), `${own}/lib`);
+    assert.equal(folders.get("libcairo.so"), `${own}/lib/cairo`);
+    assert.equal(folders.get("libcairo-gobject.so"), `${own}/lib/cairo`);
 });
 
 test("uses the system's copy of a library that is new enough", () => {
@@ -88,10 +90,10 @@ test("carries a library that is too old on the system", () => {
 });
 
 test("carries a whole group when the system has only a part of it", (t) => {
-    hideSystemLibrary(t, "libcairo-script-interpreter.so.2");
+    hideSystemLibrary(t, "libpangoft2-1.0.so.0");
     const folders = foldersOf(own);
-    assert.equal(folders.get("libcairo.so"), `${own}/lib/cairo`);
-    assert.equal(folders.get("libcairo-gobject.so"), `${own}/lib/cairo`);
+    assert.equal(folders.get("libpango-1.0.so"), `${own}/lib/pango`);
+    assert.equal(folders.get("libpangocairo-1.0.so"), `${own}/lib/pango`);
 });
 
 test("prefers a shared copy of the same release", () => {

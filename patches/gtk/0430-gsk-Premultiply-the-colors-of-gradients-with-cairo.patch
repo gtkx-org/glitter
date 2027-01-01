@@ -1,0 +1,454 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 16:44:34 +0100
+Subject: [PATCH] gsk: Premultiply the colors of gradients with cairo
+
+Cairo mixes the color stops of a gradient without premultiplying them.
+CSS premultiplies them, and so do GL and Vulkan. With the Cairo
+renderer, a gradient that fades to transparent turned gray on the way,
+and one between two colors with a different alpha had wrong colors.
+
+Add stops with the premultiplied colors between two stops whose alpha
+differs. A transparent stop gets the color of its neighbor, once for
+each side. All other gradients keep their stops.
+
+The image tests of premultiplied gradients now run with Cairo too.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4266
+Packet: gtk-cairo-gradient-transparent
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gskcairogradient.c b/gsk/gskcairogradient.c
+index 8c82e52c696b77771d6d52904a0d07776d5a8e19..8b91b270ec4f26b641a205ca0478e09ab4ea4631 100644
+--- a/gsk/gskcairogradient.c
++++ b/gsk/gskcairogradient.c
+@@ -70,10 +70,47 @@ adjust_hue (GskHueInterpolation interp,
+ 
+ #define lerp(t,a,b) ((a) + (t) * ((b) - (a)))
+ 
++/* Computes the color between two colors that are not premultiplied.
++ *
++ * If premultiplied is set, the colors count by their alpha, so next
++ * to a transparent color the result is the other one, also when
++ * progress is 0 or 1.
++ */
++void
++gsk_cairo_interpolate_color (float       dest[4],
++                             const float color1[4],
++                             const float color2[4],
++                             float       progress,
++                             gboolean    premultiplied)
++{
++  float alpha = lerp (progress, color1[3], color2[3]);
++  float share = progress;
++
++  if (premultiplied)
++    {
++      if (color1[3] == 0)
++        share = 1;
++      else if (color2[3] == 0)
++        share = 0;
++      else
++        share = progress * color2[3] / alpha;
++    }
++
++  dest[0] = lerp (share, color1[0], color2[0]);
++  dest[1] = lerp (share, color1[1], color2[1]);
++  dest[2] = lerp (share, color1[2], color2[2]);
++  dest[3] = alpha;
++}
++
++/* Cairo interpolates between color stops in the color state it draws
++ * in, and without premultiplying. This adds the stops that are needed
++ * between two stops of a gradient that is interpolated differently.
++ */
+ void
+ gsk_cairo_interpolate_color_stops (GdkColorState        *ccs,
+                                    GdkColorState        *interpolation,
+                                    GskHueInterpolation   hue_interpolation,
++                                   gboolean              premultiplied,
+                                    float                 offset1,
+                                    const GdkColor       *color1,
+                                    float                 offset2,
+@@ -84,9 +121,12 @@ gsk_cairo_interpolate_color_stops (GdkColorState        *ccs,
+ {
+   float values1[4];
+   float values2[4];
+-  int n;
++  int first, last, n;
+   float exp;
+ 
++  if (color1->alpha == color2->alpha)
++    premultiplied = FALSE;
++
+   gdk_color_to_float (color1, interpolation, values1);
+   gdk_color_to_float (color2, interpolation, values2);
+ 
+@@ -102,6 +142,14 @@ gsk_cairo_interpolate_color_stops (GdkColorState        *ccs,
+       n = 7;
+     }
+ 
++  /* enough steps to be off by less than 2 of 255 levels */
++  if (premultiplied)
++    n = MAX (n, 32);
++
++  /* a transparent stop has a different color on each side */
++  first = premultiplied && color1->alpha == 0 ? 0 : 1;
++  last = premultiplied && color2->alpha == 0 ? n : n - 1;
++
+   if (transition_hint <= 0)
+     exp = 0;
+   else if (transition_hint >= 1)
+@@ -111,7 +159,7 @@ gsk_cairo_interpolate_color_stops (GdkColorState        *ccs,
+   else
+     exp = - M_LN2 / logf (transition_hint);
+ 
+-  for (int k = 1; k < n; k++)
++  for (int k = first; k <= last; k++)
+     {
+       float f = k / (float) n;
+       float values[4];
+@@ -128,10 +176,7 @@ gsk_cairo_interpolate_color_stops (GdkColorState        *ccs,
+       else
+         C = powf (f, exp);
+ 
+-      values[0] = lerp (C, values1[0], values2[0]);
+-      values[1] = lerp (C, values1[1], values2[1]);
+-      values[2] = lerp (C, values1[2], values2[2]);
+-      values[3] = lerp (C, values1[3], values2[3]);
++      gsk_cairo_interpolate_color (values, values1, values2, C, premultiplied);
+       offset = lerp (f, offset1, offset2);
+ 
+       gdk_color_init (&c, interpolation, values);
+diff --git a/gsk/gskcairogradientprivate.h b/gsk/gskcairogradientprivate.h
+index ff449f1481a0244d77e649ce87518860cfff3726..e9871a8ecadd124c6c19db3e37ba2b84fbe8be2a 100644
+--- a/gsk/gskcairogradientprivate.h
++++ b/gsk/gskcairogradientprivate.h
+@@ -10,9 +10,16 @@ typedef void (* GskColorStopCallback) (float          offset,
+                                        float          values[4],
+                                        gpointer       data);
+ void
++gsk_cairo_interpolate_color       (float                 dest[4],
++                                   const float           color1[4],
++                                   const float           color2[4],
++                                   float                 progress,
++                                   gboolean              premultiplied);
++void
+ gsk_cairo_interpolate_color_stops (GdkColorState        *ccs,
+                                    GdkColorState        *interpolation,
+                                    GskHueInterpolation   hue_interpolation,
++                                   gboolean              premultiplied,
+                                    float                 offset1,
+                                    const GdkColor       *color1,
+                                    float                 offset2,
+diff --git a/gsk/gskconicgradientnode.c b/gsk/gskconicgradientnode.c
+index 2134049e454035f2db35ebb97f0af4df40e33a5f..7a0cf12d25afe977ec6a2308e1e5f034913b8317 100644
+--- a/gsk/gskconicgradientnode.c
++++ b/gsk/gskconicgradientnode.c
+@@ -110,29 +110,6 @@ gsk_conic_gradient_node_add_patch (cairo_pattern_t *pattern,
+   cairo_mesh_pattern_end_patch (pattern);
+ }
+ 
+-static void
+-gdk_rgba_color_interpolate (GdkRGBA       *dest,
+-                            const GdkRGBA *src1,
+-                            const GdkRGBA *src2,
+-                            double         progress)
+-{
+-  double alpha = src1->alpha * (1.0 - progress) + src2->alpha * progress;
+-
+-  dest->alpha = alpha;
+-  if (alpha == 0)
+-    {
+-      dest->red = src1->red * (1.0 - progress) + src2->red * progress;
+-      dest->green = src1->green * (1.0 - progress) + src2->green * progress;
+-      dest->blue = src1->blue * (1.0 - progress) + src2->blue * progress;
+-    }
+-  else
+-    {
+-      dest->red = (src1->red * src1->alpha * (1.0 - progress) + src2->red * src2->alpha * progress) / alpha;
+-      dest->green = (src1->green * src1->alpha * (1.0 - progress) + src2->green * src2->alpha * progress) / alpha;
+-      dest->blue = (src1->blue * src1->alpha * (1.0 - progress) + src2->blue * src2->alpha * progress) / alpha;
+-    }
+-}
+-
+ static void
+ add_color_stop_to_array (float    offset,
+                          GdkColorState *ccs,
+@@ -181,41 +158,33 @@ gsk_conic_gradient_node_draw (GskRenderNode *node,
+   stops = g_array_new (FALSE, TRUE, sizeof (GskGradientStop));
+   g_array_set_clear_func (stops, (GDestroyNotify) clear_stop);
+ 
+-  if (gdk_color_state_equal (gsk_gradient_get_interpolation (gradient), data->ccs))
+-    {
+-      for (i = 0; i < n_stops; i++)
+-        {
+-          g_array_append_val (stops, orig_stops[i]);
+-          /* take a ref, since clear_stop removes one */
+-          gdk_color_state_ref (orig_stops[i].color.color_state);
+-        }
+-    }
+-  else
++  g_array_append_val (stops, orig_stops[0]);
++  /* take a ref, since clear_stop removes one */
++  gdk_color_state_ref (orig_stops[0].color.color_state);
++
++  for (i = 1; i < n_stops; i++)
+     {
+-      g_array_append_val (stops, orig_stops[0]);
++      guint n_before = stops->len;
++
++      if (!gdk_color_state_equal (gsk_gradient_get_interpolation (gradient), data->ccs) ||
++          (gsk_gradient_get_premultiplied (gradient) &&
++           orig_stops[i-1].color.alpha != orig_stops[i].color.alpha))
++        gsk_cairo_interpolate_color_stops (data->ccs,
++                                           gsk_gradient_get_interpolation (gradient),
++                                           gsk_gradient_get_hue_interpolation (gradient),
++                                           gsk_gradient_get_premultiplied (gradient),
++                                           orig_stops[i-1].offset, &orig_stops[i-1].color,
++                                           orig_stops[i].offset, &orig_stops[i].color,
++                                           orig_stops[i].transition_hint,
++                                           add_color_stop_to_array,
++                                           stops);
++      g_array_append_val (stops, orig_stops[i]);
+       /* take a ref, since clear_stop removes one */
+-      gdk_color_state_ref (orig_stops[0].color.color_state);
++      gdk_color_state_ref (orig_stops[i].color.color_state);
+ 
+-      for (i = 1; i < n_stops; i++)
+-        {
+-          guint n_before = stops->len;
+-
+-          gsk_cairo_interpolate_color_stops (data->ccs,
+-                                             gsk_gradient_get_interpolation (gradient),
+-                                             gsk_gradient_get_hue_interpolation (gradient),
+-                                             orig_stops[i-1].offset, &orig_stops[i-1].color,
+-                                             orig_stops[i].offset, &orig_stops[i].color,
+-                                             orig_stops[i].transition_hint,
+-                                             add_color_stop_to_array,
+-                                             stops);
+-          g_array_append_val (stops, orig_stops[i]);
+-          /* take a ref, since clear_stop removes one */
+-          gdk_color_state_ref (orig_stops[i].color.color_state);
+-
+-          /* the added stops already follow the transition hint */
+-          if (stops->len > n_before + 1)
+-            g_array_index (stops, GskGradientStop, stops->len - 1).transition_hint = 0.5;
+-        }
++      /* the added stops already follow the transition hint */
++      if (stops->len > n_before + 1)
++        g_array_index (stops, GskGradientStop, stops->len - 1).transition_hint = 0.5;
+     }
+ 
+   for (i = 0; i <= stops->len; i++)
+@@ -263,10 +232,8 @@ gsk_conic_gradient_node_draw (GskRenderNode *node,
+           else
+             C = powf (f, exp);
+ 
+-          gdk_rgba_color_interpolate ((GdkRGBA *) &start_color,
+-                                      (const GdkRGBA *) &color1,
+-                                      (const GdkRGBA *) &color2,
+-                                      C);
++          gsk_cairo_interpolate_color (start_color, color1, color2, C,
++                                       gsk_gradient_get_premultiplied (gradient));
+ 
+           f = (end_angle - offset1) / (offset2 - offset1);
+           if (transition_hint <= 0)
+@@ -278,10 +245,8 @@ gsk_conic_gradient_node_draw (GskRenderNode *node,
+           else
+             C = powf (f, exp);
+ 
+-          gdk_rgba_color_interpolate ((GdkRGBA *) &end_color,
+-                                      (const GdkRGBA *) &color1,
+-                                      (const GdkRGBA *) &color2,
+-                                      C);
++          gsk_cairo_interpolate_color (end_color, color1, color2, C,
++                                       gsk_gradient_get_premultiplied (gradient));
+ 
+           gsk_conic_gradient_node_add_patch (pattern,
+                                              radius,
+diff --git a/gsk/gsklineargradientnode.c b/gsk/gsklineargradientnode.c
+index 160fe5538dbfce24f3a38bfd7554a48ff6decaf6..e0d1c88088b2ec32cabdabf2c75da38fc593d636 100644
+--- a/gsk/gsklineargradientnode.c
++++ b/gsk/gsklineargradientnode.c
+@@ -174,10 +174,14 @@ gsk_linear_gradient_node_draw (GskRenderNode *node,
+   for (i = 0; i < n_stops; i++)
+     {
+       if (!gdk_color_state_equal (gsk_gradient_get_interpolation (gradient), data->ccs) ||
+-          gsk_gradient_get_stop_transition_hint (gradient, i) != 0.5)
++          gsk_gradient_get_stop_transition_hint (gradient, i) != 0.5 ||
++          (i > 0 &&
++           gsk_gradient_get_premultiplied (gradient) &&
++           gsk_gradient_get_stop_color (gradient, i - 1)->alpha != gsk_gradient_get_stop_color (gradient, i)->alpha))
+         gsk_cairo_interpolate_color_stops (data->ccs,
+                                            gsk_gradient_get_interpolation (gradient),
+                                            gsk_gradient_get_hue_interpolation (gradient),
++                                           gsk_gradient_get_premultiplied (gradient),
+                                            i > 0 ? gsk_gradient_get_stop_offset (gradient, i - 1) : 0,
+                                            i > 0 ? gsk_gradient_get_stop_color (gradient, i - 1) : gsk_gradient_get_stop_color (gradient, i),
+                                            gsk_gradient_get_stop_offset (gradient, i),
+@@ -198,6 +202,7 @@ gsk_linear_gradient_node_draw (GskRenderNode *node,
+         gsk_cairo_interpolate_color_stops (data->ccs,
+                                            gsk_gradient_get_interpolation (gradient),
+                                            gsk_gradient_get_hue_interpolation (gradient),
++                                           gsk_gradient_get_premultiplied (gradient),
+                                            gsk_gradient_get_stop_offset (gradient, n_stops - 1),
+                                            gsk_gradient_get_stop_color (gradient, n_stops - 1),
+                                            1,
+diff --git a/gsk/gskradialgradientnode.c b/gsk/gskradialgradientnode.c
+index 7eaab319893927be35bf4273f0b93ae478b081bb..47a3ae5a76c5b5d5541bd718316d89af7909de8e 100644
+--- a/gsk/gskradialgradientnode.c
++++ b/gsk/gskradialgradientnode.c
+@@ -159,10 +159,14 @@ gsk_radial_gradient_node_draw (GskRenderNode *node,
+   n_stops = gsk_gradient_get_n_stops (gradient);
+   for (i = 0; i < n_stops; i++)
+     {
+-      if (!gdk_color_state_equal (gsk_gradient_get_interpolation (gradient), data->ccs))
++      if (!gdk_color_state_equal (gsk_gradient_get_interpolation (gradient), data->ccs) ||
++          (i > 0 &&
++           gsk_gradient_get_premultiplied (gradient) &&
++           gsk_gradient_get_stop_color (gradient, i - 1)->alpha != gsk_gradient_get_stop_color (gradient, i)->alpha))
+         gsk_cairo_interpolate_color_stops (data->ccs,
+                                            gsk_gradient_get_interpolation (gradient),
+                                            gsk_gradient_get_hue_interpolation (gradient),
++                                           gsk_gradient_get_premultiplied (gradient),
+                                            i > 0 ? gsk_gradient_get_stop_offset (gradient, i - 1) : 0,
+                                            i > 0 ? gsk_gradient_get_stop_color (gradient, i - 1) : gsk_gradient_get_stop_color (gradient, i),
+                                            gsk_gradient_get_stop_offset (gradient, i),
+@@ -183,6 +187,7 @@ gsk_radial_gradient_node_draw (GskRenderNode *node,
+         gsk_cairo_interpolate_color_stops (data->ccs,
+                                            gsk_gradient_get_interpolation (gradient),
+                                            gsk_gradient_get_hue_interpolation (gradient),
++                                           gsk_gradient_get_premultiplied (gradient),
+                                            gsk_gradient_get_stop_offset (gradient, n_stops - 1),
+                                            gsk_gradient_get_stop_color (gradient, n_stops - 1),
+                                            1,
+diff --git a/testsuite/gsk/compare/conic-gradient-premultiplied-nocairo.node b/testsuite/gsk/compare/conic-gradient-premultiplied.node
+similarity index 100%
+rename from testsuite/gsk/compare/conic-gradient-premultiplied-nocairo.node
+rename to testsuite/gsk/compare/conic-gradient-premultiplied.node
+diff --git a/testsuite/gsk/compare/conic-gradient-premultiplied-nocairo.png b/testsuite/gsk/compare/conic-gradient-premultiplied.png
+similarity index 100%
+rename from testsuite/gsk/compare/conic-gradient-premultiplied-nocairo.png
+rename to testsuite/gsk/compare/conic-gradient-premultiplied.png
+diff --git a/testsuite/gsk/compare/linear-gradient-premultiplied-nocairo.node b/testsuite/gsk/compare/linear-gradient-premultiplied.node
+similarity index 100%
+rename from testsuite/gsk/compare/linear-gradient-premultiplied-nocairo.node
+rename to testsuite/gsk/compare/linear-gradient-premultiplied.node
+diff --git a/testsuite/gsk/compare/linear-gradient-premultiplied-nocairo.png b/testsuite/gsk/compare/linear-gradient-premultiplied.png
+similarity index 100%
+rename from testsuite/gsk/compare/linear-gradient-premultiplied-nocairo.png
+rename to testsuite/gsk/compare/linear-gradient-premultiplied.png
+diff --git a/testsuite/gsk/compare/linear-gradient-unpremultiplied-nocairo.node b/testsuite/gsk/compare/linear-gradient-unpremultiplied.node
+similarity index 100%
+rename from testsuite/gsk/compare/linear-gradient-unpremultiplied-nocairo.node
+rename to testsuite/gsk/compare/linear-gradient-unpremultiplied.node
+diff --git a/testsuite/gsk/compare/linear-gradient-unpremultiplied-nocairo.png b/testsuite/gsk/compare/linear-gradient-unpremultiplied.png
+similarity index 100%
+rename from testsuite/gsk/compare/linear-gradient-unpremultiplied-nocairo.png
+rename to testsuite/gsk/compare/linear-gradient-unpremultiplied.png
+diff --git a/testsuite/gsk/compare/radial-gradient-premultiplied-nocairo.node b/testsuite/gsk/compare/radial-gradient-premultiplied.node
+similarity index 100%
+rename from testsuite/gsk/compare/radial-gradient-premultiplied-nocairo.node
+rename to testsuite/gsk/compare/radial-gradient-premultiplied.node
+diff --git a/testsuite/gsk/compare/radial-gradient-premultiplied-nocairo.png b/testsuite/gsk/compare/radial-gradient-premultiplied.png
+similarity index 100%
+rename from testsuite/gsk/compare/radial-gradient-premultiplied-nocairo.png
+rename to testsuite/gsk/compare/radial-gradient-premultiplied.png
+diff --git a/testsuite/gsk/meson.build b/testsuite/gsk/meson.build
+index 45fee969309f6fc9a5d415cf5c22098163fe4723..5ab203ca3df9cd4b307bc09dd1cedf5def4036fc 100644
+--- a/testsuite/gsk/meson.build
++++ b/testsuite/gsk/meson.build
+@@ -70,7 +70,7 @@ compare_render_tests = [
+   'component-transfer-linear',
+   'composite-clipped-source',
+   'composite-everything',
+-  'conic-gradient-premultiplied-nocairo',
++  'conic-gradient-premultiplied',
+   'conic-gradient-with-64-colorstops',
+   'container-single-child-offscreen-for-opacity',
+   'crossfade-clip-both-children',
+@@ -142,8 +142,8 @@ compare_render_tests = [
+   'linear-gradient-3d-nocairo',
+   'linear-gradient-nonorthogonal-scale',
+   'linear-gradient-pad-color',
+-  'linear-gradient-premultiplied-nocairo',
+-  'linear-gradient-unpremultiplied-nocairo',
++  'linear-gradient-premultiplied',
++  'linear-gradient-unpremultiplied',
+   'linear-gradient-with-64-colorstops',
+   'lots-of-offscreens',
+   'mask',
+@@ -185,7 +185,7 @@ compare_render_tests = [
+   'paste-with-depth',
+   'premul-color',
+   'radial-gradient-pad-color',
+-  'radial-gradient-premultiplied-nocairo',
++  'radial-gradient-premultiplied',
+   'radial-gradient-with-64-colorstops',
+   'repeat',
+   'repeating-linear-gradient-edge-colors',
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index eb6f5907a91bfca6815978014727e5651f771a4a..e4d9ab871058597775687987c4ab228b9ff278f7 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -194,6 +194,48 @@ test_conic_gradient_corners (void)
+     }
+ }
+ 
++static void
++test_linear_gradient_premultiplied (void)
++{
++  const GskColorStop stops[] = {
++    { 0.f, { 1, 0.5, 0, 1 } },
++    { 0.5f, { 0, 0, 0, 0 } },
++    { 0.75f, { 0, 0.5, 1, 1 } },
++    { 1.f, { 1, 0, 0.5, 0.1 } },
++  };
++  GskRenderNode *node;
++  cairo_surface_t *surface;
++
++  node = gsk_linear_gradient_node_new (&GRAPHENE_RECT_INIT (0, 0, 400, 1),
++                                       &GRAPHENE_POINT_INIT (0, 0),
++                                       &GRAPHENE_POINT_INIT (400, 0),
++                                       stops, G_N_ELEMENTS (stops));
++  surface = draw_node (node, 400, 1);
++
++  for (int x = 0; x < 400; x++)
++    {
++      float offset = (x + 0.5f) / 400;
++      const GskColorStop *start = stops;
++      float weight1, weight2;
++      guint32 pixel;
++
++      while (offset > start[1].offset)
++        start++;
++
++      weight2 = (offset - start[0].offset) / (start[1].offset - start[0].offset) * start[1].color.alpha;
++      weight1 = (start[1].offset - offset) / (start[1].offset - start[0].offset) * start[0].color.alpha;
++
++      pixel = get_pixel (surface, x, 0);
++      g_assert_cmpfloat_with_epsilon (pixel >> 24, 255 * (weight1 + weight2), 2);
++      g_assert_cmpfloat_with_epsilon (pixel >> 16 & 0xff, 255 * (weight1 * start[0].color.red + weight2 * start[1].color.red), 2);
++      g_assert_cmpfloat_with_epsilon (pixel >> 8 & 0xff, 255 * (weight1 * start[0].color.green + weight2 * start[1].color.green), 2);
++      g_assert_cmpfloat_with_epsilon (pixel & 0xff, 255 * (weight1 * start[0].color.blue + weight2 * start[1].color.blue), 2);
++    }
++
++  cairo_surface_destroy (surface);
++  gsk_render_node_unref (node);
++}
++
+ /* A conic gradient has the same colors around its center
+  * as a linear gradient has along its line */
+ static void
+@@ -942,6 +984,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/rendernode/gvalue", test_rendernode_gvalue);
+   g_test_add_func ("/rendernode/varargs", test_rendernode_varargs);
+   g_test_add_func ("/rendernode/border/uniform", test_bordernode_uniform);
++  g_test_add_func ("/rendernode/linear-gradient/premultiplied", test_linear_gradient_premultiplied);
+   g_test_add_func ("/rendernode/conic-gradient/angle", test_conic_gradient_angle);
+   g_test_add_func ("/rendernode/conic-gradient/corners", test_conic_gradient_corners);
+   g_test_add_func ("/rendernode/conic-gradient/interpolation", test_conic_gradient_interpolation);

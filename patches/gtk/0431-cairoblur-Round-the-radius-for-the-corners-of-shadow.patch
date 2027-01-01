@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 16:46:12 +0100
+Subject: [PATCH] cairoblur: Round the radius for the corners of shadows
+
+An outset shadow is blurred by half of its blur length. The sides round
+it, but the function that blurs the corners dropped the fraction. With
+an odd blur length the corners were then blurred less than the sides,
+and with a length of 3 not at all.
+
+Round the radius there too.
+
+Main has another blur since GTK 4.25.1, without this defect.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4267
+Packet: gtk-cairo-shadow-corners
+Forwarded: not-needed
+Applied-Upstream: no
+
+diff --git a/gsk/gskcairoblur.c b/gsk/gskcairoblur.c
+index f171ba633f1d44abb73a3739729f5d32a5424948..2b80863b7d3f40a002b5b42efd7c0b72f2d7fd86 100644
+--- a/gsk/gskcairoblur.c
++++ b/gsk/gskcairoblur.c
+@@ -235,7 +235,7 @@ gsk_cairo_blur_surface (cairo_surface_t* surface,
+                         double           radius_d,
+                         GskBlurFlags     flags)
+ {
+-  int radius = radius_d;
++  int radius = round (radius_d);
+ 
+   g_return_if_fail (surface != NULL);
+   g_return_if_fail (cairo_surface_get_type (surface) == CAIRO_SURFACE_TYPE_IMAGE);
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index e4d9ab871058597775687987c4ab228b9ff278f7..9366921cb1730949e4238e32997da43b21757384 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -194,6 +194,35 @@ test_conic_gradient_corners (void)
+     }
+ }
+ 
++static void
++test_outset_shadow_corners (void)
++{
++  const int lengths[] = { 3, 5, 6, 7, 8, 9 };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (lengths); i++)
++    {
++      GskRenderNode *node;
++      cairo_surface_t *surface;
++
++      node = gsk_outset_shadow_node_new (&GSK_ROUNDED_RECT_INIT (20, 20, 60, 60),
++                                         &(GdkRGBA) { 0, 0, 0, 1 },
++                                         0, 0, 0, lengths[i]);
++      surface = draw_node (node, 100, 100);
++
++      for (int y = 0; y < 20; y++)
++        for (int x = 0; x < 20; x++)
++          {
++            float top = (get_pixel (surface, 50, y) >> 24) / 255.f;
++            float left = (get_pixel (surface, x, 50) >> 24) / 255.f;
++
++            g_assert_cmpfloat_with_epsilon (get_pixel (surface, x, y) >> 24, 255 * top * left, 3);
++          }
++
++      cairo_surface_destroy (surface);
++      gsk_render_node_unref (node);
++    }
++}
++
+ static void
+ test_linear_gradient_premultiplied (void)
+ {
+@@ -984,6 +1013,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/rendernode/gvalue", test_rendernode_gvalue);
+   g_test_add_func ("/rendernode/varargs", test_rendernode_varargs);
+   g_test_add_func ("/rendernode/border/uniform", test_bordernode_uniform);
++  g_test_add_func ("/rendernode/outset-shadow/corners", test_outset_shadow_corners);
+   g_test_add_func ("/rendernode/linear-gradient/premultiplied", test_linear_gradient_premultiplied);
+   g_test_add_func ("/rendernode/conic-gradient/angle", test_conic_gradient_angle);
+   g_test_add_func ("/rendernode/conic-gradient/corners", test_conic_gradient_corners);

@@ -63,10 +63,10 @@ index 80e23f23ae738dce1a5651656e09af3bd504c11c..72afb8a8a68fbd096bd66043a328e542
  						      overlap);
      if (unlikely (status)) {
 diff --git a/src/cairo-scaled-font.c b/src/cairo-scaled-font.c
-index 82a4447f54b3b8bec3df7a83ee31b3c7e4d6fa63..34f413ba5835141c9f98cf5adb59b501061333c3 100755
+index 9614f2b3bb6326bd9445f92c6583069b492142d0..94bb0e4d2efabe9a5ae9eeba2aaeb5521f0285a2 100755
 --- a/src/cairo-scaled-font.c
 +++ b/src/cairo-scaled-font.c
-@@ -2197,9 +2197,37 @@ _range_contains_glyph (const cairo_box_t *extents,
+@@ -2198,9 +2198,37 @@ _range_contains_glyph (const cairo_box_t *extents,
  	   top < extents->p2.y;
  }
  
@@ -104,7 +104,7 @@ index 82a4447f54b3b8bec3df7a83ee31b3c7e4d6fa63..34f413ba5835141c9f98cf5adb59b501
  						cairo_rectangle_int_t   *extents)
  {
      cairo_scaled_glyph_t *scaled_glyph;
-@@ -2214,21 +2242,15 @@ _cairo_scaled_font_single_glyph_device_extents (cairo_scaled_font_t	 *scaled_fon
+@@ -2215,21 +2243,15 @@ _cairo_scaled_font_single_glyph_device_extents (cairo_scaled_font_t	 *scaled_fon
      if (likely (status == CAIRO_STATUS_SUCCESS)) {
  	cairo_bool_t round_xy = _cairo_font_options_get_round_glyph_positions (&scaled_font->options) == CAIRO_ROUND_GLYPH_POS_ON;
  	cairo_box_t box;
@@ -135,7 +135,7 @@ index 82a4447f54b3b8bec3df7a83ee31b3c7e4d6fa63..34f413ba5835141c9f98cf5adb59b501
  
  	_cairo_box_round_to_rectangle (&box, extents);
      }
-@@ -2243,6 +2265,7 @@ cairo_status_t
+@@ -2244,6 +2266,7 @@ cairo_status_t
  _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
  					 const cairo_glyph_t	 *glyphs,
  					 int                      num_glyphs,
@@ -143,7 +143,7 @@ index 82a4447f54b3b8bec3df7a83ee31b3c7e4d6fa63..34f413ba5835141c9f98cf5adb59b501
  					 cairo_rectangle_int_t   *extents,
  					 cairo_bool_t *overlap_out)
  {
-@@ -2261,6 +2284,7 @@ _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
+@@ -2262,6 +2285,7 @@ _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
  	    *overlap_out = FALSE;
  	return _cairo_scaled_font_single_glyph_device_extents (scaled_font,
  							       glyphs,
@@ -151,7 +151,7 @@ index 82a4447f54b3b8bec3df7a83ee31b3c7e4d6fa63..34f413ba5835141c9f98cf5adb59b501
  							       extents);
      }
  
-@@ -2270,7 +2294,7 @@ _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
+@@ -2271,7 +2295,7 @@ _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
  
      for (i = 0; i < num_glyphs; i++) {
  	cairo_scaled_glyph_t	*scaled_glyph;
@@ -160,7 +160,7 @@ index 82a4447f54b3b8bec3df7a83ee31b3c7e4d6fa63..34f413ba5835141c9f98cf5adb59b501
  	int cache_index = glyphs[i].index % ARRAY_LENGTH (glyph_cache);
  
  	scaled_glyph = glyph_cache[cache_index];
-@@ -2288,19 +2312,17 @@ _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
+@@ -2289,19 +2313,17 @@ _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
  	    glyph_cache[cache_index] = scaled_glyph;
  	}
  
@@ -192,10 +192,10 @@ index 82a4447f54b3b8bec3df7a83ee31b3c7e4d6fa63..34f413ba5835141c9f98cf5adb59b501
  	if (overlap == FALSE)
  	    overlap = _range_contains_glyph (&box, x1, y1, x2, y2);
 diff --git a/src/cairoint.h b/src/cairoint.h
-index be1a4ba2afe5165eed726e9827f72e41078b15a3..9d2134cf3580921738120863825a793f4c84bc58 100644
+index fa8f5d395625f7deb0d6e4c9cd39a634364cbc0f..b24724967ac2ebe8201d0eca9eb24f8a2ab8642b 100644
 --- a/src/cairoint.h
 +++ b/src/cairoint.h
-@@ -1242,6 +1242,7 @@ cairo_private cairo_status_t
+@@ -1239,6 +1239,7 @@ cairo_private cairo_status_t
  _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
  					 const cairo_glyph_t	 *glyphs,
  					 int                      num_glyphs,
@@ -404,10 +404,10 @@ index 0000000000000000000000000000000000000000..2d949c5076259ee03659e85ff1bcdf7d
 +	    0, 0,
 +	    preamble, NULL)
 diff --git a/test/meson.build b/test/meson.build
-index 8d41620f08b4d0a971dcde5803c904baf8ea32fe..7c14b54ee9ca9737cc28b8b2d122d9ca3ac65aba 100644
+index b7ab70ab37c52837f0861cc778fbe93892de88d6..4d21b0e3b1742a366440624a09f12e926353d3ae 100644
 --- a/test/meson.build
 +++ b/test/meson.build
-@@ -155,6 +155,7 @@ test_sources = [
+@@ -157,6 +157,7 @@ test_sources = [
    'font-options.c',
    'glyph-cache-pressure.c',
    'glyph-path.c',

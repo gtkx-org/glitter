@@ -38,7 +38,7 @@ NOTICE
 # stage_groups <list> <folder>: copy the libraries that a list in loader/ names, each group into a folder of its own
 stage_groups() {
   local group libraries library from
-  sed -n 's/^GROUP (\([a-z]*\), [0-9]*, \(.*\))$/\1 \2/p' "/glitter/loader/$1" | tr -d '",' | while read -r group libraries; do
+  sed -n 's/^GROUP (\([a-z]*\), [0-9A-Z]*, \(.*\))$/\1 \2/p' "/glitter/loader/$1" | tr -d '",' | while read -r group libraries; do
     mkdir "$2/$group"
     from=$prefix
     [ "$group" = glib ] && from=/opt/glib
