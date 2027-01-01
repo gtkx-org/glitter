@@ -120,10 +120,10 @@ index c7e476746fb85c9b44b7e43cd321231abfae4a07..cd74797b4ecb476259dfa7b5d3125790
    /* Allow overshooting for kinetic scrolling operations */
    if (priv->deceleration_id)
 diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
-index fa45c4044448e6cc3fea08622f521f7edc24c091..ae5591fbfaec150f33108b1499225f6e85bfa6ed 100644
+index 92c35b0f30729f117b11c74c84e3956cb58c1c7f..e7341c5f165fc138eb5bdd37931aca5237d07c8a 100644
 --- a/testsuite/gtk/listscrolling.c
 +++ b/testsuite/gtk/listscrolling.c
-@@ -640,6 +640,46 @@ test_glide (gconstpointer type)
+@@ -738,6 +738,46 @@ test_glide (gconstpointer type)
    g_object_unref (list);
  }
  
@@ -170,8 +170,8 @@ index fa45c4044448e6cc3fea08622f521f7edc24c091..ae5591fbfaec150f33108b1499225f6e
  static void
  test_scroll_info (gconstpointer type)
  {
-@@ -710,6 +750,7 @@ add_tests (const char *name,
-     { "filter-top-row", test_filter_top_row },
+@@ -809,6 +849,7 @@ add_tests (const char *name,
+     { "replace-rows", test_replace_rows },
      { "drag", test_drag },
      { "glide", test_glide },
 +    { "overshoot", test_overshoot },
