@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 10:58:05 +0100
+Subject: [PATCH] layoutmanager: Unroot the manager when it leaves its widget
+
+A widget can lose its layout manager while it is in a window. The manager
+now leaves the window then, as it does when the widget is removed from it.
+
+A GtkConstraintLayout keeps its constraints, so another widget can use it.
+Allow removing a constraint of a layout that is not in a window.
+
+Tests included.
+
+Packet: gtk-layout-manager-unset
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkconstraintlayout.c b/gtk/gtkconstraintlayout.c
+index 2a9c883433bef0442db208e6be23906e96699412..e5331d5c31b1bb4f38d5c0ffa2d47d002b92bdf6 100644
+--- a/gtk/gtkconstraintlayout.c
++++ b/gtk/gtkconstraintlayout.c
+@@ -1795,7 +1795,7 @@ gtk_constraint_layout_remove_constraint (GtkConstraintLayout *layout,
+ {
+   g_return_if_fail (GTK_IS_CONSTRAINT_LAYOUT (layout));
+   g_return_if_fail (GTK_IS_CONSTRAINT (constraint));
+-  g_return_if_fail (gtk_constraint_is_attached (constraint));
++  g_return_if_fail (g_hash_table_contains (layout->constraints, constraint));
+ 
+   gtk_constraint_detach (constraint);
+   g_hash_table_remove (layout->constraints, constraint);
+diff --git a/gtk/gtklayoutmanager.c b/gtk/gtklayoutmanager.c
+index 90f8b51fe4d1a2f1ed1013edba390a8338e35cbe..0917134073b932d78b5ac655bb19935b079029d9 100644
+--- a/gtk/gtklayoutmanager.c
++++ b/gtk/gtklayoutmanager.c
+@@ -259,6 +259,9 @@ gtk_layout_manager_set_widget (GtkLayoutManager *layout_manager,
+       return;
+     }
+ 
++  if (widget == NULL)
++    gtk_layout_manager_set_root (layout_manager, NULL);
++
+   priv->widget = widget;
+ 
+   if (widget != NULL)
+diff --git a/testsuite/gtk/constraint-layout.c b/testsuite/gtk/constraint-layout.c
+index 850caf6a583f5591efe192c89e917876dc0ec526..0633695f6d681e35ca88cde9d830fb4955390d8c 100644
+--- a/testsuite/gtk/constraint-layout.c
++++ b/testsuite/gtk/constraint-layout.c
+@@ -207,6 +207,107 @@ test_guide_natural_size (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static GtkConstraint *
++add_width (GtkLayoutManager *layout,
++           double            width)
++{
++  GtkConstraint *constraint;
++
++  constraint = gtk_constraint_new_constant (NULL,
++                                            GTK_CONSTRAINT_ATTRIBUTE_WIDTH,
++                                            GTK_CONSTRAINT_RELATION_EQ,
++                                            width,
++                                            GTK_CONSTRAINT_STRENGTH_REQUIRED);
++  gtk_constraint_layout_add_constraint (GTK_CONSTRAINT_LAYOUT (layout), constraint);
++
++  return constraint;
++}
++
++static void
++test_unset (void)
++{
++  GtkWidget *window, *box;
++  GtkLayoutManager *layout;
++  GtkConstraint *constraint;
++  GtkConstraintGuide *guide;
++  GListModel *constraints;
++
++  window = create_window (&layout, &box);
++  g_object_ref (layout);
++  constraint = add_width (layout, 100);
++  add_width (layout, 100);
++  guide = gtk_constraint_guide_new ();
++  gtk_constraint_guide_set_min_size (guide, 10, 20);
++  gtk_constraint_layout_add_guide (GTK_CONSTRAINT_LAYOUT (layout), guide);
++  g_assert_cmpint (get_minimum_width (box), ==, 100);
++
++  gtk_widget_set_layout_manager (box, NULL);
++  g_assert_false (gtk_constraint_is_attached (constraint));
++  g_assert_cmpint (get_minimum_width (box), ==, 0);
++
++  g_object_add_weak_pointer (G_OBJECT (window), (gpointer *) &window);
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_assert_null (window);
++
++  gtk_constraint_guide_set_min_size (guide, 20, 20);
++  gtk_constraint_layout_remove_constraint (GTK_CONSTRAINT_LAYOUT (layout), constraint);
++  constraints = gtk_constraint_layout_observe_constraints (GTK_CONSTRAINT_LAYOUT (layout));
++  g_assert_cmpuint (g_list_model_get_n_items (constraints), ==, 1);
++  g_object_unref (constraints);
++
++  g_object_add_weak_pointer (G_OBJECT (layout), (gpointer *) &layout);
++  g_object_unref (layout);
++  g_assert_null (layout);
++}
++
++static void
++test_reuse (void)
++{
++  GtkWidget *window, *box, *other_window, *other_box;
++  GtkLayoutManager *layout, *other_layout;
++  GtkConstraint *constraint;
++
++  window = create_window (&layout, &box);
++  other_window = create_window (&other_layout, &other_box);
++  g_object_ref (layout);
++  constraint = add_width (layout, 100);
++  g_assert_cmpint (get_minimum_width (box), ==, 100);
++
++  gtk_widget_set_layout_manager (box, NULL);
++  gtk_widget_set_layout_manager (box, g_object_ref (layout));
++  g_assert_true (gtk_constraint_is_attached (constraint));
++  g_assert_cmpint (get_minimum_width (box), ==, 100);
++
++  gtk_widget_set_layout_manager (box, NULL);
++  gtk_window_destroy (GTK_WINDOW (window));
++  gtk_widget_set_layout_manager (other_box, layout);
++  g_assert_true (gtk_constraint_is_attached (constraint));
++  g_assert_cmpint (get_minimum_width (other_box), ==, 100);
++
++  gtk_window_destroy (GTK_WINDOW (other_window));
++}
++
++static void
++test_window (void)
++{
++  GtkWidget *window;
++  GtkLayoutManager *layout;
++  GtkConstraint *constraint;
++
++  window = gtk_window_new ();
++  layout = gtk_constraint_layout_new ();
++  gtk_widget_set_layout_manager (window, g_object_ref (layout));
++  constraint = add_width (layout, 100);
++  g_assert_true (gtk_constraint_is_attached (constraint));
++
++  g_object_add_weak_pointer (G_OBJECT (window), (gpointer *) &window);
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_assert_null (window);
++  g_assert_false (gtk_constraint_is_attached (constraint));
++
++  g_object_unref (layout);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -216,6 +317,9 @@ main (int argc, char *argv[])
+   g_test_add_func ("/constraint-layout/weak-inequality", test_weak_inequality);
+   g_test_add_func ("/constraint-layout/natural-size", test_natural_size);
+   g_test_add_func ("/constraint-layout/guide-natural-size", test_guide_natural_size);
++  g_test_add_func ("/constraint-layout/unset", test_unset);
++  g_test_add_func ("/constraint-layout/reuse", test_reuse);
++  g_test_add_func ("/constraint-layout/window", test_window);
+ 
+   return g_test_run ();
+ }
