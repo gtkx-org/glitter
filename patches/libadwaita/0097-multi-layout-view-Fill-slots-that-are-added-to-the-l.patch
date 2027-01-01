@@ -1,0 +1,357 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:30:02 +0100
+Subject: [PATCH] multi-layout-view: Fill slots that are added to the layout on
+ screen
+
+The view looked for slots only while it built the layout. A slot that was added
+later stayed empty until the view showed another layout and came back. The same
+happened to a slot inside a child that was set later.
+
+Keep the table of slots up to date while the layout is shown, and put a child
+into its slot as soon as the slot is there. The view then finds slots inside of
+children on the way, without more passes. When a slot replaces another one with
+the same ID, the child goes to the new one.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4162
+Packet: adw-multi-layout-view-late-slots
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-layout-slot.c b/src/adw-layout-slot.c
+index 6786ae91f761dda2fe1d086d750396a233273899..c34018eb221b31226f4a08a7c43fe9449bc60f8d 100644
+--- a/src/adw-layout-slot.c
++++ b/src/adw-layout-slot.c
+@@ -58,6 +58,18 @@ adw_layout_slot_root (GtkWidget *widget)
+     adw_multi_layout_view_register_slot (ADW_MULTI_LAYOUT_VIEW (view), self->id, widget);
+ }
+ 
++static void
++adw_layout_slot_unroot (GtkWidget *widget)
++{
++  AdwLayoutSlot *self = ADW_LAYOUT_SLOT (widget);
++  GtkWidget *view = gtk_widget_get_ancestor (widget, ADW_TYPE_MULTI_LAYOUT_VIEW);
++
++  if (view)
++    adw_multi_layout_view_unregister_slot (ADW_MULTI_LAYOUT_VIEW (view), self->id, widget);
++
++  GTK_WIDGET_CLASS (adw_layout_slot_parent_class)->unroot (widget);
++}
++
+ static void
+ adw_layout_slot_constructed (GObject *object)
+ {
+@@ -125,6 +137,7 @@ adw_layout_slot_class_init (AdwLayoutSlotClass *klass)
+   object_class->set_property = adw_layout_slot_set_property;
+ 
+   widget_class->root = adw_layout_slot_root;
++  widget_class->unroot = adw_layout_slot_unroot;
+   widget_class->compute_expand = adw_widget_compute_expand;
+ 
+   gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
+diff --git a/src/adw-multi-layout-view-private.h b/src/adw-multi-layout-view-private.h
+index 874236bcdb37c7a363d30feb9aafa8fc94e931e8..8dd3d28df441eb47cbb87d81cf1f37cec3bcae46 100644
+--- a/src/adw-multi-layout-view-private.h
++++ b/src/adw-multi-layout-view-private.h
+@@ -17,8 +17,11 @@
+ 
+ G_BEGIN_DECLS
+ 
+-void adw_multi_layout_view_register_slot (AdwMultiLayoutView *self,
+-                                          const char         *id,
+-                                          GtkWidget          *slot);
++void adw_multi_layout_view_register_slot   (AdwMultiLayoutView *self,
++                                            const char         *id,
++                                            GtkWidget          *slot);
++void adw_multi_layout_view_unregister_slot (AdwMultiLayoutView *self,
++                                            const char         *id,
++                                            GtkWidget          *slot);
+ 
+ G_END_DECLS
+diff --git a/src/adw-multi-layout-view.c b/src/adw-multi-layout-view.c
+index 12b58230041e43e54a42f3c8e10cc48d00ab27cb..4328731b082b4ea2a471c0f0d680e990d4e3ca88 100644
+--- a/src/adw-multi-layout-view.c
++++ b/src/adw-multi-layout-view.c
+@@ -113,7 +113,7 @@ struct _AdwMultiLayoutView
+   GtkWidget *content;
+   GHashTable *slots;
+ 
+-  gboolean accepting_slots;
++  gboolean building_layout;
+ };
+ 
+ static void adw_multi_layout_view_buildable_init (GtkBuildableIface *iface);
+@@ -145,7 +145,7 @@ parent_child (AdwMultiLayoutView *self,
+ 
+   child = g_hash_table_lookup (self->children, id);
+ 
+-  if (gtk_widget_get_parent (child) == GTK_WIDGET (slot))
++  if (!child)
+     return;
+ 
+   child_visible_binding = g_object_bind_property (child, "visible",
+@@ -160,23 +160,13 @@ parent_child (AdwMultiLayoutView *self,
+ }
+ 
+ static void
+-parent_child_func (const char         *id,
+-                   GtkWidget          *child,
+-                   AdwMultiLayoutView *self)
++unparent_child (AdwMultiLayoutView *self,
++                const char         *id)
+ {
+-  parent_child (self, id);
+-}
++  GtkWidget *child = g_hash_table_lookup (self->children, id);
+ 
+-static void
+-unparent_child (const char         *id,
+-                GtkWidget          *child,
+-                AdwMultiLayoutView *self)
+-{
+-  if (!g_hash_table_contains (self->slots, id))
+-    return;
+-
+-  g_hash_table_remove (self->child_visible_bindings, child);
+-  gtk_widget_unparent (child);
++  if (child && g_hash_table_remove (self->child_visible_bindings, child))
++    gtk_widget_unparent (child);
+ }
+ 
+ static gboolean
+@@ -229,14 +219,6 @@ binding_unbind_and_unref (gpointer data)
+   g_object_unref (binding);
+ }
+ 
+-static void
+-destroy_current_layout (AdwMultiLayoutView *self)
+-{
+-  g_hash_table_foreach (self->children, (GHFunc) unparent_child, self);
+-  g_hash_table_remove_all (self->slots);
+-  g_clear_pointer (&self->content, gtk_widget_unparent);
+-}
+-
+ static void
+ rebuild_current_layout (AdwMultiLayoutView *self)
+ {
+@@ -244,8 +226,7 @@ rebuild_current_layout (AdwMultiLayoutView *self)
+   GtkRoot *root;
+ 
+   if (!self->current_layout) {
+-    if (self->content)
+-      destroy_current_layout (self);
++    g_clear_pointer (&self->content, gtk_widget_unparent);
+ 
+     return;
+   }
+@@ -261,24 +242,14 @@ rebuild_current_layout (AdwMultiLayoutView *self)
+       focus = NULL;
+   }
+ 
+-  if (self->content)
+-    destroy_current_layout (self);
++  g_clear_pointer (&self->content, gtk_widget_unparent);
+ 
+   self->content = adw_layout_get_content (self->current_layout);
+ 
+   if (self->content) {
+-    int old_size;
+-
+-    self->accepting_slots = TRUE;
++    self->building_layout = TRUE;
+     gtk_widget_set_parent (self->content, GTK_WIDGET (self));
+-
+-    do {
+-      old_size = g_hash_table_size (self->slots);
+-
+-      g_hash_table_foreach (self->children, (GHFunc) parent_child_func, self);
+-    } while (g_hash_table_size (self->slots) > old_size);
+-
+-    self->accepting_slots = FALSE;
++    self->building_layout = FALSE;
+   } else {
+     g_critical ("Content in AdwLayout cannot be NULL");
+   }
+@@ -320,7 +291,7 @@ adw_multi_layout_view_unroot (GtkWidget *widget)
+ {
+   AdwMultiLayoutView *self = ADW_MULTI_LAYOUT_VIEW (widget);
+ 
+-  destroy_current_layout (self);
++  g_clear_pointer (&self->content, gtk_widget_unparent);
+ 
+   GTK_WIDGET_CLASS (adw_multi_layout_view_parent_class)->unroot (widget);
+ }
+@@ -330,6 +301,8 @@ adw_multi_layout_view_dispose (GObject *object)
+ {
+   AdwMultiLayoutView *self = ADW_MULTI_LAYOUT_VIEW (object);
+ 
++  g_clear_pointer (&self->content, gtk_widget_unparent);
++
+   if (self->children)
+     g_hash_table_foreach (self->children, (GHFunc) disconnect_child, self);
+ 
+@@ -337,7 +310,6 @@ adw_multi_layout_view_dispose (GObject *object)
+   g_clear_pointer (&self->children, g_hash_table_unref);
+   g_clear_pointer (&self->child_visible_bindings, g_hash_table_unref);
+   g_clear_pointer (&self->layouts, g_ptr_array_unref);
+-  g_clear_pointer (&self->content, gtk_widget_unparent);
+   g_clear_pointer (&self->slots, g_hash_table_unref);
+ 
+   G_OBJECT_CLASS (adw_multi_layout_view_parent_class)->dispose (object);
+@@ -717,9 +689,7 @@ adw_multi_layout_view_set_child (AdwMultiLayoutView *self,
+     return;
+ 
+   if (prev_child) {
+-    if (self->current_layout)
+-      unparent_child (id, prev_child, self);
+-
++    unparent_child (self, id);
+     disconnect_child (id, prev_child, self);
+     g_hash_table_remove (self->children, id);
+   }
+@@ -733,8 +703,7 @@ adw_multi_layout_view_set_child (AdwMultiLayoutView *self,
+   g_signal_connect_object (child, "destroy",
+                            G_CALLBACK (drop_child), self, G_CONNECT_SWAPPED);
+ 
+-  if (self->current_layout)
+-    parent_child (self, id);
++  parent_child (self, id);
+ }
+ 
+ void
+@@ -746,13 +715,33 @@ adw_multi_layout_view_register_slot (AdwMultiLayoutView *self,
+   g_return_if_fail (id != NULL);
+   g_return_if_fail (GTK_IS_WIDGET (slot));
+ 
+-  if (!self->accepting_slots)
+-    return;
+-
+   if (g_hash_table_contains (self->slots, id)) {
+-    g_warning ("Duplicate slot ID in AdwLayout %p: %s", self->current_layout, id);
+-    return;
++    GtkWidget *child = g_hash_table_lookup (self->children, id);
++
++    if (self->building_layout || (child && gtk_widget_is_ancestor (slot, child))) {
++      g_warning ("Duplicate slot ID in AdwLayout %p: %s", self->current_layout, id);
++      return;
++    }
++
++    unparent_child (self, id);
+   }
+ 
+   g_hash_table_insert (self->slots, g_strdup (id), slot);
++  parent_child (self, id);
++}
++
++void
++adw_multi_layout_view_unregister_slot (AdwMultiLayoutView *self,
++                                       const char         *id,
++                                       GtkWidget          *slot)
++{
++  g_return_if_fail (ADW_IS_MULTI_LAYOUT_VIEW (self));
++  g_return_if_fail (id != NULL);
++  g_return_if_fail (GTK_IS_WIDGET (slot));
++
++  if (g_hash_table_lookup (self->slots, id) != slot)
++    return;
++
++  g_hash_table_remove (self->slots, id);
++  unparent_child (self, id);
+ }
+diff --git a/tests/test-multi-layout-view.c b/tests/test-multi-layout-view.c
+index 20939ca37000a9a897a920b1059643403277ac1a..aaba7aaeaf2755fe2263315cd8954d7f57b7524f 100644
+--- a/tests/test-multi-layout-view.c
++++ b/tests/test-multi-layout-view.c
+@@ -281,6 +281,81 @@ test_adw_multi_layout_view_remove_child (void)
+   g_assert_null (view);
+ }
+ 
++static void
++test_adw_multi_layout_view_late_slot (void)
++{
++  GtkWidget *window = adw_window_new ();
++  AdwMultiLayoutView *view = ADW_MULTI_LAYOUT_VIEW (adw_multi_layout_view_new ());
++  GtkWidget *content = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  GtkWidget *bin = adw_bin_new ();
++  GtkWidget *slot1 = adw_layout_slot_new ("slot1");
++  GtkWidget *other_slot1 = adw_layout_slot_new ("slot1");
++  GtkWidget *slot2 = adw_layout_slot_new ("slot2");
++  GtkWidget *slot3 = adw_layout_slot_new ("slot3");
++  GtkWidget *child1 = adw_bin_new ();
++  GtkWidget *child2 = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  GtkWidget *child3 = adw_bin_new ();
++
++  adw_multi_layout_view_add_layout (view, adw_layout_new (content));
++  adw_multi_layout_view_set_child (view, "slot1", child1);
++  adw_multi_layout_view_set_child (view, "slot3", child3);
++  adw_window_set_content (ADW_WINDOW (window), GTK_WIDGET (view));
++  g_assert_null (gtk_widget_get_parent (child1));
++
++  gtk_widget_set_visible (child1, FALSE);
++  gtk_box_append (GTK_BOX (content), slot1);
++  g_assert_true (gtk_widget_get_parent (child1) == slot1);
++  g_assert_false (gtk_widget_get_visible (slot1));
++  gtk_widget_set_visible (child1, TRUE);
++  g_assert_true (gtk_widget_get_visible (slot1));
++
++  /* To replace another slot */
++  gtk_box_append (GTK_BOX (content), other_slot1);
++  g_assert_true (gtk_widget_get_parent (child1) == other_slot1);
++
++  /* Inside another widget */
++  adw_bin_set_child (ADW_BIN (bin), slot2);
++  gtk_box_append (GTK_BOX (content), bin);
++
++  /* Inside a child */
++  gtk_box_append (GTK_BOX (child2), slot3);
++  adw_multi_layout_view_set_child (view, "slot2", child2);
++  g_assert_true (gtk_widget_get_parent (child2) == slot2);
++  g_assert_true (gtk_widget_get_parent (child3) == slot3);
++
++  /* Inside the child for the same ID */
++  g_test_expect_message (ADW_LOG_DOMAIN, G_LOG_LEVEL_WARNING, "*Duplicate slot ID*");
++  gtk_box_append (GTK_BOX (child2), adw_layout_slot_new ("slot2"));
++  g_test_assert_expected_messages ();
++  g_assert_true (gtk_widget_get_parent (child2) == slot2);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_adw_multi_layout_view_late_slot_nested_view (void)
++{
++  GtkWidget *window = adw_window_new ();
++  AdwMultiLayoutView *outer = ADW_MULTI_LAYOUT_VIEW (adw_multi_layout_view_new ());
++  AdwMultiLayoutView *inner = ADW_MULTI_LAYOUT_VIEW (adw_multi_layout_view_new ());
++  GtkWidget *content = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  GtkWidget *outer_slot = adw_layout_slot_new ("slot");
++  GtkWidget *inner_slot = adw_layout_slot_new ("slot");
++  GtkWidget *child = adw_bin_new ();
++
++  adw_multi_layout_view_add_layout (inner, adw_layout_new (content));
++  adw_multi_layout_view_set_child (inner, "slot", child);
++  adw_multi_layout_view_add_layout (outer, adw_layout_new (outer_slot));
++  adw_multi_layout_view_set_child (outer, "slot", GTK_WIDGET (inner));
++  adw_window_set_content (ADW_WINDOW (window), GTK_WIDGET (outer));
++
++  gtk_box_append (GTK_BOX (content), inner_slot);
++  g_assert_true (gtk_widget_get_parent (child) == inner_slot);
++  g_assert_true (gtk_widget_get_parent (GTK_WIDGET (inner)) == outer_slot);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ test_adw_multi_layout_view_keep_selection (void)
+ {
+@@ -327,6 +402,8 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/MultiLayoutView/layout-name", test_adw_multi_layout_view_layout_name);
+   g_test_add_func ("/Adwaita/MultiLayoutView/children", test_adw_multi_layout_view_children);
+   g_test_add_func ("/Adwaita/MultiLayoutView/remove-child", test_adw_multi_layout_view_remove_child);
++  g_test_add_func ("/Adwaita/MultiLayoutView/late_slot", test_adw_multi_layout_view_late_slot);
++  g_test_add_func ("/Adwaita/MultiLayoutView/late_slot_nested_view", test_adw_multi_layout_view_late_slot_nested_view);
+   g_test_add_func ("/Adwaita/MultiLayoutView/keep_selection", test_adw_multi_layout_view_keep_selection);
+ 
+   return g_test_run ();

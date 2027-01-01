@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:30:56 +0100
+Subject: [PATCH] text, textbuffer: Release the references of a paste without
+ text
+
+GtkText and GtkTextBuffer take a reference to themselves for a paste. When
+the clipboard had no text, they never dropped it, so the widget or the
+buffer stayed in memory until the app ended.
+
+Drop it in every case.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4169
+Packet: gtk-paste-without-text-kept
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktext.c b/gtk/gtktext.c
+index a37100ebf907cf66645b9306a8c3b00679f87f68..3310039149965fb802f991130e629d2e7a5ff5e2 100644
+--- a/gtk/gtktext.c
++++ b/gtk/gtktext.c
+@@ -5592,6 +5592,7 @@ paste_received (GObject      *clipboard,
+   if (text == NULL)
+     {
+       gtk_widget_error_bell (GTK_WIDGET (self));
++      g_object_unref (self);
+       return;
+     }
+ 
+diff --git a/gtk/gtktextbuffer.c b/gtk/gtktextbuffer.c
+index 5c90f0f3250ec5f35f8c700a6dd91369a0f15867..ba69823e4aee95acac9fdbf2f9682e1e3543f687 100644
+--- a/gtk/gtktextbuffer.c
++++ b/gtk/gtktextbuffer.c
+@@ -3998,6 +3998,7 @@ gtk_text_buffer_paste_clipboard_finish (GObject      *source,
+       if (paste_point_override != NULL)
+         gtk_text_buffer_delete_mark (request_data->buffer, paste_point_override);
+ 
++      free_clipboard_request (request_data);
+       return;
+     }
+ 
+@@ -4006,6 +4007,8 @@ gtk_text_buffer_paste_clipboard_finish (GObject      *source,
+   if (gtk_text_buffer_get_selection_bounds (src_buffer, &start, &end))
+     paste_from_buffer (clipboard, request_data, src_buffer,
+                        &start, &end);
++  else
++    free_clipboard_request (request_data);
+ }
+ 
+ typedef struct
+diff --git a/testsuite/gtk/entry.c b/testsuite/gtk/entry.c
+index 944fbf57dc65c9ec1d73e6713e09b4f2d4b569be..8dc8cca1b2ae07bea52b4e220a5aa82497a6afc0 100644
+--- a/testsuite/gtk/entry.c
++++ b/testsuite/gtk/entry.c
+@@ -559,6 +559,33 @@ test_grab_focus_without_selecting (void)
+   g_object_unref (entry);
+ }
+ 
++static void
++clipboard_read_cb (GObject      *clipboard,
++                   GAsyncResult *result,
++                   gpointer      data)
++{
++  gboolean *done = data;
++
++  g_free (gdk_clipboard_read_text_finish (GDK_CLIPBOARD (clipboard), result, NULL));
++  *done = TRUE;
++}
++
++static void
++test_paste_without_text (void)
++{
++  GtkWidget *text = g_object_ref_sink (gtk_text_new ());
++  GdkClipboard *clipboard = gtk_widget_get_clipboard (text);
++  gboolean done = FALSE;
++
++  gdk_clipboard_set_content (clipboard, NULL);
++  g_signal_emit_by_name (text, "paste-clipboard");
++  gdk_clipboard_read_text_async (clipboard, NULL, clipboard_read_cb, &done);
++  while (!done)
++    g_main_context_iteration (NULL, TRUE);
++
++  g_assert_finalize_object (text);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -575,6 +602,7 @@ main (int   argc,
+   g_test_add_func ("/entry/progress-pulse-step", test_progress_pulse_step);
+   g_test_add_func ("/entry/overwrite-mode", test_overwrite_mode);
+   g_test_add_func ("/entry/grab-focus-without-selecting", test_grab_focus_without_selecting);
++  g_test_add_func ("/entry/paste-without-text", test_paste_without_text);
+ 
+   return g_test_run();
+ }
+diff --git a/testsuite/gtk/textbuffer.c b/testsuite/gtk/textbuffer.c
+index 5903119fb8d35cbc603744209e68897c2c9aa88a..1c42b52e669dcefdc2476e4abf4889bdb57001cd 100644
+--- a/testsuite/gtk/textbuffer.c
++++ b/testsuite/gtk/textbuffer.c
+@@ -1450,6 +1450,45 @@ test_clipboard (void)
+   g_object_unref (buffer);
+ }
+ 
++static void
++clipboard_read_cb (GObject      *clipboard,
++                   GAsyncResult *result,
++                   gpointer      data)
++{
++  gboolean *done = data;
++
++  gdk_clipboard_read_value_finish (GDK_CLIPBOARD (clipboard), result, NULL);
++  *done = TRUE;
++}
++
++static void
++test_paste_without_text (gconstpointer data)
++{
++  const char *text = data;
++  GdkClipboard *clipboard;
++  GtkTextBuffer *buffer;
++  GtkTextIter start;
++  gboolean done = FALSE;
++
++  clipboard = gdk_display_get_clipboard (gdk_display_get_default ());
++  if (text != NULL)
++    gdk_clipboard_set_text (clipboard, text);
++  else
++    gdk_clipboard_set_content (clipboard, NULL);
++
++  buffer = gtk_text_buffer_new (NULL);
++  gtk_text_buffer_set_text (buffer, "abc", -1);
++
++  gtk_text_buffer_get_start_iter (buffer, &start);
++  gtk_text_buffer_paste_clipboard (buffer, clipboard, &start, TRUE);
++  gdk_clipboard_read_value_async (clipboard, GTK_TYPE_TEXT_BUFFER, G_PRIORITY_DEFAULT,
++                                  NULL, clipboard_read_cb, &done);
++  while (!done)
++    g_main_context_iteration (NULL, TRUE);
++
++  g_assert_finalize_object (buffer);
++}
++
+ static void
+ test_get_iter (void)
+ {
+@@ -2255,6 +2294,8 @@ main (int argc, char** argv)
+   g_test_add_func ("/TextBuffer/Tag", test_tag);
+   g_test_add_func ("/TextBuffer/Tag sentence-set", test_tag_sentence_set);
+   g_test_add_func ("/TextBuffer/Clipboard", test_clipboard);
++  g_test_add_data_func ("/TextBuffer/Paste from an empty clipboard", NULL, test_paste_without_text);
++  g_test_add_data_func ("/TextBuffer/Paste an empty text", "", test_paste_without_text);
+   g_test_add_func ("/TextBuffer/Get iter", test_get_iter);
+   g_test_add_func ("/TextBuffer/Iter with anchor", test_iter_with_anchor);
+   g_test_add_func ("/TextBuffer/Get text with anchor", test_get_text_with_anchor);

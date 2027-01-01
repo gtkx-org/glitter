@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:30:56 +0100
+Subject: [PATCH] imcontextwayland: Shorten long selections for the input
+ method
+
+The protocol allows at most 4000 bytes of surrounding text. When the
+selection alone was longer, GTK logged a warning and sent nothing, so the
+input method kept the text from before the selection. With a selection of
+exactly 4000 bytes, GTK sent a cursor position before the start of the
+text.
+
+Send the text around the cursor, and end the selection where that text
+ends.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3116
+Packet: gtk-wayland-long-selection
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkimcontextwayland.c b/gtk/gtkimcontextwayland.c
+index e04a6c891f142f6f0003f88240750a9a348f653a..e19919e474567db04560f835ca8a97920623b537 100644
+--- a/gtk/gtkimcontextwayland.c
++++ b/gtk/gtkimcontextwayland.c
+@@ -377,32 +377,32 @@ notify_surrounding_text (GtkIMContextWayland *context)
+         }
+       else
+         {
+-          int mid, a, b;
++          int mid, a;
+           int cursor_len = ABS (context->surrounding.cursor_idx -
+                                 context->surrounding.anchor_idx);
+ 
++          /* A selection that is too long gets shortened, and only
++           * the text around the cursor is sent.
++           */
+           if (cursor_len > MAX_LEN)
+-            {
+-              g_warn_if_reached ();
+-              return;
+-            }
+-
+-          mid = MIN (context->surrounding.cursor_idx,
+-                     context->surrounding.anchor_idx) + (cursor_len / 2);
+-          a = MAX (0, mid - (MAX_LEN / 2));
+-          b = MIN (len, mid + (MAX_LEN / 2));
++            mid = context->surrounding.cursor_idx;
++          else
++            mid = MIN (context->surrounding.cursor_idx,
++                       context->surrounding.anchor_idx) + (cursor_len / 2);
++          a = CLAMP (mid - (MAX_LEN / 2), 0, len - MAX_LEN);
+ 
+           start = &context->surrounding.text[a];
+-          end = &context->surrounding.text[b];
++          end = &context->surrounding.text[a + MAX_LEN];
+         }
+ 
++      /* Only send whole characters */
+       if (start != context->surrounding.text)
+-        start = g_utf8_next_char (start);
++        start = g_utf8_find_next_char (start - 1, NULL);
+       if (end != &context->surrounding.text[len])
+-        end = g_utf8_find_prev_char (context->surrounding.text, end);
++        end = g_utf8_find_prev_char (context->surrounding.text, end + 1);
+ 
+       cursor -= start - context->surrounding.text;
+-      anchor -= start - context->surrounding.text;
++      anchor = CLAMP (anchor - (start - context->surrounding.text), 0, end - start);
+ 
+       str = g_strndup (start, end - start);
+     }
+diff --git a/testsuite/gtk/imcontext.c b/testsuite/gtk/imcontext.c
+index a7cb4ea248a1439a07d8edf907a5ee958235f40c..dd3fa382508d59ba8eddee3bd4aceae429f953c1 100644
+--- a/testsuite/gtk/imcontext.c
++++ b/testsuite/gtk/imcontext.c
+@@ -1058,6 +1058,63 @@ test_wayland_textview_unrealize (void)
+   SEND (leave, NULL);
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
++
++typedef struct {
++  const char *character;
++  int n_chars;
++  int cursor;
++  int anchor;
++  const char *request;
++} LongSelection;
++
++static const LongSelection long_selections[] = {
++  { "a", 9000, 0, 9000, "*.set_surrounding_text(\"a*a\", 0, 4000)*" },
++  { "a", 9000, 9000, 0, "*.set_surrounding_text(\"a*a\", 4000, 0)*" },
++  { "a", 9000, 2000, 6000, "*.set_surrounding_text(\"a*a\", 0, 4000)*" },
++  { "\342\202\254", 3000, 4500, 9000, "*.set_surrounding_text(\"\342\202\254*\342\202\254\", 1998, 3996)*" },
++};
++
++static void
++test_wayland_long_selection (gconstpointer data)
++{
++  const LongSelection *selection = data;
++  GtkWidget *window;
++  GtkIMContext *context;
++
++  window = gtk_window_new ();
++  context = create_focused_context (window);
++  if (context == NULL)
++    {
++      g_test_skip ("The compositor has no text input");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  if (g_test_subprocess ())
++    {
++      GString *text = g_string_new (NULL);
++
++      for (int i = 0; i < selection->n_chars; i++)
++        g_string_append (text, selection->character);
++
++      gtk_im_context_set_surrounding_with_selection (context, text->str, text->len,
++                                                     selection->cursor, selection->anchor);
++      gtk_im_context_reset (context);
++      g_string_free (text, TRUE);
++    }
++  else
++    {
++      char **envp = g_environ_setenv (g_get_environ (), "WAYLAND_DEBUG", "client", TRUE);
++
++      g_test_trap_subprocess_with_envp (NULL, (const char * const *) envp, 0, G_TEST_SUBPROCESS_DEFAULT);
++      g_test_trap_assert_passed ();
++      g_test_trap_assert_stderr (selection->request);
++      g_strfreev (envp);
++    }
++
++  g_object_unref (context);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
+ #endif
+ 
+ static void
+@@ -1231,6 +1288,10 @@ main (int argc, char *argv[])
+   g_test_add_func ("/im-context/wayland/textview-preedit-moves-focus", test_wayland_textview_preedit_moves_focus);
+   g_test_add_func ("/im-context/wayland/text-unrealize", test_wayland_text_unrealize);
+   g_test_add_func ("/im-context/wayland/textview-unrealize", test_wayland_textview_unrealize);
++  g_test_add_data_func ("/im-context/wayland/long-selection/cursor-at-start", &long_selections[0], test_wayland_long_selection);
++  g_test_add_data_func ("/im-context/wayland/long-selection/cursor-at-end", &long_selections[1], test_wayland_long_selection);
++  g_test_add_data_func ("/im-context/wayland/long-selection/longest-complete", &long_selections[2], test_wayland_long_selection);
++  g_test_add_data_func ("/im-context/wayland/long-selection/whole-characters", &long_selections[3], test_wayland_long_selection);
+ #endif
+ 
+   return g_test_run ();

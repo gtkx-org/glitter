@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 06:21:53 +0100
+Subject: [PATCH] window: Destroy the window when its display closes
+
+A window cannot be used any more when its display has closed. It is now
+destroyed when the display closes.
+
+Test included.
+
+Packet: gtk-window-display-closed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index 5742b15e08fef3aa021ec17d3476574d485da455..321090d4dd7d224f34fc3974515ea722f5890f5d 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -1861,6 +1861,10 @@ gtk_window_init (GtkWindow *window)
+   priv->modal = FALSE;
+   priv->decorated = TRUE;
+   priv->display = gdk_display_get_default ();
++  if (priv->display)
++    g_signal_connect_object (priv->display, "closed",
++                             G_CALLBACK (gtk_window_destroy), window,
++                             G_CONNECT_SWAPPED);
+ 
+   priv->state = 0;
+ 
+@@ -6017,6 +6021,12 @@ gtk_window_set_display (GtkWindow  *window,
+                     G_CALLBACK (gtk_window_on_theme_variant_changed), window);
+ #endif
+ 
++  if (priv->display)
++    g_signal_handlers_disconnect_by_func (priv->display, gtk_window_destroy, window);
++  g_signal_connect_object (display, "closed",
++                           G_CALLBACK (gtk_window_destroy), window,
++                           G_CONNECT_SWAPPED);
++
+   gtk_widget_unroot (widget);
+   priv->display = display;
+ 
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 125802e4ad6021728e408815b87129a8f9e68d1e..e2e5fff13c1aaedb3473f2f7356559477e4d6394 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -161,6 +161,7 @@ internal_tests = [
+   { 'name': 'popovermenu' },
+   { 'name': 'searchbar' },
+   { 'name': 'treeview' },
++  { 'name': 'windowdisplay' },
+ ]
+ 
+ is_debug = get_option('buildtype').startswith('debug')
+diff --git a/testsuite/gtk/windowdisplay.c b/testsuite/gtk/windowdisplay.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..aad0ca41af2f5aaf171f68c982b79ad22937d52a
+--- /dev/null
++++ b/testsuite/gtk/windowdisplay.c
+@@ -0,0 +1,65 @@
++#include <gtk/gtk.h>
++
++static GdkDisplay *
++open_display (void)
++{
++  GdkDisplay *display;
++
++  display = gdk_display_open (gdk_display_get_name (gdk_display_get_default ()));
++  g_assert_nonnull (display);
++
++  return display;
++}
++
++static void
++count_unrealize (GtkWidget *widget,
++                 guint     *count)
++{
++  (*count)++;
++}
++
++static void
++test_close (gconstpointer data)
++{
++  gboolean with_popover = GPOINTER_TO_INT (data);
++  GdkDisplay *display = open_display ();
++  GtkWidget *window, *other, *popover;
++  guint unrealized = 0;
++
++  other = gtk_window_new ();
++  gtk_window_present (GTK_WINDOW (other));
++
++  window = gtk_window_new ();
++  gtk_window_set_display (GTK_WINDOW (window), display);
++  popover = gtk_popover_new ();
++  gtk_popover_set_child (GTK_POPOVER (popover), gtk_label_new ("Popover"));
++  gtk_window_set_child (GTK_WINDOW (window), gtk_menu_button_new ());
++  gtk_menu_button_set_popover (GTK_MENU_BUTTON (gtk_window_get_child (GTK_WINDOW (window))), popover);
++  g_signal_connect (window, "unrealize", G_CALLBACK (count_unrealize), &unrealized);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  if (with_popover)
++    {
++      gtk_popover_popup (GTK_POPOVER (popover));
++      gtk_test_widget_wait_for_draw (popover);
++    }
++
++  gdk_display_close (display);
++
++  g_assert_cmpuint (unrealized, ==, 1);
++  g_assert_true (gtk_widget_get_mapped (other));
++
++  gtk_window_destroy (GTK_WINDOW (other));
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv, NULL);
++
++  g_test_add_data_func ("/window/display/close", GINT_TO_POINTER (FALSE), test_close);
++  g_test_add_data_func ("/window/display/close-with-popover", GINT_TO_POINTER (TRUE), test_close);
++
++  return g_test_run ();
++}

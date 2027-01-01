@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:35:40 +0100
+Subject: [PATCH] subsets: Keep the variations of a font apart
+
+Two scaled fonts with the same font face shared a font subset, even if their
+font options set different variations. In PDF and PostScript output, text in
+several weights of a variable font got the outlines of the first weight.
+
+Compare the variations as well. Fonts that differ in other options, such as
+hinting, still share a subset.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4116
+Packet: cairo-subset-variations
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/cairo-scaled-font-subsets.c b/src/cairo-scaled-font-subsets.c
+index f15f819a024cbb8f57ebc8577699a15aea5a6b77..24628e453b60b2d914c90ee79efbb572a0712969 100644
+--- a/src/cairo-scaled-font-subsets.c
++++ b/src/cairo-scaled-font-subsets.c
+@@ -234,6 +234,19 @@ _cairo_sub_font_glyph_collect (void *entry, void *closure)
+     collection->num_glyphs++;
+ }
+ 
++static cairo_bool_t
++_cairo_scaled_font_variations_equal (const cairo_scaled_font_t *a,
++				     const cairo_scaled_font_t *b)
++{
++    const char *variations_a = a->options.variations;
++    const char *variations_b = b->options.variations;
++
++    if (variations_a == NULL || variations_b == NULL)
++	return variations_a == variations_b;
++
++    return strcmp (variations_a, variations_b) == 0;
++}
++
+ static cairo_bool_t
+ _cairo_sub_fonts_equal (const void *key_a, const void *key_b)
+ {
+@@ -245,7 +258,8 @@ _cairo_sub_fonts_equal (const void *key_a, const void *key_b)
+     if (sub_font_a->is_scaled)
+         return a == b;
+     else
+-	return a->font_face == b->font_face || a->original_font_face == b->original_font_face;
++	return (a->font_face == b->font_face || a->original_font_face == b->original_font_face) &&
++	       _cairo_scaled_font_variations_equal (a, b);
+ }
+ 
+ static void
+diff --git a/test/pdf-variable-font.c b/test/pdf-variable-font.c
+index 6244baa65f5d2edb904d36202de215018a794fd7..49e4b93a1708afeb46928f8f80515f0f33b9ea62 100644
+--- a/test/pdf-variable-font.c
++++ b/test/pdf-variable-font.c
+@@ -78,14 +78,18 @@ count (const buffer_t *buffer, const char *key)
+ }
+ 
+ static void
+-set_font (cairo_t *cr, const char *name, double size)
++set_font (cairo_t *cr, const char *name, const char *variations, double size)
+ {
+     FcPattern *pattern = FcNameParse ((const FcChar8 *) name);
+     cairo_font_face_t *font_face = cairo_ft_font_face_create_for_pattern (pattern);
++    cairo_font_options_t *options = cairo_font_options_create ();
+ 
++    cairo_font_options_set_variations (options, variations);
+     cairo_set_font_face (cr, font_face);
++    cairo_set_font_options (cr, options);
+     cairo_set_font_size (cr, size);
+ 
++    cairo_font_options_destroy (options);
+     cairo_font_face_destroy (font_face);
+     FcPatternDestroy (pattern);
+ }
+@@ -107,7 +111,9 @@ has_variable_font (cairo_t *cr)
+ }
+ 
+ static cairo_test_status_t
+-preamble (cairo_test_context_t *ctx)
++check_weights (cairo_test_context_t *ctx,
++	       const char *bold, const char *bold_variations,
++	       const char *regular, const char *regular_variations)
+ {
+     static buffer_t buffer;
+     cairo_surface_t *surface;
+@@ -118,12 +124,13 @@ preamble (cairo_test_context_t *ctx)
+     if (! cairo_test_is_target_enabled (ctx, "pdf"))
+ 	return CAIRO_TEST_UNTESTED;
+ 
++    buffer.length = 0;
+     surface = cairo_pdf_surface_create_for_stream (write_to_buffer, &buffer, WIDTH, HEIGHT);
+     /* Later versions compress the objects that have the keys */
+     cairo_pdf_surface_restrict_to_version (surface, CAIRO_PDF_VERSION_1_4);
+     cr = cairo_create (surface);
+ 
+-    set_font (cr, FONT ":variable=true:bold", 18);
++    set_font (cr, bold, bold_variations, 18);
+     if (! has_variable_font (cr)) {
+ 	cairo_test_log (ctx, "Could not find a variable %s font\n", FONT);
+ 	cairo_destroy (cr);
+@@ -134,7 +141,7 @@ preamble (cairo_test_context_t *ctx)
+     cairo_move_to (cr, 10, 40);
+     cairo_show_text (cr, "Heading");
+ 
+-    set_font (cr, FONT ":variable=true:regular", 10);
++    set_font (cr, regular, regular_variations, 10);
+     cairo_move_to (cr, 10, 60);
+     cairo_show_text (cr, "Text");
+ 
+@@ -159,9 +166,32 @@ preamble (cairo_test_context_t *ctx)
+     return CAIRO_TEST_SUCCESS;
+ }
+ 
++static cairo_test_status_t
++preamble (cairo_test_context_t *ctx)
++{
++    return check_weights (ctx,
++			  FONT ":variable=true:bold", NULL,
++			  FONT ":variable=true:regular", NULL);
++}
++
++static cairo_test_status_t
++preamble_options (cairo_test_context_t *ctx)
++{
++    return check_weights (ctx,
++			  FONT ":variable=true:regular", "wght=700",
++			  FONT ":variable=true:regular", "wght=400");
++}
++
+ CAIRO_TEST (pdf_variable_font,
+ 	    "Test two weights of a variable font in a PDF",
+ 	    "ft, font, pdf", /* keywords */
+ 	    NULL, /* requirements */
+ 	    0, 0,
+ 	    preamble, NULL)
++
++CAIRO_TEST (pdf_variable_font_options,
++	    "Test two weights of a variable font that are set in the font options in a PDF",
++	    "ft, font, pdf", /* keywords */
++	    NULL, /* requirements */
++	    0, 0,
++	    preamble_options, NULL)

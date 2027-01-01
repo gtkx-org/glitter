@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:44:47 +0100
+Subject: [PATCH] stack: Look up the changed pages after notifying
+
+GtkStack looked up the positions of the old and the new page before it
+notified about visible-child. When a handler of that signal removed pages,
+the stack then used the old positions. It logged a critical and did not
+emit selection-changed, so a GtkStackSwitcher did not mark the tab of the
+new page.
+
+Look up the positions when selection-changed is emitted.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4173
+Packet: gtk-stack-page-removal-in-notify
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkstack.c b/gtk/gtkstack.c
+index 1339f1a3326bee48e082cea34f9669f74a34e15e..a4a14b8d356a273d5f84043d72372b3a7999067a 100644
+--- a/gtk/gtkstack.c
++++ b/gtk/gtkstack.c
+@@ -1422,7 +1422,7 @@ set_visible_child (GtkStack               *stack,
+                    guint                   transition_duration)
+ {
+   GtkStackPrivate *priv = gtk_stack_get_instance_private (stack);
+-  GtkStackPage *info;
++  GtkStackPage *info, *old_child_info;
+   GtkWidget *widget = GTK_WIDGET (stack);
+   guint idx;
+   GtkWidget *focus;
+@@ -1453,18 +1453,7 @@ set_visible_child (GtkStack               *stack,
+   if (child_info == priv->visible_child)
+     return;
+ 
+-  if (priv->pages)
+-    {
+-      guint position;
+-      for (idx = 0, position = 0; idx < priv->children->len; idx++, position++)
+-        {
+-          info = g_ptr_array_index (priv->children, idx);
+-          if (info == priv->visible_child)
+-            old_pos = position;
+-          else if (info == child_info)
+-            new_pos = position;
+-        }
+-    }
++  old_child_info = priv->visible_child;
+ 
+   if (gtk_widget_get_root (widget))
+     focus = gtk_root_get_focus (gtk_widget_get_root (widget));
+@@ -1562,6 +1551,20 @@ set_visible_child (GtkStack               *stack,
+ 
+   if (priv->pages)
+     {
++      guint position;
++
++      /* Look up the positions here, since the handlers of the
++       * notifications above can have changed the pages
++       */
++      for (idx = 0, position = 0; idx < priv->children->len; idx++, position++)
++        {
++          info = g_ptr_array_index (priv->children, idx);
++          if (info == old_child_info)
++            old_pos = position;
++          else if (info == child_info)
++            new_pos = position;
++        }
++
+       if (old_pos == GTK_INVALID_LIST_POSITION && new_pos == GTK_INVALID_LIST_POSITION)
+         ; /* nothing to do */
+       else if (old_pos == GTK_INVALID_LIST_POSITION)
+diff --git a/testsuite/gtk/stackswitcher.c b/testsuite/gtk/stackswitcher.c
+index 92f293aac72c88aa30eec1009db41f02b8d6f583..3d906e653e062a5a6f43db2eb84df7bf78810d48 100644
+--- a/testsuite/gtk/stackswitcher.c
++++ b/testsuite/gtk/stackswitcher.c
+@@ -162,6 +162,16 @@ test_show_page_in_items_changed (gconstpointer data)
+   g_object_unref (stack);
+ }
+ 
++static void
++test_remove_in_notify_visible_child (gconstpointer data)
++{
++  GtkStack *stack = g_object_ref_sink (GTK_STACK (gtk_stack_new ()));
++
++  check_tabs_after_removal (GPOINTER_TO_SIZE (data), stack, stack, "notify::visible-child");
++
++  g_object_unref (stack);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -170,8 +180,10 @@ main (int argc, char *argv[])
+   g_test_add_func ("/stackswitcher/keep-tabs", test_keep_tabs);
+   g_test_add_data_func ("/stackswitcher/remove-in-selection-changed", GSIZE_TO_POINTER (GTK_TYPE_STACK_SWITCHER), test_remove_in_selection_changed);
+   g_test_add_data_func ("/stackswitcher/show-page-in-items-changed", GSIZE_TO_POINTER (GTK_TYPE_STACK_SWITCHER), test_show_page_in_items_changed);
++  g_test_add_data_func ("/stackswitcher/remove-in-notify-visible-child", GSIZE_TO_POINTER (GTK_TYPE_STACK_SWITCHER), test_remove_in_notify_visible_child);
+   g_test_add_data_func ("/stacksidebar/remove-in-selection-changed", GSIZE_TO_POINTER (GTK_TYPE_STACK_SIDEBAR), test_remove_in_selection_changed);
+   g_test_add_data_func ("/stacksidebar/show-page-in-items-changed", GSIZE_TO_POINTER (GTK_TYPE_STACK_SIDEBAR), test_show_page_in_items_changed);
++  g_test_add_data_func ("/stacksidebar/remove-in-notify-visible-child", GSIZE_TO_POINTER (GTK_TYPE_STACK_SIDEBAR), test_remove_in_notify_visible_child);
+ 
+   return g_test_run ();
+ }

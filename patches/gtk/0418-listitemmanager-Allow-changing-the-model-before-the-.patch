@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 08:02:44 +0100
+Subject: [PATCH] listitemmanager: Allow changing the model before the list
+ sees the items change
+
+A handler of items-changed that runs before the one of the list can set
+another model on the list, or none. The list then removed as many items as
+the old model had, not as many as it had itself, and crashed or aborted.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3890
+Packet: gtk-list-use-in-items-changed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index 1d765d8120ba2b0b544a7e844d3f68418d96cf15..b580a9c8ba57fd24054a2d976f961def49514b1b 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -2042,7 +2042,7 @@ gtk_list_item_manager_clear_model (GtkListItemManager *self)
+     return;
+ 
+   gtk_list_item_change_init (&change);
+-  gtk_list_item_manager_remove_items (self, &change, 0, g_list_model_get_n_items (G_LIST_MODEL (self->model)));
++  gtk_list_item_manager_remove_items (self, &change, 0, gtk_list_item_manager_get_n_items (self));
+   gtk_list_item_change_finish (&change);
+   for (l = self->trackers; l; l = l->next)
+     {
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index 689eb0282cfd2a5c4830ef3202df231054a462ea..fe83ca8792ccf21cb28b3ab09a91367391cf7a29 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -557,6 +557,66 @@ test_use_in_items_changed (gconstpointer type)
+     }
+ }
+ 
++static void
++set_model (GtkWidget         *view,
++           GtkSelectionModel *model)
++{
++  g_object_set (view, "model", model, NULL);
++}
++
++static void
++unset_model_cb (GtkSelectionModel *model,
++                guint              position,
++                guint              removed,
++                guint              added,
++                GtkWidget         *view)
++{
++  set_model (view, NULL);
++}
++
++static void
++replace_model_cb (GtkSelectionModel *model,
++                  guint              position,
++                  guint              removed,
++                  guint              added,
++                  GtkWidget         *view)
++{
++  GtkSelectionModel *other = create_selection (50, 10);
++
++  set_model (view, other);
++  g_object_unref (other);
++}
++
++/* Changes the model of the list while it has other items than the tiles */
++static void
++test_model_in_items_changed (gconstpointer type)
++{
++  const char *added[] = { "added", NULL };
++
++  for (guint i = 0; i < 4; i++)
++    {
++      Fixture fixture;
++      gboolean add = i % 2;
++      gboolean replace = i / 2;
++      GtkSelectionModel *model = create_selection (100, 99);
++      GListModel *list = gtk_single_selection_get_model (GTK_SINGLE_SELECTION (model));
++      GtkWidget *view = create_view (GPOINTER_TO_SIZE (type), g_object_ref (model));
++
++      set_model (view, NULL);
++      g_signal_connect (model, "items-changed", G_CALLBACK (replace ? replace_model_cb : unset_model_cb), view);
++      set_model (view, model);
++      open_window (&fixture, view, GTK_LIST_TAB_ITEM);
++
++      gtk_string_list_splice (GTK_STRING_LIST (list), 50, add ? 0 : 10, add ? added : NULL);
++      gtk_test_widget_wait_for_draw (fixture.window);
++      g_assert_cmpint (gtk_widget_child_focus (view, GTK_DIR_TAB_FORWARD), ==, replace);
++
++      g_signal_handlers_disconnect_by_data (model, view);
++      g_object_unref (model);
++      gtk_window_destroy (GTK_WINDOW (fixture.window));
++    }
++}
++
+ /* Adds a list to an open window, and moves the focus into it before
+  * it has a size
+  */
+@@ -2119,6 +2179,7 @@ add_tests (const char *name,
+     { "scrolled-away/keys", test_scrolled_away_keys },
+     { "scroll-in-items-changed", test_scroll_in_items_changed },
+     { "use-in-items-changed", test_use_in_items_changed },
++    { "model-in-items-changed", test_model_in_items_changed },
+     { "select-range", test_select_range },
+     { "accessible-positions", test_accessible_positions },
+     { "accessible-selected", test_accessible_selected },

@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:56:55 +0100
+Subject: [PATCH] filesystemmodel: Ignore canceled queries
+
+A file chooser can be closed while it loads its files. The model cancels
+its queries then, and there is nothing left to update.
+
+Check for this first, as the other callbacks of the model do.
+
+Test included.
+
+Packet: gtk-file-chooser-canceled-queries
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkfilesystemmodel.c b/gtk/gtkfilesystemmodel.c
+index 10c5ec09bc75c03542a3398fac91d8859972f9e2..c0796ae367ec889ae1986c46d536f4efd27dc115 100644
+--- a/gtk/gtkfilesystemmodel.c
++++ b/gtk/gtkfilesystemmodel.c
+@@ -712,11 +712,19 @@ query_done_helper (GObject      *object,
+                    gpointer      data,
+                    gboolean      do_thaw_updates)
+ {
+-  GtkFileSystemModel *model = GTK_FILE_SYSTEM_MODEL (data);
++  GtkFileSystemModel *model = data;
+   GFile *file = G_FILE (object);
+   GFileInfo *info;
++  GError *error = NULL;
++
++  info = g_file_query_info_finish (file, res, &error);
++  if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++    {
++      g_error_free (error);
++      return;
++    }
+ 
+-  info = g_file_query_info_finish (file, res, NULL);
++  g_clear_error (&error);
+   if (info)
+     {
+       gtk_file_system_model_update_file (model, file, info);
+diff --git a/testsuite/gtk/filechooserwidget.c b/testsuite/gtk/filechooserwidget.c
+index 83a62752a028de84888976265fec754f74561005..25d649babea627b1c75295ba5111d8e5629e0f7b 100644
+--- a/testsuite/gtk/filechooserwidget.c
++++ b/testsuite/gtk/filechooserwidget.c
+@@ -13,6 +13,7 @@
+  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++#include <glib/gstdio.h>
+ #include <gtk/gtk.h>
+ 
+ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+@@ -32,12 +33,63 @@ test_drop_while_pasting (void)
+   while (g_main_context_iteration (NULL, FALSE));
+ }
+ 
++static void
++file_queried (GObject      *file,
++              GAsyncResult *result,
++              gpointer      data)
++{
++  gboolean *done = data;
++  GFileInfo *info = g_file_query_info_finish (G_FILE (file), result, NULL);
++
++  g_assert_nonnull (info);
++  g_object_unref (info);
++  *done = TRUE;
++}
++
++/* The widget starts with the recent files */
++static void
++test_close_while_loading (void)
++{
++  GtkRecentData data = { .mime_type = (char *) "inode/directory", .app_name = (char *) "test", .app_exec = (char *) "test" };
++  GFile *file = g_file_new_for_path (g_get_user_data_dir ());
++  char *uri = g_file_get_uri (file);
++  GtkWidget *window = gtk_window_new ();
++  gboolean done = FALSE;
++
++  g_assert_true (gtk_recent_manager_add_full (gtk_recent_manager_get_default (), uri, &data));
++
++  gtk_window_set_child (GTK_WINDOW (window), gtk_file_chooser_widget_new (GTK_FILE_CHOOSER_ACTION_OPEN));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_window_destroy (GTK_WINDOW (window));
++
++  /* Wait until the query of the widget has ended */
++  g_file_query_info_async (file, G_FILE_ATTRIBUTE_STANDARD_NAME, G_FILE_QUERY_INFO_NONE, G_PRIORITY_LOW, NULL, file_queried, &done);
++  while (!done)
++    g_main_context_iteration (NULL, TRUE);
++
++  g_free (uri);
++  g_object_unref (file);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
++  char *data_dir = g_dir_make_tmp ("filechooserwidget-XXXXXX", NULL);
++  char *recent_files = g_build_filename (data_dir, "recently-used.xbel", NULL);
++  int result;
++
++  g_setenv ("XDG_DATA_HOME", data_dir, TRUE);
+   gtk_test_init (&argc, &argv);
+ 
+   g_test_add_func ("/filechooserwidget/drop-while-pasting", test_drop_while_pasting);
++  g_test_add_func ("/filechooserwidget/close-while-loading", test_close_while_loading);
++
++  result = g_test_run ();
++
++  g_remove (recent_files);
++  g_rmdir (data_dir);
++  g_free (recent_files);
++  g_free (data_dir);
+ 
+-  return g_test_run ();
++  return result;
+ }

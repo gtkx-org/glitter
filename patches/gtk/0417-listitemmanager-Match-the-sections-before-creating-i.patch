@@ -1,0 +1,346 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:55:56 +0100
+Subject: [PATCH] listitemmanager: Match the sections before creating items
+
+A handler can use a list after its model has changed and before the list has
+seen that. The list waits if the number of items differs. If as many items
+were added as removed, it went on with sections that the model no longer had,
+and aborted.
+
+Compare the sections with those of the model, and match them again if they
+differ.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3890
+Packet: gtk-list-use-in-items-changed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index e1176446883407671d18f864481bf50e700b50e5..1d765d8120ba2b0b544a7e844d3f68418d96cf15 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -1383,6 +1383,79 @@ gtk_list_item_manager_is_outdated (GtkListItemManager *self)
+          gtk_list_item_manager_get_n_items (self) != g_list_model_get_n_items (G_LIST_MODEL (self->model));
+ }
+ 
++/* Checks if the sections of the tiles are those of the model. They are not
++ * while a handler runs before the one for the items-changed of the model.
++ */
++static gboolean
++gtk_list_item_manager_sections_match (GtkListItemManager *self)
++{
++  GtkListTile *tile;
++  guint position = 0, start = 0, end = 0;
++
++  for (tile = gtk_rb_tree_get_first (self->items);
++       tile;
++       tile = gtk_rb_tree_node_get_next (tile))
++    {
++      if (tile->type == GTK_LIST_TILE_HEADER)
++        {
++          gtk_section_model_get_section (GTK_SECTION_MODEL (self->model), position, &start, &end);
++          if (start != position)
++            return FALSE;
++        }
++      else if (tile->type == GTK_LIST_TILE_FOOTER && end != position)
++        {
++          return FALSE;
++        }
++
++      position += tile->n_items;
++    }
++
++  return TRUE;
++}
++
++/* Puts all items in one section that isn't matched with the model */
++static void
++gtk_list_item_manager_clear_sections (GtkListItemManager *self,
++                                      GtkListItemChange  *change)
++{
++  GtkListTile *tile, *header = NULL, *footer = NULL;
++
++  for (tile = gtk_rb_tree_get_first (self->items);
++       tile;
++       tile = gtk_list_tile_get_next_skip (tile))
++    {
++      switch (tile->type)
++        {
++        case GTK_LIST_TILE_HEADER:
++        case GTK_LIST_TILE_UNMATCHED_HEADER:
++          gtk_list_item_change_clear_header (change, &tile->widget);
++          if (!header)
++            header = tile;
++          else
++            gtk_list_tile_set_type (tile, GTK_LIST_TILE_REMOVED);
++          break;
++        case GTK_LIST_TILE_FOOTER:
++        case GTK_LIST_TILE_UNMATCHED_FOOTER:
++          if (footer)
++            gtk_list_tile_set_type (footer, GTK_LIST_TILE_REMOVED);
++          footer = tile;
++          break;
++        case GTK_LIST_TILE_ITEM:
++        case GTK_LIST_TILE_REMOVED:
++          break;
++        default:
++          g_assert_not_reached ();
++          break;
++        }
++    }
++
++  if (header)
++    {
++      gtk_list_tile_set_type (header, GTK_LIST_TILE_UNMATCHED_HEADER);
++      gtk_list_tile_set_type (footer, GTK_LIST_TILE_UNMATCHED_FOOTER);
++    }
++}
++
+ /* Gives the header of the section that has the item at position its new range */
+ static void
+ gtk_list_item_manager_update_header (GtkListItemManager *self,
+@@ -1415,6 +1488,9 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+   position = 0;
+   has_sections = gtk_list_item_manager_has_sections (self);
+ 
++  if (has_sections && !gtk_list_item_manager_sections_match (self))
++    gtk_list_item_manager_clear_sections (self, change);
++
+   gtk_list_item_manager_release_items (self, change);
+ 
+   while (position < n_items)
+@@ -2073,7 +2149,6 @@ gtk_list_item_manager_set_has_sections (GtkListItemManager *self,
+                                         gboolean            has_sections)
+ {
+   GtkListItemChange change;
+-  GtkListTile *tile;
+   gboolean had_sections;
+ 
+   if (self->has_sections == has_sections)
+@@ -2086,43 +2161,7 @@ gtk_list_item_manager_set_has_sections (GtkListItemManager *self,
+   gtk_list_item_change_init (&change);
+ 
+   if (had_sections && !gtk_list_item_manager_has_sections (self))
+-    {
+-      GtkListTile *header = NULL, *footer = NULL;
+-
+-      for (tile = gtk_rb_tree_get_first (self->items);
+-           tile;
+-           tile = gtk_list_tile_get_next_skip (tile))
+-        {
+-          switch (tile->type)
+-            {
+-            case GTK_LIST_TILE_HEADER:
+-            case GTK_LIST_TILE_UNMATCHED_HEADER:
+-              gtk_list_item_change_clear_header (&change, &tile->widget);
+-              if (!header)
+-                header = tile;
+-              else
+-                gtk_list_tile_set_type (tile, GTK_LIST_TILE_REMOVED);
+-              break;
+-            case GTK_LIST_TILE_FOOTER:
+-            case GTK_LIST_TILE_UNMATCHED_FOOTER:
+-              if (footer)
+-                gtk_list_tile_set_type (footer, GTK_LIST_TILE_REMOVED);
+-              footer = tile;
+-              break;
+-            case GTK_LIST_TILE_ITEM:
+-            case GTK_LIST_TILE_REMOVED:
+-              break;
+-            default:
+-              g_assert_not_reached ();
+-              break;
+-            }
+-        }
+-      if (header)
+-        {
+-          gtk_list_tile_set_type (header, GTK_LIST_TILE_UNMATCHED_HEADER);
+-          gtk_list_tile_set_type (footer, GTK_LIST_TILE_UNMATCHED_FOOTER);
+-        }
+-    }
++    gtk_list_item_manager_clear_sections (self, &change);
+ 
+   gtk_list_item_manager_ensure_items (self, &change, G_MAXUINT);
+   gtk_list_item_change_finish (&change);
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index 0a6b002c6567dd59d7b36997da8d25fbe8321304..689eb0282cfd2a5c4830ef3202df231054a462ea 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -1656,6 +1656,160 @@ test_header_scrolled_away_keys (void)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++static void
++early_scroll_to (Fixture *fixture)
++{
++  scroll_to (fixture->view, 340, GTK_LIST_SCROLL_NONE);
++}
++
++static void
++early_scroll_to_focus (Fixture *fixture)
++{
++  scroll_to (fixture->view, 340, GTK_LIST_SCROLL_FOCUS);
++}
++
++static void
++early_scroll_to_item_action (Fixture *fixture)
++{
++  gtk_widget_activate_action (fixture->view, "list.scroll-to-item", "u", 340);
++}
++
++static void
++early_select_item_action (Fixture *fixture)
++{
++  gtk_widget_activate_action (fixture->view, "list.select-item", "(ubb)", 340, FALSE, FALSE);
++}
++
++static void
++early_adjustment (Fixture *fixture)
++{
++  GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (fixture->view));
++
++  for (guint i = 0; i < 10; i++)
++    gtk_adjustment_set_value (adjustment, gtk_adjustment_get_upper (adjustment) * (340 + i) / 2000);
++}
++
++static void
++early_key (Fixture *fixture)
++{
++  press_key (fixture, "Down");
++}
++
++static const struct {
++  const char *name;
++  void (* use) (Fixture *fixture);
++} early_uses[] = {
++  { "scroll-to", early_scroll_to },
++  { "scroll-to-focus", early_scroll_to_focus },
++  { "scroll-to-item-action", early_scroll_to_item_action },
++  { "select-item-action", early_select_item_action },
++  { "adjustment", early_adjustment },
++  { "key", early_key },
++};
++
++typedef struct
++{
++  Fixture fixture;
++  guint use;
++} EarlyUse;
++
++static void
++early_use_cb (GListModel *model,
++              guint       position,
++              guint       removed,
++              guint       added,
++              EarlyUse   *data)
++{
++  g_assert_cmpuint (removed, ==, added);
++  early_uses[data->use].use (&data->fixture);
++}
++
++static GtkWidget *
++skip_to_header (GtkWidget *child)
++{
++  while (child && !GTK_IS_BUTTON (gtk_widget_get_first_child (child)))
++    child = gtk_widget_get_next_sibling (child);
++
++  return child;
++}
++
++static void
++assert_headers_match_sections (Fixture    *fixture,
++                               GListModel *model)
++{
++  GtkWidget *header = skip_to_header (gtk_widget_get_first_child (fixture->view));
++  guint start, end = 0;
++
++  while (end < g_list_model_get_n_items (model))
++    {
++      GtkStringObject *item = g_list_model_get_item (model, end);
++
++      gtk_section_model_get_section (GTK_SECTION_MODEL (model), end, &start, &end);
++      if (header && g_str_equal (gtk_button_get_label (GTK_BUTTON (gtk_widget_get_first_child (header))),
++                                 gtk_string_object_get_string (item)))
++        header = skip_to_header (gtk_widget_get_next_sibling (header));
++
++      g_object_unref (item);
++    }
++
++  g_assert_null (header);
++}
++
++static void
++bind_header_item (GtkSignalListItemFactory *factory,
++                  GtkListHeader            *header)
++{
++  gtk_button_set_label (GTK_BUTTON (gtk_list_header_get_child (header)),
++                        gtk_string_object_get_string (gtk_list_header_get_item (header)));
++}
++
++/* As many items are added as removed, so only the sections tell that
++ * the list hasn't seen the change yet
++ */
++static void
++test_header_early_use (gconstpointer use)
++{
++  const char *added[] = { "460", "461", "462", "463", "464", "465", "466", "467", NULL };
++
++  for (guint i = 0; i < 2; i++)
++    {
++      EarlyUse data = { .use = GPOINTER_TO_UINT (use) };
++      GtkStringList *list = gtk_string_list_new (NULL);
++      GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++      GtkSortListModel *sections;
++      GtkSelectionModel *model;
++
++      fill_list (list, 2000);
++      sections = gtk_sort_list_model_new (g_object_ref (G_LIST_MODEL (list)), NULL);
++      gtk_sort_list_model_set_section_sorter (sections, GTK_SORTER (gtk_custom_sorter_new (compare_tens, NULL, NULL)));
++
++      /* A handler of the model in the selection runs even before the selection changes */
++      if (i == 0)
++        g_signal_connect (sections, "items-changed", G_CALLBACK (early_use_cb), &data);
++      model = GTK_SELECTION_MODEL (gtk_single_selection_new (G_LIST_MODEL (sections)));
++      if (i == 1)
++        g_signal_connect (model, "items-changed", G_CALLBACK (early_use_cb), &data);
++
++      g_signal_connect (factory, "setup", G_CALLBACK (setup_header), NULL);
++      g_signal_connect (factory, "bind", G_CALLBACK (bind_header_item), NULL);
++
++      open_view (&data.fixture, GSIZE_TO_POINTER (GTK_TYPE_LIST_VIEW), model, GTK_LIST_TAB_ALL);
++      gtk_list_view_set_header_factory (GTK_LIST_VIEW (data.fixture.view), factory);
++      g_object_unref (factory);
++      g_assert_true (gtk_widget_grab_focus (data.fixture.view));
++      scroll_to (data.fixture.view, 1200, GTK_LIST_SCROLL_FOCUS);
++      scroll_to (data.fixture.view, 250, GTK_LIST_SCROLL_NONE);
++      gtk_test_widget_wait_for_draw (data.fixture.window);
++
++      gtk_string_list_splice (list, 40, 8, added);
++      gtk_test_widget_wait_for_draw (data.fixture.window);
++      assert_headers_match_sections (&data.fixture, G_LIST_MODEL (model));
++
++      gtk_window_destroy (GTK_WINDOW (data.fixture.window));
++      g_object_unref (list);
++    }
++}
++
+ static void
+ test_header_at_start (gconstpointer filled_later)
+ {
+@@ -2014,6 +2168,13 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listview/header/focus/tab-item", test_header_tab_item);
+   g_test_add_func ("/listview/header/focus/keys", test_header_keys);
+   g_test_add_func ("/listview/header/focus/scrolled-away-keys", test_header_scrolled_away_keys);
++  for (guint i = 0; i < G_N_ELEMENTS (early_uses); i++)
++    {
++      char *path = g_strdup_printf ("/listview/header/early-use/%s", early_uses[i].name);
++
++      g_test_add_data_func (path, GUINT_TO_POINTER (i), test_header_early_use);
++      g_free (path);
++    }
+   g_test_add_data_func ("/listview/header/at-start", GINT_TO_POINTER (FALSE), test_header_at_start);
+   g_test_add_data_func ("/listview/header/at-start-filled-later", GINT_TO_POINTER (TRUE), test_header_at_start);
+ 

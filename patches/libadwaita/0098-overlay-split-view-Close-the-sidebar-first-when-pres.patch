@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:31:40 +0100
+Subject: [PATCH] overlay-split-view: Close the sidebar first when pressing
+ Escape
+
+The Escape shortcut ran on the window or the dialog, after the widgets around
+the split view. Inside a navigation view, Escape went back to the previous page
+and the sidebar stayed open. Inside a dialog, it closed the dialog.
+
+Handle the key in the split view when the focus is inside. The shortcut of the
+window stays for a focus elsewhere, such as on a button that opens the sidebar.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4166
+Packet: adw-overlay-split-view-escape
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-overlay-split-view.c b/src/adw-overlay-split-view.c
+index 786465a7ea2fd9df0c03df527900fe481d3da114..03d863b1e9be96ba7c999e13389c641780183687 100644
+--- a/src/adw-overlay-split-view.c
++++ b/src/adw-overlay-split-view.c
+@@ -1096,6 +1096,9 @@ adw_overlay_split_view_class_init (AdwOverlaySplitViewClass *klass)
+ 
+   g_object_class_install_properties (object_class, LAST_PROP, props);
+ 
++  gtk_widget_class_add_binding (widget_class, GDK_KEY_Escape, 0,
++                                (GtkShortcutFunc) escape_shortcut_cb, NULL);
++
+   gtk_widget_class_set_css_name (widget_class, "overlay-split-view");
+   gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_GROUP);
+ }
+diff --git a/tests/test-overlay-split-view.c b/tests/test-overlay-split-view.c
+index a2dc7417a26e3f0a0557650ff82d4c65658db438..14deee4aa534fcadd2465583ef988fae92f9a908 100644
+--- a/tests/test-overlay-split-view.c
++++ b/tests/test-overlay-split-view.c
+@@ -473,6 +473,77 @@ test_adw_overlay_split_view_keep_selection (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++press_escape (GtkWidget *window)
++{
++  GtkShortcutTrigger *trigger = gtk_keyval_trigger_new (GDK_KEY_Escape, 0);
++  GtkWidget *widget = gtk_window_get_focus (GTK_WINDOW (window));
++  gboolean handled = FALSE;
++  guint i, j;
++
++  for (; widget && !handled; widget = gtk_widget_get_parent (widget)) {
++    GListModel *controllers = gtk_widget_observe_controllers (widget);
++
++    for (i = 0; i < g_list_model_get_n_items (controllers); i++) {
++      GtkEventController *controller = g_list_model_get_item (controllers, i);
++
++      for (j = 0; GTK_IS_SHORTCUT_CONTROLLER (controller) &&
++                  gtk_shortcut_controller_get_scope (GTK_SHORTCUT_CONTROLLER (controller)) == GTK_SHORTCUT_SCOPE_LOCAL &&
++                  j < g_list_model_get_n_items (G_LIST_MODEL (controller)); j++) {
++        GtkShortcut *shortcut = g_list_model_get_item (G_LIST_MODEL (controller), j);
++
++        if (!handled && gtk_shortcut_trigger_equal (gtk_shortcut_get_trigger (shortcut), trigger))
++          handled = gtk_shortcut_action_activate (gtk_shortcut_get_action (shortcut), 0, widget,
++                                                  gtk_shortcut_get_arguments (shortcut));
++
++        g_object_unref (shortcut);
++      }
++
++      g_object_unref (controller);
++    }
++
++    g_object_unref (controllers);
++  }
++
++  g_object_unref (trigger);
++}
++
++static void
++test_adw_overlay_split_view_escape_in_page (void)
++{
++  GtkSettings *settings = gtk_settings_get_default ();
++  GtkWidget *window = gtk_window_new ();
++  AdwNavigationView *view = ADW_NAVIGATION_VIEW (adw_navigation_view_new ());
++  AdwOverlaySplitView *split_view = ADW_OVERLAY_SPLIT_VIEW (adw_overlay_split_view_new ());
++  AdwNavigationPage *page1 = adw_navigation_page_new (gtk_button_new (), "Page 1");
++  AdwNavigationPage *page2 = adw_navigation_page_new (GTK_WIDGET (split_view), "Page 2");
++  GtkWidget *button = gtk_button_new ();
++
++  g_object_set (settings, "gtk-enable-animations", FALSE, NULL);
++
++  adw_overlay_split_view_set_content (split_view, gtk_button_new ());
++  adw_overlay_split_view_set_sidebar (split_view, button);
++  adw_overlay_split_view_set_collapsed (split_view, TRUE);
++  adw_overlay_split_view_set_show_sidebar (split_view, TRUE);
++
++  adw_navigation_view_push (view, page1);
++  adw_navigation_view_push (view, page2);
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (view));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++  gtk_widget_grab_focus (button);
++
++  press_escape (window);
++  g_assert_true (adw_navigation_view_get_visible_page (view) == page2);
++  g_assert_false (adw_overlay_split_view_get_show_sidebar (split_view));
++
++  press_escape (window);
++  g_assert_true (adw_navigation_view_get_visible_page (view) == page1);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  gtk_settings_reset_property (settings, "gtk-enable-animations");
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -495,6 +566,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/OverlaySplitView/animate_before_allocate", test_adw_overlay_split_view_animate_before_allocate);
+   g_test_add_func ("/Adwaita/OverlaySplitView/narrow_hidden_sidebar", test_adw_overlay_split_view_narrow_hidden_sidebar);
+   g_test_add_func ("/Adwaita/OverlaySplitView/keep_selection", test_adw_overlay_split_view_keep_selection);
++  g_test_add_func ("/Adwaita/OverlaySplitView/escape_in_page", test_adw_overlay_split_view_escape_in_page);
+ 
+   return g_test_run ();
+ }

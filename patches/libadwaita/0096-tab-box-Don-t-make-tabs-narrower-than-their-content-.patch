@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:27:40 +0100
+Subject: [PATCH] tab-box: Don't make tabs narrower than their content needs
+
+While many new tabs appear at once, the width of the bar was divided among all
+of them, and each got a few pixels. The title then had a negative width and GTK
+logged warnings for every tab.
+
+Report the width that a tab needs for its icons and the margins of its title,
+and never give the tab less while it appears. Its container still clips it.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4135
+Packet: adw-tab-bar-size-warning
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab-box.c b/src/adw-tab-box.c
+index fc48ecc2098408f3b5934af6dd7092ffa688b775..40f12a1a55d1184ec0ee8b9f45f7e4627aa15c84 100644
+--- a/src/adw-tab-box.c
++++ b/src/adw-tab-box.c
+@@ -1847,7 +1847,11 @@ allocate_tab (AdwGizmo *widget,
+   TabInfo *info = g_object_get_data (G_OBJECT (widget), "info");
+   GtkWidget *child = gtk_widget_get_first_child (GTK_WIDGET (widget));
+   int widget_width = gtk_widget_get_width (GTK_WIDGET (widget));
+-  int width_diff = MAX (0, info->final_width - widget_width);
++  int min_width, width_diff;
++
++  gtk_widget_measure (child, GTK_ORIENTATION_HORIZONTAL, -1,
++                      &min_width, NULL, NULL, NULL);
++  width_diff = MAX (0, MAX (info->final_width, min_width) - widget_width);
+ 
+   gtk_widget_allocate (child, width + width_diff, height, baseline,
+                        gsk_transform_translate (NULL, &GRAPHENE_POINT_INIT (-width_diff / 2, 0)));
+diff --git a/src/adw-tab.c b/src/adw-tab.c
+index f09cac585902e26e1f67bce1f72f7ebbe487e6f3..72fd13ed210cc54f662c790145c463c124eb5daf 100644
+--- a/src/adw-tab.c
++++ b/src/adw-tab.c
+@@ -424,7 +424,23 @@ adw_tab_measure (GtkWidget      *widget,
+   int min = 0, nat = 0;
+ 
+   if (orientation == GTK_ORIENTATION_HORIZONTAL) {
+-    nat = self->pinned ? BASE_WIDTH_PINNED : BASE_WIDTH;
++    int icon_min, title_min, indicator_min, close_min;
++
++    gtk_widget_measure (self->icon, orientation, for_size,
++                        &icon_min, NULL, NULL, NULL);
++    gtk_widget_measure (self->title, orientation, for_size,
++                        &title_min, NULL, NULL, NULL);
++    gtk_widget_measure (self->indicator_btn, orientation, for_size,
++                        &indicator_min, NULL, NULL, NULL);
++    gtk_widget_measure (self->close_btn, orientation, for_size,
++                        &close_min, NULL, NULL, NULL);
++
++    min = icon_min + title_min + indicator_min;
++
++    if (self->inverted || self->title_inverted)
++      min += close_min;
++
++    nat = MAX (min, self->pinned ? BASE_WIDTH_PINNED : BASE_WIDTH);
+   } else {
+     int child_min, child_nat;
+ 
+diff --git a/tests/test-tab-bar.c b/tests/test-tab-bar.c
+index f257931322d9419525600bb7dbc9af1ce3e627da..6730b19c545db975fff91cfe80a500f9a8d52cd3 100644
+--- a/tests/test-tab-bar.c
++++ b/tests/test-tab-bar.c
+@@ -472,6 +472,49 @@ test_adw_tab_bar_selected_visible_in_window (gconstpointer data)
+   gtk_widget_set_default_direction (saved_direction);
+ }
+ 
++static void
++test_adw_tab_bar_add_many (gconstpointer data)
++{
++  AdwTabView *view = g_object_ref_sink (adw_tab_view_new ());
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *clamp = adw_clamp_new ();
++  AdwTabBar *bar = adw_tab_bar_new ();
++  GIcon *icon = g_themed_icon_new ("document-open-symbolic");
++  int i;
++
++  adw_tab_bar_set_inverted (bar, GPOINTER_TO_INT (data));
++  adw_tab_bar_set_view (bar, view);
++  adw_tab_view_append (view, gtk_button_new ());
++  adw_tab_view_append (view, gtk_button_new ());
++
++  /* Keep the bar narrow in every compositor */
++  adw_clamp_set_maximum_size (ADW_CLAMP (clamp), 400);
++  adw_clamp_set_child (ADW_CLAMP (clamp), GTK_WIDGET (bar));
++  gtk_window_set_child (GTK_WINDOW (window), clamp);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  for (i = 0; i < 20; i++) {
++    AdwTabPage *page = adw_tab_view_append (view, gtk_button_new ());
++
++    adw_tab_page_set_title (page, "Page");
++
++    if (i % 2)
++      adw_tab_page_set_icon (page, icon);
++
++    if (i % 4 > 1)
++      adw_tab_page_set_indicator_icon (page, icon);
++  }
++
++  /* A tab that gets less than it needs logs a warning, which fails the test */
++  for (i = 0; i < 60; i++)
++    gtk_test_widget_wait_for_draw (window);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (icon);
++  g_object_unref (view);
++}
++
+ static void
+ test_adw_tab_bar_scroll (gconstpointer data)
+ {
+@@ -606,6 +649,8 @@ main (int   argc,
+   g_test_add_data_func ("/Adwaita/TabBar/selected_visible_later/rtl", GINT_TO_POINTER (GTK_TEXT_DIR_RTL), test_adw_tab_bar_selected_visible_later);
+   g_test_add_data_func ("/Adwaita/TabBar/selected_visible_in_window/ltr", GINT_TO_POINTER (GTK_TEXT_DIR_LTR), test_adw_tab_bar_selected_visible_in_window);
+   g_test_add_data_func ("/Adwaita/TabBar/selected_visible_in_window/rtl", GINT_TO_POINTER (GTK_TEXT_DIR_RTL), test_adw_tab_bar_selected_visible_in_window);
++  g_test_add_data_func ("/Adwaita/TabBar/add_many/normal", GINT_TO_POINTER (FALSE), test_adw_tab_bar_add_many);
++  g_test_add_data_func ("/Adwaita/TabBar/add_many/inverted", GINT_TO_POINTER (TRUE), test_adw_tab_bar_add_many);
+   g_test_add_data_func ("/Adwaita/TabBar/scroll/ltr", GINT_TO_POINTER (GTK_TEXT_DIR_LTR), test_adw_tab_bar_scroll);
+   g_test_add_data_func ("/Adwaita/TabBar/scroll/rtl", GINT_TO_POINTER (GTK_TEXT_DIR_RTL), test_adw_tab_bar_scroll);
+   g_test_add_data_func ("/Adwaita/TabBar/replace_hovered/only_tab", GINT_TO_POINTER (1), test_adw_tab_bar_replace_hovered);

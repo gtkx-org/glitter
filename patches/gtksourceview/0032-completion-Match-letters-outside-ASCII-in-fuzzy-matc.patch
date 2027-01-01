@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:35:40 +0100
+Subject: [PATCH] completion: Match letters outside ASCII in fuzzy matches
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+gtk_source_completion_fuzzy_match() passed Unicode characters to strchr(),
+which looks for a byte. A needle with a letter such as "é" or "с" never
+matched, or matched an unrelated ASCII letter with the same low byte.
+
+Look for the character, and continue after all of its bytes. Test included.
+
+Bug: https://gitlab.gnome.org/GNOME/gtksourceview/-/issues/399
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3329
+Packet: gtksourceview-completion-unicode
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourcecompletion.c b/gtksourceview/gtksourcecompletion.c
+index 953fac320bc444cd7b6881316ccf601ed6ead527..47b2fb9852c0d734337d7ea58208d782a794a637 100644
+--- a/gtksourceview/gtksourcecompletion.c
++++ b/gtksourceview/gtksourcecompletion.c
+@@ -1607,8 +1607,8 @@ gtk_source_completion_fuzzy_match (const char *haystack,
+ 		* for function names and symbols.
+ 		*/
+ 
+-		downtmp = strchr (haystack, ch);
+-		uptmp = strchr (haystack, chup);
++		downtmp = g_utf8_strchr (haystack, -1, ch);
++		uptmp = g_utf8_strchr (haystack, -1, chup);
+ 
+ 		if (downtmp && uptmp)
+ 			tmp = MIN (downtmp, uptmp);
+@@ -1632,14 +1632,14 @@ gtk_source_completion_fuzzy_match (const char *haystack,
+ 		real_score += (tmp - haystack) * 2;
+ 
+ 		/* Add extra cost if we matched by using toupper */
+-		if ((gunichar)*haystack == chup)
++		if (g_utf8_get_char (haystack) == chup)
+ 			real_score += 1;
+ 
+ 		/*
+ 		 * * Now move past our matching character so we cannot match
+ 		 * * it a second time.
+ 		 * */
+-		haystack = tmp + 1;
++		haystack = g_utf8_next_char (tmp);
+ 	}
+ 
+ 	if (priority != NULL)
+diff --git a/testsuite/test-completion.c b/testsuite/test-completion.c
+index bd4c30dea930cefbdf218b9ebda3a0f711bc609e..918d43900aadd91597c194759840088eafcdb521 100644
+--- a/testsuite/test-completion.c
++++ b/testsuite/test-completion.c
+@@ -198,6 +198,39 @@ test_buffer (void)
+ 	g_object_unref (view);
+ }
+ 
++static void
++test_fuzzy_match (void)
++{
++	static const struct
++	{
++		const char *haystack;
++		const char *needle;
++		gboolean    matches;
++		guint       priority;
++	} tests[] = {
++		{ "source", "source", TRUE, 0 },
++		{ "source", "src", TRUE, 5 },
++		{ "Source", "src", TRUE, 6 },
++		{ "source", "sz", FALSE },
++		{ "Caf\303\251", "caf\303\251", TRUE, 1 },
++		{ "CAF\303\211", "caf\303\251", TRUE, 4 },
++		{ "Caf\303\251", "\303\251f", FALSE },
++		{ "\320\241\320\277\320\270\321\201\320\276\320\272", "\321\201\320\277\320\270\321\201\320\276\320\272", TRUE, 1 },
++		{ "\344\270\255\346\226\207", "\346\226\207", TRUE, 6 },
++		/* The low byte of these letters is that of "a" and "A" */
++		{ "a", "\305\241", FALSE },
++		{ "A", "\321\201", FALSE },
++	};
++
++	for (guint i = 0; i < G_N_ELEMENTS (tests); i++)
++	{
++		guint priority = 0;
++
++		g_assert_cmpint (gtk_source_completion_fuzzy_match (tests[i].haystack, tests[i].needle, &priority), ==, tests[i].matches);
++		g_assert_cmpuint (priority, ==, tests[i].priority);
++	}
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -207,6 +240,7 @@ main (int argc, char **argv)
+ 	gtk_source_init ();
+ 	g_test_add_func ("/Completion/signals", test_signals);
+ 	g_test_add_func ("/Completion/buffer", test_buffer);
++	g_test_add_func ("/Completion/fuzzy-match", test_fuzzy_match);
+ 	ret = g_test_run ();
+ 	gtk_source_finalize ();
+ 

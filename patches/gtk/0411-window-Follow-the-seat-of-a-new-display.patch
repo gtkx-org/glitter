@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 06:23:01 +0100
+Subject: [PATCH] window: Follow the seat of a new display
+
+A window that is moved to another display still followed the devices of the
+seat of the first one. It now follows the seat of its new display.
+
+Test included.
+
+Packet: gtk-window-display-seat
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index 5fe318834d27f84c76e3a303db2eb88325648788..1ca39c5f549f988e0c30794e9b55b67be59d69d4 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -5988,6 +5988,7 @@ gtk_window_set_display (GtkWindow  *window,
+ {
+   GtkWindowPrivate *priv = gtk_window_get_instance_private (window);
+   GtkWidget *widget;
++  GdkSeat *seat;
+   gboolean was_mapped;
+   int old_scale;
+ 
+@@ -6022,8 +6023,15 @@ gtk_window_set_display (GtkWindow  *window,
+                     G_CALLBACK (gtk_window_on_theme_variant_changed), window);
+ #endif
+ 
+-  if (priv->display)
+-    g_signal_handlers_disconnect_by_func (priv->display, gtk_window_destroy, window);
++  seat = gdk_display_get_default_seat (priv->display);
++  if (seat)
++    g_signal_handlers_disconnect_by_func (seat, device_removed_cb, window);
++  seat = gdk_display_get_default_seat (display);
++  if (seat)
++    g_signal_connect (seat, "device-removed",
++                      G_CALLBACK (device_removed_cb), window);
++
++  g_signal_handlers_disconnect_by_func (priv->display, gtk_window_destroy, window);
+   g_signal_connect_object (display, "closed",
+                            G_CALLBACK (gtk_window_destroy), window,
+                            G_CONNECT_SWAPPED);
+diff --git a/testsuite/gtk/windowdisplay.c b/testsuite/gtk/windowdisplay.c
+index f4abb4a1873d95557e27dc4e6c25282142697934..2a02e5bda3e6de95e523ef7016051bbdd55f32a9 100644
+--- a/testsuite/gtk/windowdisplay.c
++++ b/testsuite/gtk/windowdisplay.c
+@@ -72,6 +72,34 @@ test_outlive (void)
+   g_object_unref (window);
+ }
+ 
++static gboolean
++follows_seat (GtkWidget  *window,
++              GdkDisplay *display)
++{
++  return g_signal_handler_find (gdk_display_get_default_seat (display),
++                                G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DATA,
++                                g_signal_lookup ("device-removed", GDK_TYPE_SEAT),
++                                0, NULL, NULL, window) != 0;
++}
++
++static void
++test_seat (void)
++{
++  GdkDisplay *display = open_display ();
++  GtkWidget *window = gtk_window_new ();
++
++  g_assert_true (follows_seat (window, gdk_display_get_default ()));
++  g_assert_false (follows_seat (window, display));
++
++  gtk_window_set_display (GTK_WINDOW (window), display);
++
++  g_assert_false (follows_seat (window, gdk_display_get_default ()));
++  g_assert_true (follows_seat (window, display));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  gdk_display_close (display);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -80,6 +108,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/window/display/close", GINT_TO_POINTER (FALSE), test_close);
+   g_test_add_data_func ("/window/display/close-with-popover", GINT_TO_POINTER (TRUE), test_close);
+   g_test_add_func ("/window/display/outlive", test_outlive);
++  g_test_add_func ("/window/display/seat", test_seat);
+ 
+   return g_test_run ();
+ }

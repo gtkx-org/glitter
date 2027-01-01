@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:38:42 +0100
+Subject: [PATCH] listitemmanager: Allow changing the list when an item is
+ selected
+
+A handler of the "selected" property of a list item can now change the items
+or the model of the list, while the list updates its items.
+
+Test included.
+
+Packet: gtk-list-change-in-item-selected
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnviewrowwidget.c b/gtk/gtkcolumnviewrowwidget.c
+index 26a867eb304ce5928258efb485ac2a87fe993445..e67e0c862f8f03e2fcd3b305c90f7a25c41dadec 100644
+--- a/gtk/gtkcolumnviewrowwidget.c
++++ b/gtk/gtkcolumnviewrowwidget.c
+@@ -96,12 +96,25 @@ gtk_column_view_row_widget_update (GtkListItemBase *base,
+ 
+   GTK_LIST_ITEM_BASE_CLASS (gtk_column_view_row_widget_parent_class)->update (base, position, item, selected);
+ 
+-  for (child = gtk_widget_get_first_child (GTK_WIDGET (self));
+-       child;
+-       child = gtk_widget_get_next_sibling (child))
++  /* A handler can update the row again or remove the cell. Then start over,
++   * because that does nothing for cells that are up to date */
++  child = gtk_widget_get_first_child (GTK_WIDGET (self));
++  while (child)
+     {
+-      gtk_list_item_base_set_can_select (GTK_LIST_ITEM_BASE (child), gtk_list_item_base_get_can_select (base));
+-      gtk_list_item_base_update (GTK_LIST_ITEM_BASE (child), position, item, selected);
++      GtkWidget *cell = g_object_ref (child);
++
++      gtk_list_item_base_set_can_select (GTK_LIST_ITEM_BASE (cell), gtk_list_item_base_get_can_select (base));
++      gtk_list_item_base_update (GTK_LIST_ITEM_BASE (cell),
++                                 gtk_list_item_base_get_position (base),
++                                 gtk_list_item_base_get_item (base),
++                                 gtk_list_item_base_get_selected (base));
++
++      if (gtk_widget_get_parent (cell) == GTK_WIDGET (self))
++        child = gtk_widget_get_next_sibling (cell);
++      else
++        child = gtk_widget_get_first_child (GTK_WIDGET (self));
++
++      g_object_unref (cell);
+     }
+ }
+ 
+diff --git a/gtk/gtklistitembase.c b/gtk/gtklistitembase.c
+index edde6b04ece23485ccea9788cafc4d3001d3cdec..ef796bad7f2dcc8e78308b095e99ae5e39612f9d 100644
+--- a/gtk/gtklistitembase.c
++++ b/gtk/gtklistitembase.c
+@@ -108,6 +108,9 @@ gtk_list_item_base_update (GtkListItemBase *self,
+ 
+   was_selected = priv->selected;
+ 
++  /* A handler can remove the item from the list */
++  g_object_ref (self);
++
+   GTK_LIST_ITEM_BASE_GET_CLASS (self)->update (self, position, item, selected);
+ 
+   /* don't look at selected variable, it's not reentrancy safe */
+@@ -121,6 +124,8 @@ gtk_list_item_base_update (GtkListItemBase *self,
+ 
+   /* We're updating the a11y state at least once because of the side-effects, subsequent same state filtering is done on the a11y layer. */
+   gtk_list_item_base_update_accessible_selected (self);
++
++  g_object_unref (self);
+ }
+ 
+ /*<private>
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index c389638a94afd51a50117a6e9b5330b95adfc0a1..e1176446883407671d18f864481bf50e700b50e5 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -1926,36 +1926,34 @@ gtk_list_item_manager_model_selection_changed_cb (GListModel         *model,
+                                                   guint               n_items,
+                                                   GtkListItemManager *self)
+ {
+-  GtkListTile *tile;
+-  guint offset;
++  guint end = position + n_items;
+ 
+-  tile = gtk_list_item_manager_get_nth (self, position, &offset);
++  g_object_ref (self);
+ 
+-  if (offset)
+-    {
+-      position += tile->n_items - offset;
+-      if (tile->n_items - offset > n_items)
+-        n_items = 0;
+-      else
+-        n_items -= tile->n_items - offset;
+-      tile = gtk_rb_tree_node_get_next (tile);
+-    }
+-
+-  /* The selection can change before we have seen the items change. An item
++  /* An item can have a handler that changes the list, so find each tile again.
++   * The selection can also change before we have seen the items change. An item
+    * gets its state with its tile then. */
+-  while (tile != NULL && n_items > 0)
++  while (position < end)
+     {
+-      if (tile->widget && tile->type == GTK_LIST_TILE_ITEM)
++      GtkListTile *tile;
++      guint offset, next;
++
++      tile = gtk_list_item_manager_get_nth (self, position, &offset);
++      if (tile == NULL)
++        break;
++
++      next = position + tile->n_items - offset;
++      if (tile->widget)
+         {
+           gtk_list_item_base_update (GTK_LIST_ITEM_BASE (tile->widget),
+                                      position,
+                                      gtk_list_item_base_get_item (GTK_LIST_ITEM_BASE (tile->widget)),
+                                      gtk_selection_model_is_selected (self->model, position));
+         }
+-      position += tile->n_items;
+-      n_items -= MIN (n_items, tile->n_items);
+-      tile = gtk_list_tile_get_next_skip (tile);
++      position = next;
+     }
++
++  g_object_unref (self);
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index b0aa5467b1cde9fece2f2cf05acb12d9bc5f9258..0a6b002c6567dd59d7b36997da8d25fbe8321304 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -1225,6 +1225,72 @@ test_accessible_selected (gconstpointer type)
+   check_accessible_selected (type, create_multi_selection (5), TRUE);
+ }
+ 
++static void
++remove_last_items_cb (GObject       *item,
++                      GParamSpec    *pspec,
++                      GtkStringList *list)
++{
++  guint n_items = g_list_model_get_n_items (G_LIST_MODEL (list));
++
++  if (n_items > 2)
++    gtk_string_list_splice (list, 2, n_items - 2, NULL);
++}
++
++static void
++setup_remove_last_items (GtkSignalListItemFactory *factory,
++                         GObject                  *item,
++                         GtkStringList            *list)
++{
++  g_signal_connect (item, "notify::selected", G_CALLBACK (remove_last_items_cb), list);
++}
++
++static void
++check_change_in_selected (GtkWidget         *view,
++                          GObject           *factory_owner,
++                          const char        *factory_name,
++                          GtkSelectionModel *model,
++                          GtkStringList     *list)
++{
++  Fixture fixture;
++  GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++
++  g_signal_connect (factory, "setup", G_CALLBACK (setup_remove_last_items), list);
++  g_object_set (factory_owner, factory_name, factory, NULL);
++  g_object_unref (factory);
++  open_window (&fixture, view, GTK_LIST_TAB_ALL);
++
++  gtk_selection_model_select_range (model, 5, 5, TRUE);
++  g_assert_cmpuint (g_list_model_get_n_items (G_LIST_MODEL (model)), ==, 2);
++  gtk_test_widget_wait_for_draw (fixture.window);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++test_change_in_selected (gconstpointer type)
++{
++  GtkSelectionModel *model = create_multi_selection (20);
++  GtkStringList *list = GTK_STRING_LIST (gtk_multi_selection_get_model (GTK_MULTI_SELECTION (model)));
++  GtkWidget *view = create_view (GPOINTER_TO_SIZE (type), model);
++
++  check_change_in_selected (view, G_OBJECT (view),
++                            GTK_IS_COLUMN_VIEW (view) ? "row-factory" : "factory",
++                            model, list);
++}
++
++static void
++test_change_in_cell_selected (void)
++{
++  GtkSelectionModel *model = create_multi_selection (20);
++  GtkStringList *list = GTK_STRING_LIST (gtk_multi_selection_get_model (GTK_MULTI_SELECTION (model)));
++  GtkWidget *view = create_view (GTK_TYPE_COLUMN_VIEW, model);
++  GtkColumnViewColumn *column = g_list_model_get_item (gtk_column_view_get_columns (GTK_COLUMN_VIEW (view)), 0);
++
++  gtk_column_view_append_column (GTK_COLUMN_VIEW (view), gtk_column_view_column_new (NULL, create_factory ()));
++  check_change_in_selected (view, G_OBJECT (column), "factory", model, list);
++  g_object_unref (column);
++}
++
+ static void
+ bind_unselectable (GtkSignalListItemFactory *factory,
+                    GObject                  *item,
+@@ -1903,6 +1969,7 @@ add_tests (const char *name,
+     { "accessible-positions", test_accessible_positions },
+     { "accessible-selected", test_accessible_selected },
+     { "accessible-unselectable", test_accessible_unselectable },
++    { "change-in-selected", test_change_in_selected },
+     { "before-size/grab", test_grab_before_size },
+     { "before-size/scroll-to", test_scroll_to_before_size },
+     { "multi-selection", test_multi_selection },
+@@ -1950,6 +2017,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/listview/header/at-start", GINT_TO_POINTER (FALSE), test_header_at_start);
+   g_test_add_data_func ("/listview/header/at-start-filled-later", GINT_TO_POINTER (TRUE), test_header_at_start);
+ 
++  g_test_add_func ("/columnview/focus/cells/change-in-selected", test_change_in_cell_selected);
+   g_test_add_func ("/columnview/focus/cells/tab", test_cells_tab);
+   g_test_add_func ("/columnview/focus/cells/tab-unfocusable-rows", test_cells_tab_unfocusable_rows);
+ 

@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Benjamin Otte <otte@redhat.com>
+Date: Wed, 13 May 2026 05:52:25 +0200
+Subject: [PATCH] texttag: Use the right enum value for property
+
+Seems these properties aren't use a lot...
+
+Fixes: b9cad7cc545
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9943>
+
+The test is Glitter's.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4168
+Packet: gtk-text-tag-sentence-set
+Forwarded: not-needed
+Applied-Upstream: 4.23.1, commit:e1f30b6a2b16ac326488a48398dd9d91cf1631ec
+
+diff --git a/gtk/gtktexttag.c b/gtk/gtktexttag.c
+index e197b037cd4e52a5a0127f91181fe515ca9b4f7f..d5b766349f465f3a2752c54b2f40aa646c3bc4be 100644
+--- a/gtk/gtktexttag.c
++++ b/gtk/gtktexttag.c
+@@ -1117,7 +1117,7 @@ gtk_text_tag_class_init (GtkTextTagClass *klass)
+    *
+    * Whether the `sentence` property is set.
+    */
+-  ADD_SET_PROP ("sentence-set", PROP_WORD_SET, NULL, NULL);
++  ADD_SET_PROP ("sentence-set", PROP_SENTENCE_SET, NULL, NULL);
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/textbuffer.c b/testsuite/gtk/textbuffer.c
+index 148e2f6d05782e0a3bb9c32e8536ab0d643ab4f1..5903119fb8d35cbc603744209e68897c2c9aa88a 100644
+--- a/testsuite/gtk/textbuffer.c
++++ b/testsuite/gtk/textbuffer.c
+@@ -1335,6 +1335,25 @@ check_buffer_contents (GtkTextBuffer *buffer,
+   g_free (buffer_contents);
+ }
+ 
++static void
++test_tag_sentence_set (void)
++{
++  GtkTextTag *tag = gtk_text_tag_new (NULL);
++  gboolean sentence_set, word_set;
++
++  g_object_set (tag, "sentence", TRUE, NULL);
++  g_object_get (tag, "sentence-set", &sentence_set, "word-set", &word_set, NULL);
++  g_assert_true (sentence_set);
++  g_assert_false (word_set);
++
++  g_object_set (tag, "word", TRUE, "sentence-set", FALSE, NULL);
++  g_object_get (tag, "sentence-set", &sentence_set, "word-set", &word_set, NULL);
++  g_assert_false (sentence_set);
++  g_assert_true (word_set);
++
++  g_object_unref (tag);
++}
++
+ static void
+ wait_for_changed (GtkTextBuffer *buffer)
+ {
+@@ -2234,6 +2253,7 @@ main (int argc, char** argv)
+   g_test_add_func ("/TextBuffer/Get and Set", test_get_set);
+   g_test_add_func ("/TextBuffer/Fill and Empty", test_fill_empty);
+   g_test_add_func ("/TextBuffer/Tag", test_tag);
++  g_test_add_func ("/TextBuffer/Tag sentence-set", test_tag_sentence_set);
+   g_test_add_func ("/TextBuffer/Clipboard", test_clipboard);
+   g_test_add_func ("/TextBuffer/Get iter", test_get_iter);
+   g_test_add_func ("/TextBuffer/Iter with anchor", test_iter_with_anchor);
