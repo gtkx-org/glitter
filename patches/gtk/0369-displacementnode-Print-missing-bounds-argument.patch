@@ -9,6 +9,7 @@ Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9884>
 
 Test included.
 
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4129
 Packet: gtk-displacement-node-serialization
 Forwarded: not-needed
 Applied-Upstream: 4.23.1, commit:29ed87897c498bccb9bbb3ae6494de73b749f1c8
