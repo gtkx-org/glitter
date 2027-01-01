@@ -36,7 +36,7 @@ index ed13bd9be9efb489ca85600ec2d235f47173db6b..4dd3b3791b6c884503dc65f915f5998c
                                     gtk_scrollable_convert_x (GTK_WIDGET (viewport), hadjustment, x));
    gtk_adjustment_animate_to_value (viewport->adjustment[GTK_ORIENTATION_VERTICAL], y);
 diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
-index b639a2899855e2142f558830e56cb813e26ae5e1..b947deb2cc04aecbc3650392c528fe5764e427c3 100644
+index 94bf4d7765bdb08f1e2f486ac823edbff3c8cafb..8c7b43451312a13b7f2cc76c3ca5b50bfbb9f6de 100644
 --- a/testsuite/gtk/listscrolling.c
 +++ b/testsuite/gtk/listscrolling.c
 @@ -57,6 +57,22 @@ create_rows (guint n_rows,
@@ -81,7 +81,7 @@ index b639a2899855e2142f558830e56cb813e26ae5e1..b947deb2cc04aecbc3650392c528fe57
  }
  
  static GtkWidget *
-@@ -764,6 +770,42 @@ test_glide_scroll_to (gconstpointer type)
+@@ -862,6 +868,42 @@ test_glide_scroll_to (gconstpointer type)
    g_object_unref (list);
  }
  
@@ -124,7 +124,7 @@ index b639a2899855e2142f558830e56cb813e26ae5e1..b947deb2cc04aecbc3650392c528fe57
  static void
  test_overshoot (gconstpointer type)
  {
-@@ -900,6 +942,7 @@ main (int argc, char *argv[])
+@@ -999,6 +1041,7 @@ main (int argc, char *argv[])
    add_tests ("columnview", GTK_TYPE_COLUMN_VIEW);
  
    g_test_add_func ("/columnview/scrolling/press-cut-column", test_press_cut_column);

@@ -197,7 +197,7 @@ index 0df10737b753f848b13d47b2ebc00909d5bc7e21..c7e476746fb85c9b44b7e43cd321231a
    if (priv->deceleration_id)
      return;
 diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
-index 6693e94ac63fbdb8e8f961ed3fe187dc82624e97..fa45c4044448e6cc3fea08622f521f7edc24c091 100644
+index c82002b2dce71ffb35e0069bb7b0dac2daea52e1..92c35b0f30729f117b11c74c84e3956cb58c1c7f 100644
 --- a/testsuite/gtk/listscrolling.c
 +++ b/testsuite/gtk/listscrolling.c
 @@ -242,6 +242,7 @@ get_row_top (Fixture    *fixture,
@@ -208,7 +208,7 @@ index 6693e94ac63fbdb8e8f961ed3fe187dc82624e97..fa45c4044448e6cc3fea08622f521f7e
    g_assert_true (gtk_widget_compute_bounds (row, fixture->scrolled_window, &bounds));
  
    return bounds.origin.y;
-@@ -546,6 +547,99 @@ test_filter_top_row (gconstpointer type)
+@@ -644,6 +645,99 @@ test_filter_top_row (gconstpointer type)
    g_object_unref (list);
  }
  
@@ -308,10 +308,10 @@ index 6693e94ac63fbdb8e8f961ed3fe187dc82624e97..fa45c4044448e6cc3fea08622f521f7e
  static void
  test_scroll_info (gconstpointer type)
  {
-@@ -614,6 +708,8 @@ add_tests (const char *name,
-     { "scroll-info", test_scroll_info },
+@@ -713,6 +807,8 @@ add_tests (const char *name,
      { "view-height", test_view_height },
      { "filter-top-row", test_filter_top_row },
+     { "replace-rows", test_replace_rows },
 +    { "drag", test_drag },
 +    { "glide", test_glide },
      { "press-cut-row", test_press_cut_row },

@@ -123,7 +123,7 @@ index 0000000000000000000000000000000000000000..5a1585b8acb78d5bab904278013abaf5
 +
 +G_END_DECLS
 diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
-index 84de1af05ea55baa52ab48e03a7a07ee1afac1d6..b639a2899855e2142f558830e56cb813e26ae5e1 100644
+index 13b56720fd18727b02f93776d1790fa6fc2dc3da..94bf4d7765bdb08f1e2f486ac823edbff3c8cafb 100644
 --- a/testsuite/gtk/listscrolling.c
 +++ b/testsuite/gtk/listscrolling.c
 @@ -257,6 +257,7 @@ assert_row_visible (Fixture    *fixture,
@@ -134,7 +134,7 @@ index 84de1af05ea55baa52ab48e03a7a07ee1afac1d6..b639a2899855e2142f558830e56cb813
    g_assert_true (gtk_widget_compute_bounds (row, fixture->scrolled_window, &bounds));
    g_assert_cmpfloat (bounds.origin.y, >=, 0);
    g_assert_cmpfloat (bounds.origin.y + bounds.size.height, <=, gtk_widget_get_height (fixture->scrolled_window));
-@@ -731,6 +732,38 @@ test_glide_tap (gconstpointer type)
+@@ -829,6 +830,38 @@ test_glide_tap (gconstpointer type)
    g_object_unref (list);
  }
  
@@ -173,8 +173,8 @@ index 84de1af05ea55baa52ab48e03a7a07ee1afac1d6..b639a2899855e2142f558830e56cb813
  static void
  test_overshoot (gconstpointer type)
  {
-@@ -841,6 +874,7 @@ add_tests (const char *name,
-     { "filter-top-row", test_filter_top_row },
+@@ -940,6 +973,7 @@ add_tests (const char *name,
+     { "replace-rows", test_replace_rows },
      { "drag", test_drag },
      { "glide", test_glide },
 +    { "glide-scroll-to", test_glide_scroll_to },

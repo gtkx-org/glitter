@@ -115,7 +115,7 @@ index cd74797b4ecb476259dfa7b5d312579032a8745d..c1c32a1c1059c31b7c0a89a26d88319b
  
  static void
 diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
-index ae5591fbfaec150f33108b1499225f6e85bfa6ed..84de1af05ea55baa52ab48e03a7a07ee1afac1d6 100644
+index e7341c5f165fc138eb5bdd37931aca5237d07c8a..13b56720fd18727b02f93776d1790fa6fc2dc3da 100644
 --- a/testsuite/gtk/listscrolling.c
 +++ b/testsuite/gtk/listscrolling.c
 @@ -80,6 +80,7 @@ open_view (Fixture       *fixture,
@@ -126,7 +126,7 @@ index ae5591fbfaec150f33108b1499225f6e85bfa6ed..84de1af05ea55baa52ab48e03a7a07ee
        fixture->view = gtk_column_view_new (selection);
        gtk_column_view_append_column (GTK_COLUMN_VIEW (fixture->view), column);
        g_object_unref (column);
-@@ -640,6 +641,96 @@ test_glide (gconstpointer type)
+@@ -738,6 +739,96 @@ test_glide (gconstpointer type)
    g_object_unref (list);
  }
  
@@ -223,8 +223,8 @@ index ae5591fbfaec150f33108b1499225f6e85bfa6ed..84de1af05ea55baa52ab48e03a7a07ee
  static void
  test_overshoot (gconstpointer type)
  {
-@@ -750,6 +841,7 @@ add_tests (const char *name,
-     { "filter-top-row", test_filter_top_row },
+@@ -849,6 +940,7 @@ add_tests (const char *name,
+     { "replace-rows", test_replace_rows },
      { "drag", test_drag },
      { "glide", test_glide },
 +    { "glide-tap", test_glide_tap },
