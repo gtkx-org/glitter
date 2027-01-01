@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:41:54 +0100
+Subject: [PATCH] flowbox: Move from the child that contains the focus
+
+The arrow and page keys started from the child that was clicked or had
+the focus last, and not from the one with the widget that has the focus,
+as in list boxes.
+
+Make the child that the focus enters the cursor child, also when a
+widget in it gets the focus.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4123
+Packet: gtk-listbox-cursor-row
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkflowbox.c b/gtk/gtkflowbox.c
+index 315c674f32dc0a5aa8a6fa5e8a783f2408a45fb2..021277e127b4a5c734718903540f17cdfee8459f 100644
+--- a/gtk/gtkflowbox.c
++++ b/gtk/gtkflowbox.c
+@@ -3278,6 +3278,17 @@ gtk_flow_box_focus (GtkWidget        *widget,
+   return FALSE;
+ }
+ 
++/* The keys start from the child that has the focus or contains it */
++static void
++gtk_flow_box_set_focus_child (GtkWidget *widget,
++                              GtkWidget *child)
++{
++  GTK_WIDGET_CLASS (gtk_flow_box_parent_class)->set_focus_child (widget, child);
++
++  if (GTK_IS_FLOW_BOX_CHILD (child))
++    BOX_PRIV (widget)->cursor_child = GTK_FLOW_BOX_CHILD (child);
++}
++
+ static void
+ gtk_flow_box_add_move_binding (GtkWidgetClass  *widget_class,
+                                guint            keyval,
+@@ -3745,6 +3756,7 @@ gtk_flow_box_class_init (GtkFlowBoxClass *class)
+   widget_class->size_allocate = gtk_flow_box_size_allocate;
+   widget_class->unmap = gtk_flow_box_unmap;
+   widget_class->focus = gtk_flow_box_focus;
++  widget_class->set_focus_child = gtk_flow_box_set_focus_child;
+   widget_class->snapshot = gtk_flow_box_snapshot;
+   widget_class->get_request_mode = gtk_flow_box_get_request_mode;
+   widget_class->compute_expand = gtk_flow_box_compute_expand;
+diff --git a/testsuite/gtk/flowbox.c b/testsuite/gtk/flowbox.c
+index 778b84cb334bc95c5dbd52ef877df02c417077a7..a7b0b4d0808890cd3eaf77050adee79b5be794df 100644
+--- a/testsuite/gtk/flowbox.c
++++ b/testsuite/gtk/flowbox.c
+@@ -192,6 +192,39 @@ test_focus_widget_removed (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++/* The keys start from the child that contains the focus widget */
++static void
++test_move_cursor_from_child (void)
++{
++  GtkWidget *window, *box, *buttons[4];
++  GtkFlowBoxChild *child;
++  gboolean handled;
++
++  box = gtk_flow_box_new ();
++  gtk_flow_box_set_selection_mode (GTK_FLOW_BOX (box), GTK_SELECTION_NONE);
++  for (int i = 0; i < G_N_ELEMENTS (buttons); i++)
++    {
++      buttons[i] = gtk_button_new ();
++      gtk_flow_box_append (GTK_FLOW_BOX (box), buttons[i]);
++    }
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++
++  gtk_widget_grab_focus (buttons[1]);
++  g_signal_emit_by_name (box, "move-cursor", GTK_MOVEMENT_VISUAL_POSITIONS, 1, FALSE, FALSE, &handled);
++  child = gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (box), 2);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == GTK_WIDGET (child));
++
++  gtk_widget_grab_focus (buttons[1]);
++  g_signal_emit_by_name (box, "move-cursor", GTK_MOVEMENT_VISUAL_POSITIONS, -1, FALSE, FALSE, &handled);
++  child = gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (box), 0);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == GTK_WIDGET (child));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -203,6 +236,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/flowbox/removed-child-index", test_removed_child_index);
+   g_test_add_func ("/flowbox/removed-cursor-child", test_removed_cursor_child);
+   g_test_add_func ("/flowbox/focus-widget-removed", test_focus_widget_removed);
++  g_test_add_func ("/flowbox/move-cursor-from-child", test_move_cursor_from_child);
+ 
+   return g_test_run ();
+ }

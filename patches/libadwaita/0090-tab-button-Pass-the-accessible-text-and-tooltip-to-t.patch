@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:57:59 +0100
+Subject: [PATCH] tab-button: Pass the accessible text and tooltip to the inner
+ button
+
+The button inside an AdwTabButton takes the focus, but nothing related it to
+the accessible label and the tooltip of the AdwTabButton, so a screen reader
+read the number of tabs, and the tooltip of an app was never shown.
+
+Label and describe the inner button by the AdwTabButton while the app sets a
+label or a description, and give it the tooltip of the app.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3725
+Packet: adw-tab-button-accessible-label
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab-button.c b/src/adw-tab-button.c
+index 5c25bdc701bfc02e1634ce80b5ef19021c9af0bb..177b736361742deaabb64988a80d80c434c811c9 100644
+--- a/src/adw-tab-button.c
++++ b/src/adw-tab-button.c
+@@ -14,6 +14,7 @@
+ 
+ #include "adw-indicator-bin-private.h"
+ #include "adw-marshalers.h"
++#include "adw-widget-utils-private.h"
+ 
+ /**
+  * AdwTabButton:
+@@ -180,6 +181,14 @@ page_detached_cb (AdwTabButton *self,
+   update_needs_attention (self);
+ }
+ 
++static void
++notify_tooltip_cb (AdwTabButton *self)
++{
++  const char *tooltip = gtk_widget_get_tooltip_markup (GTK_WIDGET (self));
++
++  gtk_widget_set_tooltip_markup (self->button, tooltip ? tooltip : _("View Open Tabs"));
++}
++
+ static void
+ adw_tab_button_dispose (GObject *object)
+ {
+@@ -337,6 +346,9 @@ adw_tab_button_init (AdwTabButton *self)
+ {
+   gtk_widget_init_template (GTK_WIDGET (self));
+ 
++  g_signal_connect (self, "notify::tooltip-markup", G_CALLBACK (notify_tooltip_cb), NULL);
++  adw_widget_forward_accessible_text (GTK_WIDGET (self), self->button);
++
+   update_icon (self);
+ }
+ 
+diff --git a/src/adw-widget-utils-private.h b/src/adw-widget-utils-private.h
+index 5dad4cea16e1038c738a44811a5d5033e1126253..b909a8858276db3f5f9017f5ddd38bfb85094c48 100644
+--- a/src/adw-widget-utils-private.h
++++ b/src/adw-widget-utils-private.h
+@@ -81,4 +81,7 @@ gboolean adw_get_inspector_keybinding_enabled (void);
+ gboolean adw_widget_on_vertical_keynav_failed (GtkWidget        *widget,
+                                                GtkDirectionType  direction);
+ 
++void adw_widget_forward_accessible_text (GtkWidget *widget,
++                                         GtkWidget *child);
++
+ G_END_DECLS
+diff --git a/src/adw-widget-utils.c b/src/adw-widget-utils.c
+index 774c72ba420b97bbcb4d94b0e7727a9589af6a33..c5bc8f3d91413a4458f5cbc9951e96f6d740c252 100644
+--- a/src/adw-widget-utils.c
++++ b/src/adw-widget-utils.c
+@@ -802,3 +802,62 @@ adw_widget_on_vertical_keynav_failed (GtkWidget        *widget,
+   return gtk_widget_child_focus (toplevel, direction == GTK_DIR_UP ?
+                                  GTK_DIR_TAB_BACKWARD : GTK_DIR_TAB_FORWARD);
+ }
++
++static void
++update_accessible_relation (GtkWidget             *widget,
++                            GtkWidget             *child,
++                            GtkAccessibleProperty  property,
++                            GtkAccessibleRelation  relation)
++{
++  gboolean is_set = gtk_test_accessible_has_property (GTK_ACCESSIBLE (widget), property);
++  char *other_value = gtk_test_accessible_check_relation (GTK_ACCESSIBLE (child), relation, widget, NULL);
++
++  if (is_set && other_value)
++    gtk_accessible_update_relation (GTK_ACCESSIBLE (child), relation, widget, NULL, -1);
++  else if (!is_set && !other_value)
++    gtk_accessible_reset_relation (GTK_ACCESSIBLE (child), relation);
++
++  g_free (other_value);
++}
++
++static void
++update_accessible_text_cb (GtkWidget *child)
++{
++  GtkWidget *widget = gtk_widget_get_parent (child);
++
++  if (!widget)
++    return;
++
++  update_accessible_relation (widget, child,
++                              GTK_ACCESSIBLE_PROPERTY_LABEL,
++                              GTK_ACCESSIBLE_RELATION_LABELLED_BY);
++  update_accessible_relation (widget, child,
++                              GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,
++                              GTK_ACCESSIBLE_RELATION_DESCRIBED_BY);
++}
++
++/* Use the accessible label and description of @widget for @child, the button
++ * inside it that takes the focus.
++ *
++ * The relations are only there while the app sets a label or a description.
++ * Without them, the name would come from the content of @widget instead of the
++ * content of @child. */
++void
++adw_widget_forward_accessible_text (GtkWidget *widget,
++                                    GtkWidget *child)
++{
++  GtkATContext *context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
++
++  /* A context only reports changes while it is realized */
++  g_signal_connect_object (widget, "realize",
++                           G_CALLBACK (update_accessible_text_cb), child,
++                           G_CONNECT_SWAPPED);
++  g_signal_connect_object (context, "notify::realized",
++                           G_CALLBACK (update_accessible_text_cb), child,
++                           G_CONNECT_SWAPPED);
++  g_signal_connect_object (context, "state-change",
++                           G_CALLBACK (update_accessible_text_cb), child,
++                           G_CONNECT_SWAPPED);
++
++  g_object_unref (context);
++}
+diff --git a/tests/test-tab-button.c b/tests/test-tab-button.c
+index 1551d31d4fc46fc710b9edc2fa8ae487501365ec..3e2680f7fa23bf63bdd0b7d7091fa6e3c077c734 100644
+--- a/tests/test-tab-button.c
++++ b/tests/test-tab-button.c
+@@ -44,6 +44,54 @@ test_adw_tab_button_view (void)
+   g_assert_finalize_object (view);
+ }
+ 
++static void
++test_adw_tab_button_accessible_text (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *button = g_object_ref_sink (adw_tab_button_new ());
++  GtkWidget *inner_button = gtk_widget_get_first_child (button);
++
++  gtk_window_set_child (GTK_WINDOW (window), button);
++  gtk_window_present (GTK_WINDOW (window));
++  g_assert_false (gtk_test_accessible_has_relation (GTK_ACCESSIBLE (inner_button), GTK_ACCESSIBLE_RELATION_LABELLED_BY));
++  g_assert_false (gtk_test_accessible_has_relation (GTK_ACCESSIBLE (inner_button), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY));
++
++  gtk_window_set_child (GTK_WINDOW (window), NULL);
++  gtk_accessible_update_property (GTK_ACCESSIBLE (button),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "Open documents",
++                                  GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, "Shows every document",
++                                  -1);
++  gtk_window_set_child (GTK_WINDOW (window), button);
++  gtk_test_accessible_assert_relation (inner_button, GTK_ACCESSIBLE_RELATION_LABELLED_BY, button, NULL);
++  gtk_test_accessible_assert_relation (inner_button, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, button, NULL);
++
++  gtk_window_set_child (GTK_WINDOW (window), NULL);
++  gtk_accessible_reset_property (GTK_ACCESSIBLE (button), GTK_ACCESSIBLE_PROPERTY_LABEL);
++  gtk_window_set_child (GTK_WINDOW (window), button);
++  g_assert_false (gtk_test_accessible_has_relation (GTK_ACCESSIBLE (inner_button), GTK_ACCESSIBLE_RELATION_LABELLED_BY));
++  gtk_test_accessible_assert_relation (inner_button, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, button, NULL);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (button);
++}
++
++static void
++test_adw_tab_button_tooltip (void)
++{
++  GtkWidget *button = g_object_ref_sink (adw_tab_button_new ());
++  GtkWidget *inner_button = gtk_widget_get_first_child (button);
++
++  g_assert_cmpstr (gtk_widget_get_tooltip_text (inner_button), ==, "View Open Tabs");
++
++  gtk_widget_set_tooltip_text (button, "Show <documents>");
++  g_assert_cmpstr (gtk_widget_get_tooltip_text (inner_button), ==, "Show <documents>");
++
++  gtk_widget_set_tooltip_text (button, NULL);
++  g_assert_cmpstr (gtk_widget_get_tooltip_text (inner_button), ==, "View Open Tabs");
++
++  g_assert_finalize_object (button);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -52,6 +100,8 @@ main (int   argc,
+   adw_init ();
+ 
+   g_test_add_func ("/Adwaita/TabButton/view", test_adw_tab_button_view);
++  g_test_add_func ("/Adwaita/TabButton/accessible_text", test_adw_tab_button_accessible_text);
++  g_test_add_func ("/Adwaita/TabButton/tooltip", test_adw_tab_button_tooltip);
+ 
+   return g_test_run ();
+ }

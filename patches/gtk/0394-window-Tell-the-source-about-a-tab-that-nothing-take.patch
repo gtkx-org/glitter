@@ -1,0 +1,238 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:51:36 +0100
+Subject: [PATCH] window: Tell the source about a tab that nothing takes
+
+A window accepts application/x-rootwindow-drop where nothing else in it
+accepts a drop, so that the source of the drag can act as if the drop
+was on the root window. It finished the drop without reading the data,
+and the source learns about the drop only when the data is read. A tab
+of a notebook that was dropped on the content of its own window went
+back to its place, and create-window was not emitted.
+
+Read the data before the drop is finished. The notebook now goes back
+to the page of the tab if there is no new window for it, and emits no
+create-window if the page was removed during the drag. It crashed then
+when the tab was dropped outside of all windows.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4060
+Packet: gtk-window-rootwindow-drop
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/46
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtknotebook.c b/gtk/gtknotebook.c
+index b4fe374cb043802cf79ab4a239df7b87eb847a4d..563181faeae852f26b3bcdabd888a43214bfdaac 100644
+--- a/gtk/gtknotebook.c
++++ b/gtk/gtknotebook.c
+@@ -1430,7 +1430,8 @@ gtk_notebook_class_init (GtkNotebookClass *class)
+    * @page: the tab of @notebook that is being detached
+    *
+    * The ::create-window signal is emitted when a detachable
+-   * tab is dropped on the root window.
++   * tab is dropped on the root window, or on a window where nothing
++   * else accepts it.
+    *
+    * A handler for this signal can create a window containing
+    * a notebook where the tab will be attached. It is also
+@@ -3338,7 +3339,8 @@ gtk_notebook_dnd_finished_cb (GdkDrag   *drag,
+ 
+   gtk_notebook_stop_reorder (notebook);
+ 
+-  if (notebook->rootwindow_drop)
++  /* The page can be gone since the drag began */
++  if (notebook->rootwindow_drop && notebook->detached_tab)
+     {
+       GtkNotebook *dest_notebook = NULL;
+ 
+@@ -3347,14 +3349,13 @@ gtk_notebook_dnd_finished_cb (GdkDrag   *drag,
+ 
+       if (dest_notebook)
+         do_detach_tab (notebook, dest_notebook, notebook->detached_tab->child);
+-
+-      notebook->rootwindow_drop = FALSE;
+-    }
+-  else if (notebook->detached_tab)
+-    {
+-      gtk_notebook_switch_page (notebook, notebook->detached_tab);
+     }
+ 
++  notebook->rootwindow_drop = FALSE;
++
++  if (notebook->detached_tab)
++    gtk_notebook_switch_page (notebook, notebook->detached_tab);
++
+   notebook->operation = DRAG_OPERATION_NONE;
+ }
+ 
+@@ -3374,7 +3375,7 @@ gtk_notebook_drag_cancel_cb (GdkDrag             *drag,
+ 
+   notebook->rootwindow_drop = FALSE;
+ 
+-  if (reason == GDK_DRAG_CANCEL_NO_TARGET)
++  if (reason == GDK_DRAG_CANCEL_NO_TARGET && notebook->detached_tab)
+     {
+       GtkNotebook *dest_notebook = NULL;
+ 
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index 5adcfd9adf03441fc5542aa7a9c233d6e98bbf9c..5742b15e08fef3aa021ec17d3476574d485da455 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -1807,6 +1807,19 @@ gtk_window_activate_close (GtkWidget  *widget,
+   gtk_window_close (GTK_WINDOW (widget));
+ }
+ 
++static void
++gtk_window_read_rootwindow_drop_done (GObject      *source,
++                                      GAsyncResult *result,
++                                      gpointer      unused)
++{
++  GdkDrop *drop = GDK_DROP (source);
++  GInputStream *stream;
++
++  stream = gdk_drop_read_finish (drop, result, NULL, NULL);
++  gdk_drop_finish (drop, stream ? GDK_ACTION_MOVE : GDK_ACTION_NONE);
++  g_clear_object (&stream);
++}
++
+ static gboolean
+ gtk_window_accept_rootwindow_drop (GtkDropTargetAsync *self,
+                                    GdkDrop            *drop,
+@@ -1814,7 +1827,13 @@ gtk_window_accept_rootwindow_drop (GtkDropTargetAsync *self,
+                                    double              y,
+                                    gpointer            unused)
+ {
+-  gdk_drop_finish (drop, GDK_ACTION_MOVE);
++  /* The source learns about the drop when its data is read */
++  gdk_drop_read_async (drop,
++                       (const char *[2]) { "application/x-rootwindow-drop", NULL },
++                       G_PRIORITY_DEFAULT,
++                       NULL,
++                       gtk_window_read_rootwindow_drop_done,
++                       NULL);
+ 
+   return TRUE;
+ }
+diff --git a/testsuite/gtk/dnd.c b/testsuite/gtk/dnd.c
+index 0826f7bc94a9c3f346dcc310db2fe27d6ab39644..f1d5dce910cd7065d80e3f342c831286c25ae7cc 100644
+--- a/testsuite/gtk/dnd.c
++++ b/testsuite/gtk/dnd.c
+@@ -421,6 +421,106 @@ test_remove_widget_while_dragging (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static GtkNotebook *
++count_create_window (GtkNotebook *notebook,
++                     GtkWidget   *page,
++                     GPtrArray   *pages)
++{
++  g_ptr_array_add (pages, page);
++
++  return NULL;
++}
++
++typedef enum {
++  TAB_DROPPED,
++  TAB_REMOVED_AND_DROPPED,
++  TAB_REMOVED_AND_CANCELED,
++} TabDrag;
++
++/* A tab that is dropped on the content of its own window can move to a new one.
++ * The app can remove its page before the drag ends
++ */
++static void
++test_drop_tab_on_own_window (gconstpointer data)
++{
++  TabDrag end = GPOINTER_TO_INT (data);
++  GtkWidget *notebook = gtk_notebook_new ();
++  GtkWidget *page = gtk_label_new ("Page A");
++  GtkWidget *tab = gtk_label_new ("A");
++  GPtrArray *pages = g_ptr_array_new ();
++  GtkWidget *window;
++  GdkSurface *surface;
++  GdkSurfaceClass *surface_class;
++  GdkDrop *drop;
++  double x, y;
++
++  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), page, tab);
++  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), gtk_label_new ("Page B"), gtk_label_new ("B"));
++  gtk_notebook_set_tab_detachable (GTK_NOTEBOOK (notebook), page, TRUE);
++  g_signal_connect (notebook, "create-window", G_CALLBACK (count_create_window), pages);
++  window = show_widget (notebook);
++  surface = gtk_native_get_surface (GTK_NATIVE (window));
++  surface_class = GDK_SURFACE_GET_CLASS (surface);
++
++  surface_drag_begin = surface_class->drag_begin;
++  surface_class->drag_begin = test_drag_begin;
++
++  get_surface_point (tab, 5, 5, &x, &y);
++  move_pointer (window, 0, x, y);
++  press_button (window, GDK_BUTTON_PRESS, 0, x, y);
++  get_surface_point (page, 50, 100, &x, &y);
++  move_pointer (window, GDK_BUTTON1_MASK, x, y);
++  move_pointer (window, GDK_BUTTON1_MASK, x + 50, y + 50);
++
++  surface_class->drag_begin = surface_drag_begin;
++  g_assert_nonnull (current_drag);
++
++  gtk_notebook_set_current_page (GTK_NOTEBOOK (notebook), 1);
++  if (end != TAB_DROPPED)
++    gtk_notebook_remove_page (GTK_NOTEBOOK (notebook), 0);
++
++  drop = g_object_new (test_drop_get_type (),
++                       "surface", surface,
++                       "device", get_pointer (window),
++                       "drag", current_drag,
++                       "formats", gdk_drag_get_formats (current_drag),
++                       "actions", GDK_ACTION_MOVE,
++                       NULL);
++  n_finished = 0;
++  gdk_drop_emit_enter_event (drop, TRUE, x, y, GDK_CURRENT_TIME);
++  gdk_drop_emit_motion_event (drop, TRUE, x, y, GDK_CURRENT_TIME);
++  if (end == TAB_REMOVED_AND_CANCELED)
++    {
++      gdk_drop_emit_leave_event (drop, TRUE, GDK_CURRENT_TIME);
++      g_signal_emit_by_name (current_drag, "cancel", GDK_DRAG_CANCEL_NO_TARGET);
++    }
++  else
++    {
++      gdk_drop_emit_drop_event (drop, TRUE, x, y, GDK_CURRENT_TIME);
++      while (n_finished == 0)
++        g_main_context_iteration (NULL, TRUE);
++      g_assert_cmpuint (finished_action, ==, GDK_ACTION_MOVE);
++      gdk_drop_emit_leave_event (drop, TRUE, GDK_CURRENT_TIME);
++
++      gdk_drag_set_selected_action (current_drag, GDK_ACTION_MOVE);
++      g_signal_emit_by_name (current_drag, "dnd-finished");
++    }
++
++  g_assert_cmpint (gtk_notebook_get_current_page (GTK_NOTEBOOK (notebook)), ==, 0);
++  if (end == TAB_DROPPED)
++    {
++      g_assert_cmpuint (pages->len, ==, 1);
++      g_assert_true (g_ptr_array_index (pages, 0) == page);
++    }
++  else
++    g_assert_cmpuint (pages->len, ==, 0);
++
++  g_object_unref (drop);
++  g_clear_object (&current_drag);
++  g_ptr_array_unref (pages);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ /* The content of a drag keeps the model of its row */
+ static void
+ test_row_content_keeps_model (void)
+@@ -477,6 +577,9 @@ main (int argc, char *argv[])
+                         GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_remove_widget_while_dragging);
+   g_test_add_data_func ("/dnd/drop-unlisted-type", GINT_TO_POINTER (FALSE), test_drop_unlisted_type);
+   g_test_add_data_func ("/dnd/drop-unlisted-type/preload", GINT_TO_POINTER (TRUE), test_drop_unlisted_type);
++  g_test_add_data_func ("/dnd/drop-tab-on-own-window", GINT_TO_POINTER (TAB_DROPPED), test_drop_tab_on_own_window);
++  g_test_add_data_func ("/dnd/drop-tab-on-own-window/removed", GINT_TO_POINTER (TAB_REMOVED_AND_DROPPED), test_drop_tab_on_own_window);
++  g_test_add_data_func ("/dnd/drop-tab-on-own-window/canceled", GINT_TO_POINTER (TAB_REMOVED_AND_CANCELED), test_drop_tab_on_own_window);
+   g_test_add_func ("/dnd/row-content-keeps-model", test_row_content_keeps_model);
+ 
+   return g_test_run ();

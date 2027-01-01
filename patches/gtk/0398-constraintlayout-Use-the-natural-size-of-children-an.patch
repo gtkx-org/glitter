@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:36:07 +0100
+Subject: [PATCH] constraintlayout: Use the natural size of children and guides
+
+When a layout was measured, the solver was thawed without optimizing, so
+it only kept to the required constraints. The natural sizes of children
+and guides are not required ones. The layout reported its minimum size
+as its natural size, and a window that takes its size from the layout
+opened too small.
+
+The natural sizes were also stay constraints, and the solver moves those
+to the current size whenever it removes a constraint or is solved again.
+
+Optimize when thawing, as for every constraint that is added while the
+solver is not frozen, and make the natural sizes ordinary constraints.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3661
+Packet: gtk-constraint-layout-natural-size
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkconstraintguide.c b/gtk/gtkconstraintguide.c
+index 9a8996de75d8107f785b31a64b600ddd9db067b7..4b775ac02ba034e5d42806edc07e51dac66620b9 100644
+--- a/gtk/gtkconstraintguide.c
++++ b/gtk/gtkconstraintguide.c
+@@ -165,11 +165,12 @@ gtk_constraint_guide_update_constraint (GtkConstraintGuide *guide,
+   else if ((index == NAT_WIDTH && guide->values[MIN_WIDTH] != guide->values[MAX_WIDTH]) ||
+       (index == NAT_HEIGHT && guide->values[MIN_HEIGHT] != guide->values[MAX_HEIGHT]))
+     {
+-      gtk_constraint_variable_set_value (var, guide->values[index]);
+       guide->constraints[index] =
+-        gtk_constraint_solver_add_stay_variable (solver,
+-                                                 var,
+-                                                 guide->strength);
++        gtk_constraint_solver_add_constraint (solver,
++                                              var,
++                                              GTK_CONSTRAINT_RELATION_EQ,
++                                              gtk_constraint_expression_new (guide->values[index]),
++                                              guide->strength);
+     }
+   else if ((index == MAX_WIDTH || index == MAX_HEIGHT) &&
+            guide->values[index] < G_MAXINT)
+diff --git a/gtk/gtkconstraintlayout.c b/gtk/gtkconstraintlayout.c
+index f1f15ebef882205b0f1bbf6868a83a7a83f18751..2a9c883433bef0442db208e6be23906e96699412 100644
+--- a/gtk/gtkconstraintlayout.c
++++ b/gtk/gtkconstraintlayout.c
+@@ -887,23 +887,14 @@ update_child_constraint (GtkConstraintLayout       *self,
+ 
+       var = get_child_attribute (self, child, attr[index]);
+ 
+-      if (relation[index] == GTK_CONSTRAINT_RELATION_EQ)
+-        {
+-          gtk_constraint_variable_set_value (var, value);
+-          child_info->constraints[index] =
+-            gtk_constraint_solver_add_stay_variable (self->solver,
+-                                                     var,
+-                                                     GTK_CONSTRAINT_STRENGTH_MEDIUM);
+-        }
+-      else
+-        {
+-          child_info->constraints[index] =
+-            gtk_constraint_solver_add_constraint (self->solver,
+-                                                  var,
+-                                                  relation[index],
+-                                                  gtk_constraint_expression_new (value),
+-                                                  GTK_CONSTRAINT_STRENGTH_REQUIRED);
+-        }
++      child_info->constraints[index] =
++        gtk_constraint_solver_add_constraint (self->solver,
++                                              var,
++                                              relation[index],
++                                              gtk_constraint_expression_new (value),
++                                              relation[index] == GTK_CONSTRAINT_RELATION_EQ
++                                                ? GTK_CONSTRAINT_STRENGTH_MEDIUM
++                                                : GTK_CONSTRAINT_STRENGTH_REQUIRED);
+     }
+ }
+ 
+diff --git a/gtk/gtkconstraintsolver.c b/gtk/gtkconstraintsolver.c
+index 94c17848ea410f70fb3540e59331fd0942f92fde..fe00cbd61abcd52d6d897628ec67c00824382166 100644
+--- a/gtk/gtkconstraintsolver.c
++++ b/gtk/gtkconstraintsolver.c
+@@ -1398,7 +1398,8 @@ gtk_constraint_solver_thaw (GtkConstraintSolver *solver)
+   if (solver->freeze_count == 0)
+     {
+       solver->auto_solve = TRUE;
+-      gtk_constraint_solver_resolve (solver);
++      gtk_constraint_solver_optimize (solver, solver->objective);
++      gtk_constraint_solver_set_external_variables (solver);
+     }
+ }
+ 
+diff --git a/testsuite/gtk/constraint-layout.c b/testsuite/gtk/constraint-layout.c
+index 53f844272db50bee472e1e788c090c3f22d4b884..850caf6a583f5591efe192c89e917876dc0ec526 100644
+--- a/testsuite/gtk/constraint-layout.c
++++ b/testsuite/gtk/constraint-layout.c
+@@ -118,6 +118,95 @@ test_weak_inequality (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++add_edges (GtkLayoutManager    *layout,
++           GtkConstraintTarget *target)
++{
++  const GtkConstraintAttribute edges[] = {
++    GTK_CONSTRAINT_ATTRIBUTE_START,
++    GTK_CONSTRAINT_ATTRIBUTE_END,
++    GTK_CONSTRAINT_ATTRIBUTE_TOP,
++    GTK_CONSTRAINT_ATTRIBUTE_BOTTOM
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (edges); i++)
++    gtk_constraint_layout_add_constraint (GTK_CONSTRAINT_LAYOUT (layout),
++                                          gtk_constraint_new (target, edges[i],
++                                                              GTK_CONSTRAINT_RELATION_EQ,
++                                                              NULL, edges[i],
++                                                              1, 0,
++                                                              GTK_CONSTRAINT_STRENGTH_REQUIRED));
++}
++
++static void
++assert_size (GtkWidget      *widget,
++             GtkOrientation  orientation,
++             int             expected_minimum,
++             int             expected_natural)
++{
++  int minimum, natural;
++
++  gtk_widget_measure (widget, orientation, -1, &minimum, &natural, NULL, NULL);
++  g_assert_cmpint (minimum, ==, expected_minimum);
++  g_assert_cmpint (natural, ==, expected_natural);
++}
++
++static void
++test_natural_size (void)
++{
++  const int sizes[][2] = { { 900, 500 }, { 200, 200 }, { 900, 500 } };
++  GtkWidget *window, *box, *child;
++  GtkLayoutManager *layout;
++  GtkRequisition minimum, natural;
++
++  window = create_window (&layout, &box);
++  child = gtk_label_new ("A label with a long text");
++  gtk_label_set_ellipsize (GTK_LABEL (child), PANGO_ELLIPSIZE_END);
++  gtk_box_append (GTK_BOX (box), child);
++  add_edges (layout, GTK_CONSTRAINT_TARGET (child));
++
++  gtk_widget_get_preferred_size (child, &minimum, &natural);
++  g_assert_cmpint (natural.width, >, minimum.width);
++
++  for (gsize i = 0; i < G_N_ELEMENTS (sizes); i++)
++    {
++      assert_size (box, GTK_ORIENTATION_HORIZONTAL, minimum.width, natural.width);
++      assert_size (box, GTK_ORIENTATION_VERTICAL, minimum.height, natural.height);
++
++      gtk_widget_allocate (box, sizes[i][0], sizes[i][1], -1, NULL);
++      g_assert_cmpint (gtk_widget_get_width (child), ==, sizes[i][0]);
++      gtk_widget_queue_resize (child);
++    }
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_guide_natural_size (void)
++{
++  GtkWidget *window, *box;
++  GtkLayoutManager *layout;
++  GtkConstraintGuide *guide;
++
++  window = create_window (&layout, &box);
++  guide = gtk_constraint_guide_new ();
++  gtk_constraint_guide_set_min_size (guide, 10, 20);
++  gtk_constraint_guide_set_nat_size (guide, 100, 200);
++  gtk_constraint_layout_add_guide (GTK_CONSTRAINT_LAYOUT (layout), guide);
++  add_edges (layout, GTK_CONSTRAINT_TARGET (guide));
++
++  for (int i = 0; i < 3; i++)
++    {
++      assert_size (box, GTK_ORIENTATION_HORIZONTAL, 10, 100);
++      assert_size (box, GTK_ORIENTATION_VERTICAL, 20, 200);
++
++      gtk_widget_allocate (box, 900, 500, -1, NULL);
++      gtk_widget_queue_resize (box);
++    }
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -125,6 +214,8 @@ main (int argc, char *argv[])
+ 
+   g_test_add_func ("/constraint-layout/shrink", test_shrink);
+   g_test_add_func ("/constraint-layout/weak-inequality", test_weak_inequality);
++  g_test_add_func ("/constraint-layout/natural-size", test_natural_size);
++  g_test_add_func ("/constraint-layout/guide-natural-size", test_guide_natural_size);
+ 
+   return g_test_run ();
+ }

@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:38:05 +0100
+Subject: [PATCH] checkbutton: Let Tab pass a button that isn't focusable
+
+A check button reported that it took the focus even when it couldn't.
+Tab and Shift+Tab stayed in front of a check button whose focusable
+property is off, and never reached the widgets behind it.
+
+Report whether the button got the focus.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3692
+Packet: gtk-checkbutton-unfocusable
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcheckbutton.c b/gtk/gtkcheckbutton.c
+index c2af5e33b0345430fb002b6eca54a8650409aba7..bb66159f918b5bc515f0892938bd80e8388a1e14 100644
+--- a/gtk/gtkcheckbutton.c
++++ b/gtk/gtkcheckbutton.c
+@@ -584,8 +584,7 @@ gtk_check_button_focus (GtkWidget         *widget,
+       if (active_button && active_button != self)
+         return FALSE;
+ 
+-      gtk_widget_grab_focus (widget);
+-      return TRUE;
++      return gtk_widget_grab_focus (widget);
+     }
+ }
+ 
+diff --git a/testsuite/gtk/focus-chain/unfocusable.tab b/testsuite/gtk/focus-chain/unfocusable.tab
+new file mode 100644
+index 0000000000000000000000000000000000000000..22722891b5333a0eab3ca90519729059d012c71a
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/unfocusable.tab
+@@ -0,0 +1,3 @@
++before
++after
++WRAP
+diff --git a/testsuite/gtk/focus-chain/unfocusable.tab-backward b/testsuite/gtk/focus-chain/unfocusable.tab-backward
+new file mode 100644
+index 0000000000000000000000000000000000000000..fec3e7648ec062f2d165951a7351bded0a90ad6a
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/unfocusable.tab-backward
+@@ -0,0 +1,3 @@
++after
++before
++WRAP
+diff --git a/testsuite/gtk/focus-chain/unfocusable.ui b/testsuite/gtk/focus-chain/unfocusable.ui
+new file mode 100644
+index 0000000000000000000000000000000000000000..1e1ea7e3ed036983cacb69bcd617a8d3dfce7565
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/unfocusable.ui
+@@ -0,0 +1,24 @@
++<interface>
++  <object class="GtkWindow" id="window">
++    <property name="child">
++      <object class="GtkBox">
++        <property name="orientation">vertical</property>
++        <child>
++          <object class="GtkButton">
++            <property name="name">before</property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkCheckButton">
++            <property name="focusable">0</property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkButton">
++            <property name="name">after</property>
++          </object>
++        </child>
++      </object>
++    </property>
++  </object>
++</interface>
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index b3609d13c54881f6561bafa2274a113548f3ba62..59d0d915737a6513862550d1c6448b4fdd2a165a 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -270,6 +270,8 @@ focus_chain_tests = [
+   [ 'listbox', 'down' ],
+   [ 'listview-headers', 'tab' ],
+   [ 'listview-headers', 'tab-backward' ],
++  [ 'unfocusable', 'tab' ],
++  [ 'unfocusable', 'tab-backward' ],
+   [ 'widget-factory', 'tab' ],
+   [ 'widget-factory', 'tab-backward' ],
+   # flaky

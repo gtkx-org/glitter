@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:40:21 +0100
+Subject: [PATCH] paned: Give the end child its size at the minimum size
+
+When the end child must not shrink, the position left one pixel for the
+start child, which the minimum size of the paned does not include. A
+paned that was measured at its minimum size gave the end child less
+than it needs, and GTK logged a warning.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3908
+Packet: gtk-paned-minimum-size
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpaned.c b/gtk/gtkpaned.c
+index 0860f174dfcc75618c43699d63699e13eb702748..ee1162e7d04f9d0aafca1eb686d9ca9ff5e6aa27 100644
+--- a/gtk/gtkpaned.c
++++ b/gtk/gtkpaned.c
+@@ -1133,7 +1133,7 @@ gtk_paned_compute_position (GtkPaned *paned,
+ 
+   max = allocation;
+   if (!paned->shrink_end_child)
+-    max = MAX (1, max - end_child_req);
++    max = MAX (0, max - end_child_req);
+   max = MAX (min, max);
+ 
+   if (!paned->position_set)
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 6fc3efb2599b7b7ef84e4ec52ffc1f6b7e175518..ae5a6a8713efc0ea84cbc685ba33af82e7a30e1c 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -74,6 +74,7 @@ tests = [
+   { 'name': 'no-gtk-init' },
+   { 'name': 'object' },
+   { 'name': 'objects-finalize' },
++  { 'name': 'paned' },
+   { 'name': 'papersize' },
+   #{ 'name': 'popover' },
+   { 'name': 'recentmanager' },
+diff --git a/testsuite/gtk/paned.c b/testsuite/gtk/paned.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..b278eca175cea8702ec613d5fb7d6d80bfce702a
+--- /dev/null
++++ b/testsuite/gtk/paned.c
+@@ -0,0 +1,74 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <gtk/gtk.h>
++
++/* A paned can be measured and allocated at its own minimum size */
++static void
++test_minimum_size (gconstpointer data)
++{
++  GtkOrientation orientation = GPOINTER_TO_INT (data);
++  gboolean horizontal = orientation == GTK_ORIENTATION_HORIZONTAL;
++
++  for (int start_size = 0; start_size <= 50; start_size += 50)
++    {
++      for (int shrink_start = 0; shrink_start <= 1; shrink_start++)
++        {
++          GtkWidget *paned = gtk_paned_new (orientation);
++          GtkWidget *start = gtk_drawing_area_new ();
++          GtkWidget *end = gtk_label_new ("one two three four");
++          graphene_rect_t bounds;
++          int minimum, minimum_for_size;
++
++          gtk_label_set_wrap (GTK_LABEL (end), TRUE);
++          gtk_widget_set_size_request (start, start_size, start_size);
++          gtk_widget_set_size_request (end, 300, 300);
++          gtk_paned_set_start_child (GTK_PANED (paned), start);
++          gtk_paned_set_end_child (GTK_PANED (paned), end);
++          gtk_paned_set_shrink_start_child (GTK_PANED (paned), shrink_start);
++          gtk_paned_set_shrink_end_child (GTK_PANED (paned), FALSE);
++          gtk_paned_set_position (GTK_PANED (paned), 560);
++          g_object_ref_sink (paned);
++
++          gtk_widget_measure (paned, orientation, -1, &minimum, NULL, NULL, NULL);
++          gtk_widget_measure (paned, horizontal ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL,
++                              minimum, &minimum_for_size, NULL, NULL, NULL);
++
++          gtk_widget_size_allocate (paned,
++                                    &(GtkAllocation) {
++                                      0, 0,
++                                      horizontal ? minimum : minimum_for_size,
++                                      horizontal ? minimum_for_size : minimum
++                                    }, -1);
++          g_assert_true (gtk_widget_compute_bounds (end, paned, &bounds));
++          g_assert_cmpfloat (horizontal
++                             ? bounds.origin.x + bounds.size.width
++                             : bounds.origin.y + bounds.size.height, ==, minimum);
++
++          g_object_unref (paned);
++        }
++    }
++}
++
++int
++main (int argc, char **argv)
++{
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_data_func ("/paned/minimum-size/horizontal", GINT_TO_POINTER (GTK_ORIENTATION_HORIZONTAL), test_minimum_size);
++  g_test_add_data_func ("/paned/minimum-size/vertical", GINT_TO_POINTER (GTK_ORIENTATION_VERTICAL), test_minimum_size);
++
++  return g_test_run ();
++}

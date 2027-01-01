@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:47:18 +0100
+Subject: [PATCH] constraintexpression: Allow small coefficients
+
+When a constraint replaces a variable of another one, their factors are
+multiplied, so two shares of 0.03 leave a coefficient of 0.0009. In
+builds with assertions, the solver aborted the app when it had to solve
+a constraint for a variable with such a coefficient, as it can when a
+layout gets its size or a constraint is removed.
+
+It divides by the coefficient, so only refuse zero.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4117
+Packet: gtk-constraint-small-coefficient
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkconstraintexpression.c b/gtk/gtkconstraintexpression.c
+index 8d954d45d243dd2279643bd26726f20be96f0255..b9e25646446f797db39a021bda208b64c506950a 100644
+--- a/gtk/gtkconstraintexpression.c
++++ b/gtk/gtkconstraintexpression.c
+@@ -1271,7 +1271,7 @@ gtk_constraint_expression_new_subject (GtkConstraintExpression *expression,
+ 
+   term = g_hash_table_lookup (expression->terms, subject);
+   g_assert (term != NULL);
+-  g_assert (!G_APPROX_VALUE (term->coefficient, 0.0, 0.001));
++  g_assert (term->coefficient != 0.0);
+ 
+   reciprocal = 1.0 / term->coefficient;
+ 
+diff --git a/testsuite/gtk/constraint-solver.c b/testsuite/gtk/constraint-solver.c
+index 53f4905d390c700853f89a05999fe98569413ba8..da24829ebfdcfe2acade529aa95b9a0eb0030805 100644
+--- a/testsuite/gtk/constraint-solver.c
++++ b/testsuite/gtk/constraint-solver.c
+@@ -360,6 +360,65 @@ constraint_solver_paper (void)
+   g_object_unref (solver);
+ }
+ 
++static GtkConstraintExpression *
++scale_and_add (GtkConstraintSolver   *solver,
++               GtkConstraintVariable *variable,
++               double                 factor,
++               double                 constant)
++{
++  GtkConstraintExpressionBuilder builder;
++
++  gtk_constraint_expression_builder_init (&builder, solver);
++  gtk_constraint_expression_builder_term (&builder, variable);
++  gtk_constraint_expression_builder_multiply_by (&builder);
++  gtk_constraint_expression_builder_constant (&builder, factor);
++  gtk_constraint_expression_builder_plus (&builder);
++  gtk_constraint_expression_builder_constant (&builder, constant);
++
++  return gtk_constraint_expression_builder_finish (&builder);
++}
++
++static void
++constraint_solver_small_coefficient (void)
++{
++  GtkConstraintSolver *solver = gtk_constraint_solver_new ();
++
++  GtkConstraintVariable *x = gtk_constraint_solver_create_variable (solver, NULL, "x", 0.0);
++  GtkConstraintVariable *y = gtk_constraint_solver_create_variable (solver, NULL, "y", 0.0);
++  GtkConstraintVariable *z = gtk_constraint_solver_create_variable (solver, NULL, "z", 0.0);
++  GtkConstraintRef *refs[3];
++
++  refs[0] = gtk_constraint_solver_add_constraint (solver,
++                                                  x, GTK_CONSTRAINT_RELATION_GE,
++                                                  scale_and_add (solver, y, 0.03, 10.0),
++                                                  GTK_CONSTRAINT_STRENGTH_REQUIRED);
++  refs[1] = gtk_constraint_solver_add_constraint (solver,
++                                                  y, GTK_CONSTRAINT_RELATION_LE,
++                                                  scale_and_add (solver, z, 0.03, 10.0),
++                                                  GTK_CONSTRAINT_STRENGTH_REQUIRED);
++  refs[2] = gtk_constraint_solver_add_constraint (solver,
++                                                  z, GTK_CONSTRAINT_RELATION_EQ,
++                                                  scale_and_add (solver, x, 0.5, 0.0),
++                                                  GTK_CONSTRAINT_STRENGTH_MEDIUM);
++
++  double x_value = gtk_constraint_variable_get_value (x);
++  double y_value = gtk_constraint_variable_get_value (y);
++  double z_value = gtk_constraint_variable_get_value (z);
++
++  g_assert_cmpfloat (x_value, >=, 0.03 * y_value + 10.0 - 0.001);
++  g_assert_cmpfloat (y_value, <=, 0.03 * z_value + 10.0 + 0.001);
++  g_assert_cmpfloat_with_epsilon (z_value, 0.5 * x_value, 0.001);
++
++  for (int i = G_N_ELEMENTS (refs) - 1; i >= 0; i--)
++    gtk_constraint_solver_remove_constraint (solver, refs[i]);
++
++  gtk_constraint_variable_unref (x);
++  gtk_constraint_variable_unref (y);
++  gtk_constraint_variable_unref (z);
++
++  g_object_unref (solver);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -376,6 +435,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/constraint-solver/cassowary", constraint_solver_cassowary);
+   g_test_add_func ("/constraint-solver/edit/required", constraint_solver_edit_var_required);
+   g_test_add_func ("/constraint-solver/edit/suggest", constraint_solver_edit_var_suggest);
++  g_test_add_func ("/constraint-solver/small-coefficient", constraint_solver_small_coefficient);
+ 
+   return g_test_run ();
+ }

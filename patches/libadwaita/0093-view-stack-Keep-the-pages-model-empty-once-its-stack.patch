@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 04:24:08 +0100
+Subject: [PATCH] view-stack: Keep the pages model empty once its stack is gone
+
+Without its stack, the model from adw_view_stack_get_pages() has no items and
+no selected page, as the one of GtkStack.
+
+Test included.
+
+Packet: adw-view-stack-pages-without-stack
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-view-stack.c b/src/adw-view-stack.c
+index 26a562fb6c5f9a985f4e5e45bee6fe5d5660593e..cece9aaa2461937a0787b9cae3af63dd79324cb5 100644
+--- a/src/adw-view-stack.c
++++ b/src/adw-view-stack.c
+@@ -584,6 +584,9 @@ adw_view_stack_pages_get_n_items (GListModel *model)
+ {
+   AdwViewStackPages *self = ADW_VIEW_STACK_PAGES (model);
+ 
++  if (self->stack == NULL)
++    return 0;
++
+   return self->stack->children->len;
+ }
+ 
+@@ -594,7 +597,7 @@ adw_view_stack_pages_get_item (GListModel *model,
+   AdwViewStackPages *self = ADW_VIEW_STACK_PAGES (model);
+   AdwViewStackPage *page;
+ 
+-  if (position >= self->stack->children->len)
++  if (position >= adw_view_stack_pages_get_n_items (model))
+     return NULL;
+ 
+   page = g_ptr_array_index (self->stack->children, position);
+@@ -617,11 +620,12 @@ adw_view_stack_pages_get_section (GtkSectionModel *model,
+                                   guint           *out_end)
+ {
+   AdwViewStackPages *self = ADW_VIEW_STACK_PAGES (model);
++  guint n_items = adw_view_stack_pages_get_n_items (G_LIST_MODEL (model));
+   guint start, end;
+ 
+-  if (position >= self->stack->children->len) {
++  if (position >= n_items) {
+     if (out_start)
+-      *out_start = self->stack->children->len;
++      *out_start = n_items;
+     if (out_end)
+       *out_end = G_MAXUINT;
+ 
+@@ -637,7 +641,7 @@ adw_view_stack_pages_get_section (GtkSectionModel *model,
+       break;
+   }
+ 
+-  for (end = position + 1; end <= self->stack->children->len; end++) {
++  for (end = position + 1; end <= n_items; end++) {
+     AdwViewStackPage *page = g_ptr_array_index (self->stack->children, end - 1);
+ 
+     if (adw_view_stack_page_get_starts_section (page))
+@@ -663,7 +667,7 @@ adw_view_stack_pages_is_selected (GtkSelectionModel *model,
+   AdwViewStackPages *self = ADW_VIEW_STACK_PAGES (model);
+   AdwViewStackPage *page;
+ 
+-  if (position >= self->stack->children->len)
++  if (position >= adw_view_stack_pages_get_n_items (G_LIST_MODEL (model)))
+     return FALSE;
+ 
+   page = g_ptr_array_index (self->stack->children, position);
+@@ -679,7 +683,7 @@ adw_view_stack_pages_select_item (GtkSelectionModel *model,
+   AdwViewStackPages *self = ADW_VIEW_STACK_PAGES (model);
+   AdwViewStackPage *page;
+ 
+-  if (position >= self->stack->children->len)
++  if (position >= adw_view_stack_pages_get_n_items (G_LIST_MODEL (model)))
+     return FALSE;
+ 
+   page = g_ptr_array_index (self->stack->children, position);
+@@ -803,6 +807,16 @@ adw_view_stack_pages_set_property (GObject      *object,
+   }
+ }
+ 
++static void
++adw_view_stack_pages_finalize (GObject *object)
++{
++  AdwViewStackPages *self = ADW_VIEW_STACK_PAGES (object);
++
++  g_clear_weak_pointer (&self->stack);
++
++  G_OBJECT_CLASS (adw_view_stack_pages_parent_class)->finalize (object);
++}
++
+ static void
+ adw_view_stack_pages_init (AdwViewStackPages *pages)
+ {
+@@ -813,6 +827,7 @@ adw_view_stack_pages_class_init (AdwViewStackPagesClass *class)
+ {
+   GObjectClass *object_class = G_OBJECT_CLASS (class);
+ 
++  object_class->finalize = adw_view_stack_pages_finalize;
+   object_class->get_property = adw_view_stack_pages_get_property;
+   object_class->set_property = adw_view_stack_pages_set_property;
+ 
+@@ -866,7 +881,7 @@ adw_view_stack_pages_new (AdwViewStack *stack)
+   AdwViewStackPages *pages;
+ 
+   pages = g_object_new (ADW_TYPE_VIEW_STACK_PAGES, NULL);
+-  pages->stack = stack;
++  g_set_weak_pointer (&pages->stack, stack);
+ 
+   return pages;
+ }
+diff --git a/tests/test-view-stack.c b/tests/test-view-stack.c
+index 20f0b3516661fa43688c4e9aa4b8bfad60f4fe52..0b0036547c53b75f7adb84a373a1c86045c92897 100644
+--- a/tests/test-view-stack.c
++++ b/tests/test-view-stack.c
+@@ -75,6 +75,32 @@ test_adw_view_stack_dispose_pages (void)
+   g_assert_finalize_object (pages);
+ }
+ 
++static void
++test_adw_view_stack_pages_without_stack (void)
++{
++  AdwViewStack *stack = g_object_ref_sink (ADW_VIEW_STACK (adw_view_stack_new ()));
++  GtkSelectionModel *pages = adw_view_stack_get_pages (stack);
++  guint start, end;
++
++  adw_view_stack_add (stack, gtk_button_new ());
++  adw_view_stack_add (stack, gtk_button_new ());
++  g_assert_cmpuint (g_list_model_get_n_items (G_LIST_MODEL (pages)), ==, 2);
++
++  g_assert_finalize_object (stack);
++
++  g_assert_cmpuint (g_list_model_get_n_items (G_LIST_MODEL (pages)), ==, 0);
++  g_assert_null (g_list_model_get_item (G_LIST_MODEL (pages), 0));
++  g_assert_false (gtk_selection_model_is_selected (pages, 0));
++  g_assert_false (gtk_selection_model_select_item (pages, 0, TRUE));
++  g_assert_null (adw_view_stack_pages_get_selected_page (ADW_VIEW_STACK_PAGES (pages)));
++
++  gtk_section_model_get_section (GTK_SECTION_MODEL (pages), 0, &start, &end);
++  g_assert_cmpuint (start, ==, 0);
++  g_assert_cmpuint (end, ==, G_MAXUINT);
++
++  g_assert_finalize_object (pages);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -86,6 +112,7 @@ main (int   argc,
+   g_test_add_data_func ("/Adwaita/ViewStack/remove_previous_transition", GINT_TO_POINTER (TRUE), test_adw_view_stack_remove_previous);
+   g_test_add_func ("/Adwaita/ViewStack/accessible_title", test_adw_view_stack_accessible_title);
+   g_test_add_func ("/Adwaita/ViewStack/dispose_pages", test_adw_view_stack_dispose_pages);
++  g_test_add_func ("/Adwaita/ViewStack/pages_without_stack", test_adw_view_stack_pages_without_stack);
+ 
+   return g_test_run ();
+ }

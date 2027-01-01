@@ -1,0 +1,317 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:44:13 +0100
+Subject: [PATCH] label: Let a touch on a link become a scroll
+
+A label with a link took every touch as soon as it began, so a swipe
+that started on the label did not scroll. A swipe from the link opened
+it, and a swipe from the text beside it selected the row of a list view
+that the label was in.
+
+Leave touches beside a link alone. Take a touch on a link when the
+finger lifts from the link.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3463
+Packet: gtk-label-link-touch
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8671
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklabel.c b/gtk/gtklabel.c
+index 34583997c29a5035f07f758d3f4a96d2dfe1e03e..8629ea565c2d97a4a94a60a1fad0bad769c6e488 100644
+--- a/gtk/gtklabel.c
++++ b/gtk/gtklabel.c
+@@ -4642,12 +4642,11 @@ gtk_label_click_gesture_pressed (GtkGestureClick *gesture,
+   event = gtk_gesture_get_last_event (GTK_GESTURE (gesture), sequence);
+   gtk_label_update_active_link (widget, widget_x, widget_y);
+ 
+-  gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+-
+   if (info->active_link)
+     {
+       if (gdk_event_triggers_context_menu (event))
+         {
++          gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+           info->link_clicked = TRUE;
+           update_link_state (self);
+           gtk_label_do_popup (self, widget_x, widget_y);
+@@ -4659,7 +4658,14 @@ gtk_label_click_gesture_pressed (GtkGestureClick *gesture,
+           update_link_state (self);
+           gtk_widget_queue_draw (widget);
+           if (!info->selectable)
+-            return;
++            {
++              /* A touch can still become a scroll. It is claimed when
++               * the finger lifts.
++               */
++              if (sequence == NULL)
++                gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
++              return;
++            }
+         }
+     }
+ 
+@@ -4669,6 +4675,8 @@ gtk_label_click_gesture_pressed (GtkGestureClick *gesture,
+       return;
+     }
+ 
++  gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
++
+   info->in_drag = FALSE;
+   info->select_words = FALSE;
+ 
+@@ -4720,6 +4728,15 @@ gtk_label_click_gesture_released (GtkGestureClick *gesture,
+   if (!gtk_gesture_handles_sequence (GTK_GESTURE (gesture), sequence))
+     return;
+ 
++  if (sequence != NULL)
++    {
++      /* No motion events come with a touch */
++      gtk_label_update_active_link (GTK_WIDGET (self), x, y);
++
++      if (info->link_clicked)
++        gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
++    }
++
+   if (n_press != 1)
+     return;
+ 
+@@ -4767,6 +4784,21 @@ get_selection_paintable (GtkLabel *self)
+   return NULL;
+ }
+ 
++static void
++gtk_label_click_gesture_cancel (GtkGestureClick  *gesture,
++                                GdkEventSequence *sequence,
++                                GtkLabel         *self)
++{
++  GtkLabelSelectionInfo *info = self->select_info;
++
++  if (info == NULL || !info->link_clicked)
++    return;
++
++  info->link_clicked = FALSE;
++  update_link_state (self);
++  gtk_widget_queue_draw (GTK_WIDGET (self));
++}
++
+ static void
+ gtk_label_drag_gesture_begin (GtkGestureDrag *gesture,
+                               double          start_x,
+@@ -5179,6 +5211,8 @@ gtk_label_ensure_select_info (GtkLabel *self)
+                         G_CALLBACK (gtk_label_click_gesture_pressed), self);
+       g_signal_connect (self->select_info->click_gesture, "released",
+                         G_CALLBACK (gtk_label_click_gesture_released), self);
++      g_signal_connect (self->select_info->click_gesture, "cancel",
++                        G_CALLBACK (gtk_label_click_gesture_cancel), self);
+       gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (self->select_info->click_gesture), 0);
+       gtk_gesture_single_set_exclusive (GTK_GESTURE_SINGLE (self->select_info->click_gesture), TRUE);
+       gtk_widget_add_controller (GTK_WIDGET (self), GTK_EVENT_CONTROLLER (self->select_info->click_gesture));
+diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
+index 651ed7609478ec5f534ee84219c35369fc7f6065..605229de71f31d311d6a6af441533feb457e0c39 100644
+--- a/testsuite/gtk/gestures.c
++++ b/testsuite/gtk/gestures.c
+@@ -2546,6 +2546,191 @@ test_drag_repeated_motion (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++touch_press (GtkWidget *widget,
++             double     x,
++             double     y)
++{
++  double surface_x, surface_y;
++
++  widget_to_surface_coords (widget, x, y, &surface_x, &surface_y);
++  touch_state[0].x = surface_x;
++  touch_state[0].y = surface_y;
++  point_press (&touch_state[0], GTK_WIDGET (gtk_widget_get_root (widget)), 1);
++}
++
++/* Moves the finger up in steps, as it does on a touchscreen */
++static void
++touch_swipe (double distance)
++{
++  double y = touch_state[0].y;
++
++  for (guint i = 1; i <= 10; i++)
++    point_update (&touch_state[0], touch_state[0].widget, touch_state[0].x, y - i * distance / 10);
++}
++
++static void
++get_offset_in_label (GtkWidget *label,
++                     int        index,
++                     double    *x,
++                     double    *y)
++{
++  PangoRectangle rect;
++  int layout_x, layout_y;
++
++  pango_layout_index_to_pos (gtk_label_get_layout (GTK_LABEL (label)), index, &rect);
++  gtk_label_get_layout_offsets (GTK_LABEL (label), &layout_x, &layout_y);
++  *x = layout_x + pango_units_to_double (rect.x + rect.width / 2);
++  *y = layout_y + pango_units_to_double (rect.y + rect.height / 2);
++}
++
++static gboolean
++count_activate_link (GtkLabel   *label,
++                     const char *uri,
++                     guint      *n_activated)
++{
++  (*n_activated)++;
++
++  return TRUE;
++}
++
++static void
++count_activate_row (GtkListView *view,
++                    guint        position,
++                    guint       *n_activated)
++{
++  (*n_activated)++;
++}
++
++static void
++setup_link_row (GtkSignalListItemFactory *factory,
++                GtkListItem              *item,
++                guint                    *n_activated)
++{
++  GtkWidget *label = gtk_label_new (NULL);
++
++  gtk_label_set_markup (GTK_LABEL (label), "Text and <a href=\"https://example.com\">a link</a>");
++  gtk_label_set_xalign (GTK_LABEL (label), 0);
++  gtk_widget_set_size_request (label, -1, 60);
++  g_signal_connect (label, "activate-link", G_CALLBACK (count_activate_link), n_activated);
++  gtk_list_item_set_child (item, label);
++}
++
++static GtkWidget *
++find_child (GtkWidget  *widget,
++            const char *css_name)
++{
++  if (g_str_equal (gtk_widget_get_css_name (widget), css_name))
++    return widget;
++
++  for (GtkWidget *child = gtk_widget_get_first_child (widget); child; child = gtk_widget_get_next_sibling (child))
++    {
++      GtkWidget *found = find_child (child, css_name);
++
++      if (found)
++        return found;
++    }
++
++  return NULL;
++}
++
++/* A swipe that starts on a label with a link scrolls. Only a tap opens the link */
++static void
++test_touch_label_with_link (gconstpointer data)
++{
++  gboolean on_link = GPOINTER_TO_INT (data);
++  GtkWidget *window, *scrolled_window, *view, *label;
++  GtkStringList *list;
++  GtkListItemFactory *factory;
++  GtkAdjustment *adjustment;
++  guint n_links = 0, n_rows = 0;
++  double x, y;
++
++  list = gtk_string_list_new (NULL);
++  for (guint i = 0; i < 40; i++)
++    gtk_string_list_append (list, "");
++
++  factory = gtk_signal_list_item_factory_new ();
++  g_signal_connect (factory, "setup", G_CALLBACK (setup_link_row), &n_links);
++  view = gtk_list_view_new (GTK_SELECTION_MODEL (gtk_single_selection_new (G_LIST_MODEL (list))), factory);
++  gtk_list_view_set_single_click_activate (GTK_LIST_VIEW (view), TRUE);
++  g_signal_connect (view, "activate", G_CALLBACK (count_activate_row), &n_rows);
++  scrolled_window = gtk_scrolled_window_new ();
++  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scrolled_window), view);
++  adjustment = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (scrolled_window));
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 300, 300);
++  gtk_window_set_child (GTK_WINDOW (window), scrolled_window);
++  show_toplevel (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  label = find_child (view, "label");
++  get_offset_in_label (label, on_link ? strlen ("Text and a") : 0, &x, &y);
++
++  touch_press (label, x, y);
++  point_release (&touch_state[0], 1);
++  g_assert_cmpuint (n_links, ==, on_link ? 1 : 0);
++  g_assert_cmpuint (n_rows, ==, on_link ? 0 : 1);
++
++  /* The second tap makes a double click */
++  gtk_list_view_set_single_click_activate (GTK_LIST_VIEW (view), FALSE);
++  n_links = n_rows = 0;
++  touch_press (label, x, y);
++  point_release (&touch_state[0], 1);
++  g_assert_cmpuint (n_links, ==, 0);
++  g_assert_cmpuint (n_rows, ==, on_link ? 0 : 1);
++
++  gtk_list_view_set_single_click_activate (GTK_LIST_VIEW (view), TRUE);
++  n_links = n_rows = 0;
++  touch_press (label, x, y);
++  touch_swipe (40);
++  point_release (&touch_state[0], 1);
++  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), >, 0);
++  g_assert_cmpuint (n_links, ==, 0);
++  g_assert_cmpuint (n_rows, ==, 0);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++/* A finger that leaves the link does not open it, also where nothing scrolls */
++static void
++test_touch_leaves_link (void)
++{
++  GtkWidget *window, *label;
++  guint n_links = 0;
++  double x, y;
++
++  label = gtk_label_new (NULL);
++  gtk_label_set_markup (GTK_LABEL (label), "<a href=\"https://example.com\">a link</a>");
++  g_signal_connect (label, "activate-link", G_CALLBACK (count_activate_link), &n_links);
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 300, 300);
++  gtk_window_set_child (GTK_WINDOW (window), label);
++  show_toplevel (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++  get_offset_in_label (label, 2, &x, &y);
++
++  touch_press (label, x, y);
++  touch_swipe (40);
++  point_release (&touch_state[0], 1);
++  g_assert_cmpuint (n_links, ==, 0);
++
++  touch_press (label, x, y);
++  point_release (&touch_state[0], 1);
++  g_assert_cmpuint (n_links, ==, 1);
++
++  /* A click elsewhere on the link is not a double click */
++  get_offset_in_label (label, 5, &x, &y);
++  widget_to_surface_coords (label, x, y, &x, &y);
++  point_update (&mouse_state, window, x, y);
++  point_press (&mouse_state, window, 1);
++  g_assert_cmpuint (n_links, ==, 1);
++  point_release (&mouse_state, 1);
++  g_assert_cmpuint (n_links, ==, 2);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -2577,6 +2762,9 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/gestures/drag/repeated-motion/paned/horizontal", GINT_TO_POINTER (2 | GTK_ORIENTATION_HORIZONTAL), test_drag_repeated_motion);
+   g_test_add_data_func ("/gestures/drag/repeated-motion/paned/vertical", GINT_TO_POINTER (2 | GTK_ORIENTATION_VERTICAL), test_drag_repeated_motion);
+   g_test_add_func ("/gestures/press-in-text-view", test_press_in_text_view);
++  g_test_add_data_func ("/gestures/touch/label-with-link/on-link", GINT_TO_POINTER (TRUE), test_touch_label_with_link);
++  g_test_add_data_func ("/gestures/touch/label-with-link/beside-link", GINT_TO_POINTER (FALSE), test_touch_label_with_link);
++  g_test_add_func ("/gestures/touch/leaves-link", test_touch_leaves_link);
+   g_test_add_func ("/gestures/pad/dial", test_pad_dial);
+   g_test_add_func ("/gestures/stylus/buttons", test_stylus_buttons);
+   g_test_add_data_func ("/gestures/stylus/mouse/any-button", GUINT_TO_POINTER (0), test_stylus_mouse);

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:37:18 +0100
+Subject: [PATCH] gesture: Mark the sequence of the state functions nullable
+
+gtk_gesture_get_sequence_state() and gtk_gesture_set_sequence_state()
+accept NULL, which is the sequence of a pointer, as the other functions
+of GtkGesture do. Mark the argument nullable, so that introspection
+consumers can ask whether a gesture has claimed the pointer.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3570
+Packet: gtk-gesture-sequence-state-nullable
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkgesture.c b/gtk/gtkgesture.c
+index d35257c47ec8770f3d7416c6c330c59546d6292d..3fe83c83ebe1a8a8514602505fa9b342fd4e41f8 100644
+--- a/gtk/gtkgesture.c
++++ b/gtk/gtkgesture.c
+@@ -965,7 +965,7 @@ gtk_gesture_get_device (GtkGesture *gesture)
+ /**
+  * gtk_gesture_get_sequence_state:
+  * @gesture: a `GtkGesture`
+- * @sequence: a `GdkEventSequence`
++ * @sequence: (nullable): a `GdkEventSequence`
+  *
+  * Returns the @sequence state, as seen by @gesture.
+  *
+@@ -993,7 +993,7 @@ gtk_gesture_get_sequence_state (GtkGesture       *gesture,
+ /**
+  * gtk_gesture_set_sequence_state:
+  * @gesture: a `GtkGesture`
+- * @sequence: a `GdkEventSequence`
++ * @sequence: (nullable): a `GdkEventSequence`
+  * @state: the sequence state
+  *
+  * Sets the state of @sequence in @gesture.

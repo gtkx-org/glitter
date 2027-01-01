@@ -1,0 +1,233 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:39:14 +0100
+Subject: [PATCH] ft: Check the variations of the font that is asked about
+
+Scaled fonts of one variable font share a FreeType face, which keeps the
+variations of the font that used it last. _cairo_ft_is_synthetic() read the
+face as it was. After smaller regular text, a bold heading passed for the
+default weight, so a PDF got the font file as it is and the heading was not
+bold.
+
+Apply the variations of the font before looking at the face, as cairo does
+before it loads a glyph.
+
+Test included.
+
+Bug: https://gitlab.freedesktop.org/cairo/cairo/-/issues/855
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3544
+Packet: cairo-variable-font-synthetic
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/cairo-ft-font.c b/src/cairo-ft-font.c
+index b5d08ee1b393f7e14f95aa2cbc020ec745b50b5d..eba917d1c552e3865902dddd056c71d579c5d492 100644
+--- a/src/cairo-ft-font.c
++++ b/src/cairo-ft-font.c
+@@ -3606,6 +3606,8 @@ _cairo_ft_is_synthetic (void	        *abstract_font,
+     if (!face)
+ 	return _cairo_error (CAIRO_STATUS_NO_MEMORY);
+ 
++    cairo_ft_apply_variations (face, scaled_font);
++
+     if (face->face_flags & FT_FACE_FLAG_MULTIPLE_MASTERS) {
+ 	FT_MM_Var *mm_var = NULL;
+ 	FT_Fixed *coords = NULL;
+diff --git a/test/meson.build b/test/meson.build
+index 786ac2a849f737cff6932719e29fd38b42069f61..8d41620f08b4d0a971dcde5803c904baf8ea32fe 100644
+--- a/test/meson.build
++++ b/test/meson.build
+@@ -434,6 +434,10 @@ test_ft_font_sources = [
+   'ft-variable-font.c',
+ ]
+ 
++test_ft_pdf_sources = [
++  'pdf-variable-font.c',
++]
++
+ test_ft_svg_font_sources = [
+   'ft-svg-color-font.c',
+ ]
+@@ -550,6 +554,9 @@ endif
+ 
+ if feature_conf.get('CAIRO_HAS_FT_FONT', 0) == 1 and feature_conf.get('CAIRO_HAS_FC_FONT', 0) == 1
+   test_sources += test_ft_font_sources
++  if feature_conf.get('CAIRO_HAS_PDF_SURFACE', 0) == 1
++    test_sources += test_ft_pdf_sources
++  endif
+   if conf.get('HAVE_FT_SVG_DOCUMENT', 0) == 1
+     test_sources += test_ft_svg_font_sources
+     if conf.get('CAIRO_CAN_TEST_TTX_FONT', 0) == 1
+diff --git a/test/pdf-variable-font.c b/test/pdf-variable-font.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..6244baa65f5d2edb904d36202de215018a794fd7
+--- /dev/null
++++ b/test/pdf-variable-font.c
+@@ -0,0 +1,167 @@
++/*
++ * Copyright © 2027 Eugenio Depalo
++ *
++ * Permission is hereby granted, free of charge, to any person
++ * obtaining a copy of this software and associated documentation
++ * files (the "Software"), to deal in the Software without
++ * restriction, including without limitation the rights to use, copy,
++ * modify, merge, publish, distribute, sublicense, and/or sell copies
++ * of the Software, and to permit persons to whom the Software is
++ * furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be
++ * included in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
++ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
++ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
++ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++ * SOFTWARE.
++ *
++ * Author: Eugenio Depalo <eugeniodepalo@gmail.com>
++ */
++
++/* Test that a PDF with two weights of a variable font embeds the font
++ * file for the default weight, and generated outlines for the other.
++ */
++
++#include "cairo-test.h"
++
++#include <string.h>
++
++#include <cairo-ft.h>
++#include <cairo-pdf.h>
++
++#define WIDTH 200
++#define HEIGHT 100
++#define FONT "Noto Sans"
++
++/* The keys of a TrueType font file and of generated outlines */
++#define TRUETYPE_KEY "/FontFile2 "
++#define OUTLINES_KEY "/FontFile3 "
++
++typedef struct {
++    unsigned char data[65536];
++    size_t length;
++} buffer_t;
++
++static cairo_status_t
++write_to_buffer (void *closure, const unsigned char *data, unsigned int length)
++{
++    buffer_t *buffer = closure;
++
++    if (length > sizeof (buffer->data) - buffer->length)
++	return CAIRO_STATUS_WRITE_ERROR;
++
++    memcpy (buffer->data + buffer->length, data, length);
++    buffer->length += length;
++
++    return CAIRO_STATUS_SUCCESS;
++}
++
++static int
++count (const buffer_t *buffer, const char *key)
++{
++    size_t key_length = strlen (key);
++    size_t i;
++    int n = 0;
++
++    for (i = 0; i + key_length <= buffer->length; i++) {
++	if (memcmp (buffer->data + i, key, key_length) == 0)
++	    n++;
++    }
++
++    return n;
++}
++
++static void
++set_font (cairo_t *cr, const char *name, double size)
++{
++    FcPattern *pattern = FcNameParse ((const FcChar8 *) name);
++    cairo_font_face_t *font_face = cairo_ft_font_face_create_for_pattern (pattern);
++
++    cairo_set_font_face (cr, font_face);
++    cairo_set_font_size (cr, size);
++
++    cairo_font_face_destroy (font_face);
++    FcPatternDestroy (pattern);
++}
++
++static cairo_bool_t
++has_variable_font (cairo_t *cr)
++{
++    cairo_scaled_font_t *scaled_font = cairo_get_scaled_font (cr);
++    FT_Face face = cairo_ft_scaled_font_lock_face (scaled_font);
++    cairo_bool_t result;
++
++    if (face == NULL)
++	return FALSE;
++
++    result = strcmp (face->family_name, FONT) == 0 && FT_HAS_MULTIPLE_MASTERS (face);
++    cairo_ft_scaled_font_unlock_face (scaled_font);
++
++    return result;
++}
++
++static cairo_test_status_t
++preamble (cairo_test_context_t *ctx)
++{
++    static buffer_t buffer;
++    cairo_surface_t *surface;
++    cairo_t *cr;
++    cairo_status_t status;
++    int n_truetype, n_outlines;
++
++    if (! cairo_test_is_target_enabled (ctx, "pdf"))
++	return CAIRO_TEST_UNTESTED;
++
++    surface = cairo_pdf_surface_create_for_stream (write_to_buffer, &buffer, WIDTH, HEIGHT);
++    /* Later versions compress the objects that have the keys */
++    cairo_pdf_surface_restrict_to_version (surface, CAIRO_PDF_VERSION_1_4);
++    cr = cairo_create (surface);
++
++    set_font (cr, FONT ":variable=true:bold", 18);
++    if (! has_variable_font (cr)) {
++	cairo_test_log (ctx, "Could not find a variable %s font\n", FONT);
++	cairo_destroy (cr);
++	cairo_surface_destroy (surface);
++	return CAIRO_TEST_UNTESTED;
++    }
++
++    cairo_move_to (cr, 10, 40);
++    cairo_show_text (cr, "Heading");
++
++    set_font (cr, FONT ":variable=true:regular", 10);
++    cairo_move_to (cr, 10, 60);
++    cairo_show_text (cr, "Text");
++
++    cairo_destroy (cr);
++    cairo_surface_finish (surface);
++    status = cairo_surface_status (surface);
++    cairo_surface_destroy (surface);
++
++    if (status) {
++	cairo_test_log (ctx, "Failed to write the PDF: %s\n", cairo_status_to_string (status));
++	return CAIRO_TEST_FAILURE;
++    }
++
++    n_truetype = count (&buffer, TRUETYPE_KEY);
++    n_outlines = count (&buffer, OUTLINES_KEY);
++    if (n_truetype != 1 || n_outlines != 1) {
++	cairo_test_log (ctx, "Expected one TrueType font and one with outlines, got %d and %d\n",
++			n_truetype, n_outlines);
++	return CAIRO_TEST_FAILURE;
++    }
++
++    return CAIRO_TEST_SUCCESS;
++}
++
++CAIRO_TEST (pdf_variable_font,
++	    "Test two weights of a variable font in a PDF",
++	    "ft, font, pdf", /* keywords */
++	    NULL, /* requirements */
++	    0, 0,
++	    preamble, NULL)

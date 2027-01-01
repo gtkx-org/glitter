@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:37:18 +0100
+Subject: [PATCH] gesture: Declare the arguments of gtk_gesture_group() in
+ order
+
+gtk_gesture_group() adds its first argument to the group of its second.
+The header named them the other way round, and introspection takes the
+names from there, so the documentation of bindings said the reverse.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3807
+Packet: gtk-gesture-group-arguments
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkgesture.h b/gtk/gtkgesture.h
+index b0965202526e1f1fe0d5fbc7ceaa790020ec4a78..e55ea91fea9052748c702a65028123c0ae85789b 100644
+--- a/gtk/gtkgesture.h
++++ b/gtk/gtkgesture.h
+@@ -89,8 +89,8 @@ GDK_AVAILABLE_IN_ALL
+ gboolean    gtk_gesture_is_recognized        (GtkGesture       *gesture);
+ 
+ GDK_AVAILABLE_IN_ALL
+-void        gtk_gesture_group                (GtkGesture       *group_gesture,
+-                                              GtkGesture       *gesture);
++void        gtk_gesture_group                (GtkGesture       *gesture,
++                                              GtkGesture       *group_gesture);
+ GDK_AVAILABLE_IN_ALL
+ void        gtk_gesture_ungroup              (GtkGesture       *gesture);
+ 

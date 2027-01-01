@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:45:59 +0100
+Subject: [PATCH] wayland: Leave the surface when the first touch ends
+
+The pointer that the first touch emulates kept its surface once the
+finger had lifted, so the widget that was tapped stayed hovered. The
+next touch on the same surface emitted no enter event either, so that
+widget stayed hovered while others were tapped.
+
+Emit a leave event once the first touch has ended and forget the
+surface, as happens when the surface goes away.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3421
+Packet: gdk-wayland-touch-leave
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/wayland/gdkdevice-wayland.c b/gdk/wayland/gdkdevice-wayland.c
+index b98fd29affaac1ae1ddbcfe887a98d1e0da283ef..bd86b6041c619688605836e984132ed1970cc7e5 100644
+--- a/gdk/wayland/gdkdevice-wayland.c
++++ b/gdk/wayland/gdkdevice-wayland.c
+@@ -565,6 +565,7 @@ gdk_wayland_device_unset_touch_grab (GdkDevice        *gdk_device,
+                               seat->logical_touch, seat->touch,
+                               touch, GDK_LEAVE_NOTIFY, GDK_CROSSING_NORMAL,
+                               GDK_CURRENT_TIME);
++      g_clear_object (&gdk_wayland_device_get_pointer (GDK_WAYLAND_DEVICE (seat->logical_touch))->focus);
+     }
+ 
+   event = gdk_touch_event_new (GDK_TOUCH_CANCEL,
+diff --git a/gdk/wayland/gdkseat-wayland.c b/gdk/wayland/gdkseat-wayland.c
+index 1573263d09f22a529c54825b71bfcb513dcce304..7c9a42822d1b23621b248d6a9a73962cc96a31ce 100644
+--- a/gdk/wayland/gdkseat-wayland.c
++++ b/gdk/wayland/gdkseat-wayland.c
+@@ -1718,6 +1718,27 @@ touch_handle_logical_pointer_crossing (GdkWaylandSeat      *seat,
+ /* }}} */
+ /* {{{ Touch listener */
+ 
++/* The pointer that the first touch emulates is nowhere once the finger has
++ * lifted.
++ */
++static void
++touch_handle_logical_pointer_leave (GdkWaylandSeat      *seat,
++                                    GdkWaylandTouchData *touch,
++                                    uint32_t             time)
++{
++  GdkWaylandPointerData *pointer;
++
++  pointer = gdk_wayland_device_get_pointer (GDK_WAYLAND_DEVICE (seat->logical_touch));
++
++  if (!pointer->focus)
++    return;
++
++  emulate_touch_crossing (pointer->focus, NULL,
++                          seat->logical_touch, seat->touch, touch,
++                          GDK_LEAVE_NOTIFY, GDK_CROSSING_NORMAL, time);
++  g_clear_object (&pointer->focus);
++}
++
+ static void
+ touch_handle_down (void              *data,
+                    struct wl_touch   *wl_touch,
+@@ -1804,8 +1825,11 @@ touch_handle_up (void            *data,
+   _gdk_wayland_display_deliver_event (seat->display, event);
+ 
+   if (touch->initial_touch)
+-    gdk_wayland_device_set_emulating_touch (GDK_WAYLAND_DEVICE (seat->logical_touch),
+-                                            NULL);
++    {
++      touch_handle_logical_pointer_leave (seat, touch, time);
++      gdk_wayland_device_set_emulating_touch (GDK_WAYLAND_DEVICE (seat->logical_touch),
++                                              NULL);
++    }
+ 
+   gdk_wayland_seat_remove_touch (seat, id);
+ }
+@@ -1884,6 +1908,10 @@ touch_handle_cancel (void            *data,
+                                    NULL,
+                                    touch->initial_touch);
+       _gdk_wayland_display_deliver_event (seat->display, event);
++
++      if (touch->initial_touch)
++        touch_handle_logical_pointer_leave (seat, touch, GDK_CURRENT_TIME);
++
+       g_hash_table_iter_remove (&iter);
+     }
+ 

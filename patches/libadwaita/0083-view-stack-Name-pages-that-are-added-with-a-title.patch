@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:43:28 +0100
+Subject: [PATCH] view-stack: Name pages that are added with a title
+
+adw_view_stack_add_titled() stored the title without its setter, which also
+sets the accessible label, so a screen reader didn't say which page the focus
+enters.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3530
+Packet: adw-view-stack-page-without-name
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-view-stack.c b/src/adw-view-stack.c
+index 385ea4a507e4f5a1773b1eafc815cfeb3cba920b..7c1ffb858586a5f19f91bc76e4ab3f142e8044b3 100644
+--- a/src/adw-view-stack.c
++++ b/src/adw-view-stack.c
+@@ -1170,7 +1170,7 @@ add_internal (AdwViewStack *self,
+   gtk_accessible_set_accessible_parent (GTK_ACCESSIBLE (child),
+                                         GTK_ACCESSIBLE (page), NULL);
+   page->name = g_strdup (name);
+-  page->title = g_strdup (title);
++  adw_view_stack_page_set_title (page, title);
+   page->icon_name = g_strdup (icon_name);
+   page->needs_attention = FALSE;
+   page->last_focus = NULL;
+diff --git a/tests/test-view-stack.c b/tests/test-view-stack.c
+index 8ba62be049897540267e8cbf88d6a7280b332f8f..702965e4fff6983eb0012cf5c2806946a704673a 100644
+--- a/tests/test-view-stack.c
++++ b/tests/test-view-stack.c
+@@ -28,6 +28,24 @@ test_adw_view_stack_remove_previous (gconstpointer enable_transitions)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_adw_view_stack_accessible_title (void)
++{
++  AdwViewStack *stack = g_object_ref_sink (ADW_VIEW_STACK (adw_view_stack_new ()));
++  AdwViewStackPage *page;
++
++  page = adw_view_stack_add_titled (stack, gtk_button_new (), NULL, "Title");
++  gtk_test_accessible_assert_property (page, GTK_ACCESSIBLE_PROPERTY_LABEL, "Title");
++
++  page = adw_view_stack_add_titled_with_icon (stack, gtk_button_new (), NULL, "Title 2", "icon-symbolic");
++  gtk_test_accessible_assert_property (page, GTK_ACCESSIBLE_PROPERTY_LABEL, "Title 2");
++
++  page = adw_view_stack_add (stack, gtk_button_new ());
++  g_assert_false (gtk_test_accessible_has_property (GTK_ACCESSIBLE (page), GTK_ACCESSIBLE_PROPERTY_LABEL));
++
++  g_assert_finalize_object (stack);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -37,6 +55,7 @@ main (int   argc,
+ 
+   g_test_add_data_func ("/Adwaita/ViewStack/remove_previous", GINT_TO_POINTER (FALSE), test_adw_view_stack_remove_previous);
+   g_test_add_data_func ("/Adwaita/ViewStack/remove_previous_transition", GINT_TO_POINTER (TRUE), test_adw_view_stack_remove_previous);
++  g_test_add_func ("/Adwaita/ViewStack/accessible_title", test_adw_view_stack_accessible_title);
+ 
+   return g_test_run ();
+ }

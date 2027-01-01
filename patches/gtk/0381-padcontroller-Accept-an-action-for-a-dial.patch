@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:32:51 +0100
+Subject: [PATCH] padcontroller: Accept an action for a dial
+
+gtk_pad_controller_set_action() refused GTK_PAD_ACTION_DIAL, which
+gtk_pad_controller_set_action_entries() accepts.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3473
+Packet: gtk-pad-controller-dial
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpadcontroller.c b/gtk/gtkpadcontroller.c
+index 74819a7fed5d9c1acb5cc5a37b8d4060a07ba984..86d1041c58312240a447e6e751c3dfe5cae60b45 100644
+--- a/gtk/gtkpadcontroller.c
++++ b/gtk/gtkpadcontroller.c
+@@ -514,7 +514,7 @@ gtk_pad_controller_set_action_entries (GtkPadController        *controller,
+  * gtk_pad_controller_set_action:
+  * @controller: a `GtkPadController`
+  * @type: the type of pad feature that will trigger this action
+- * @index: the 0-indexed button/ring/strip number that will trigger this action
++ * @index: the 0-indexed button/ring/strip/dial number that will trigger this action
+  * @mode: the mode that will trigger this action, or -1 for all modes.
+  * @label: Human readable description of this action, this string should
+  *   be deemed user-visible.
+@@ -522,7 +522,7 @@ gtk_pad_controller_set_action_entries (GtkPadController        *controller,
+  *
+  * Adds an individual action to @controller.
+  *
+- * This action will only be activated if the given button/ring/strip number
++ * This action will only be activated if the given button/ring/strip/dial number
+  * in @index is interacted while the current mode is @mode. -1 may be used
+  * for simple cases, so the action is triggered on all modes.
+  *
+@@ -541,7 +541,7 @@ gtk_pad_controller_set_action (GtkPadController *controller,
+   const GtkPadActionEntry entry = { type, index, mode, label, action_name };
+ 
+   g_return_if_fail (GTK_IS_PAD_CONTROLLER (controller));
+-  g_return_if_fail (type <= GTK_PAD_ACTION_STRIP);
++  g_return_if_fail (type <= GTK_PAD_ACTION_DIAL);
+ 
+   gtk_pad_controller_add_entry (controller, &entry);
+ }
+diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
+index 16e41607cfcc2e176cffd88db5e19720f64ef95f..1d3eed3fefba55e2c83b0e891927c139f63108ec 100644
+--- a/testsuite/gtk/gestures.c
++++ b/testsuite/gtk/gestures.c
+@@ -2037,6 +2037,54 @@ test_remove_controller_touches (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++dial_activated (GSimpleAction *action,
++                GVariant      *parameter,
++                double        *value)
++{
++  *value = g_variant_get_double (parameter);
++}
++
++static void
++test_pad_dial (void)
++{
++  GtkWidget *window;
++  GtkPadController *controller;
++  GSimpleActionGroup *group;
++  GSimpleAction *action;
++  GdkEvent *event;
++  GdkPadEvent *pad_event;
++  double value = 0;
++
++  group = g_simple_action_group_new ();
++  action = g_simple_action_new ("zoom", G_VARIANT_TYPE_DOUBLE);
++  g_signal_connect (action, "activate", G_CALLBACK (dial_activated), &value);
++  g_action_map_add_action (G_ACTION_MAP (group), G_ACTION (action));
++
++  controller = gtk_pad_controller_new (G_ACTION_GROUP (group), NULL);
++  gtk_pad_controller_set_action (controller, GTK_PAD_ACTION_DIAL, 0, -1, "Zoom", "zoom");
++
++  window = gtk_window_new ();
++  gtk_widget_add_controller (window, GTK_EVENT_CONTROLLER (controller));
++  show_toplevel (GTK_WINDOW (window));
++
++  pad_event = (GdkPadEvent *) g_type_create_instance (GDK_TYPE_PAD_EVENT);
++  pad_event->value = 120;
++  event = (GdkEvent *) pad_event;
++  event->event_type = GDK_PAD_DIAL;
++  event->surface = g_object_ref (gtk_native_get_surface (GTK_NATIVE (window)));
++  event->device = g_object_ref (gdk_seat_get_pointer (gdk_display_get_default_seat (gtk_widget_get_display (window))));
++  event->time = GDK_CURRENT_TIME;
++  inject_event (event);
++  gdk_event_unref (event);
++
++  g_assert_cmpfloat (value, ==, 120);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (action);
++  g_object_unref (group);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -2064,6 +2112,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/gestures/drag/in-window-handle/quick", GINT_TO_POINTER (TRUE), test_drag_in_window_handle);
+   g_test_add_data_func ("/gestures/drag/in-window-handle/slow", GINT_TO_POINTER (FALSE), test_drag_in_window_handle);
+   g_test_add_func ("/gestures/press-in-text-view", test_press_in_text_view);
++  g_test_add_func ("/gestures/pad/dial", test_pad_dial);
+ #if 0
+   g_test_add_func ("/gestures/grabs/gestures-outside-grab", test_gestures_outside_grab);
+   g_test_add_func ("/gestures/grabs/gestures-inside-grab", test_gestures_inside_grab);

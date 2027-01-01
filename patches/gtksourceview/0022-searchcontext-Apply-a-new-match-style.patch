@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:40:19 +0100
+Subject: [PATCH] searchcontext: Apply a new match style
+
+A context kept the colors of the scheme's "search-match" style when its
+match-style was set, at construction or later. It applied the new style
+only once "highlight" was turned off and on again, or the style scheme
+changed. Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3525
+Packet: gtksourceview-match-style
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourcesearchcontext.c b/gtksourceview/gtksourcesearchcontext.c
+index 5bd4927839314f24f076a116438a65a75aa1c43c..cef34fe4699e21324242ac7b07a158c15cc4c9ab 100644
+--- a/gtksourceview/gtksourcesearchcontext.c
++++ b/gtksourceview/gtksourcesearchcontext.c
+@@ -3022,6 +3022,8 @@ gtk_source_search_context_set_match_style (GtkSourceSearchContext *search,
+ 		g_object_ref (match_style);
+ 	}
+ 
++	sync_found_tag (search);
++
+ 	g_object_notify_by_pspec (G_OBJECT (search), properties [PROP_MATCH_STYLE]);
+ }
+ 
+diff --git a/testsuite/test-search-context.c b/testsuite/test-search-context.c
+index e51d5eea99a33046bb0223f5729de7335ea9ccc2..3b519818b6742a41af07e95736b9f67a43f8f6d1 100644
+--- a/testsuite/test-search-context.c
++++ b/testsuite/test-search-context.c
+@@ -1656,6 +1656,66 @@ test_destroy_buffer_during_search (void)
+ 	g_object_unref (context);
+ }
+ 
++static void
++get_tag_cb (GtkTextTag *tag,
++            gpointer    data)
++{
++	GtkTextTag **out = data;
++
++	g_assert_null (*out);
++	*out = tag;
++}
++
++static void
++check_match_colors (GtkSourceSearchContext *context,
++                    gboolean                foreground_set,
++                    gboolean                background_set)
++{
++	GtkSourceBuffer *buffer = gtk_source_search_context_get_buffer (context);
++	GtkTextTag *tag = NULL;
++	gboolean has_foreground, has_background;
++
++	gtk_text_tag_table_foreach (gtk_text_buffer_get_tag_table (GTK_TEXT_BUFFER (buffer)), get_tag_cb, &tag);
++	g_object_get (tag,
++	              "foreground-set", &has_foreground,
++	              "background-set", &has_background,
++	              NULL);
++
++	g_assert_cmpint (has_foreground, ==, foreground_set);
++	g_assert_cmpint (has_background, ==, background_set);
++}
++
++static void
++test_match_style (void)
++{
++	GtkSourceStyleSchemeManager *manager = gtk_source_style_scheme_manager_get_default ();
++	GtkSourceStyleScheme *scheme = gtk_source_style_scheme_manager_get_scheme (manager, "classic");
++	GtkSourceStyle *comment = gtk_source_style_scheme_get_style (scheme, "def:comment");
++	GtkSourceBuffer *buffer = gtk_source_buffer_new (NULL);
++	GtkSourceSearchSettings *settings = gtk_source_search_settings_new ();
++	GtkSourceSearchContext *context;
++
++	gtk_source_buffer_set_style_scheme (buffer, scheme);
++	context = g_object_new (GTK_SOURCE_TYPE_SEARCH_CONTEXT,
++	                        "buffer", buffer,
++	                        "settings", settings,
++	                        "match-style", comment,
++	                        NULL);
++
++	/* The scheme's "def:comment" has a foreground, its "search-match" a background */
++	check_match_colors (context, TRUE, FALSE);
++
++	gtk_source_search_context_set_match_style (context, NULL);
++	check_match_colors (context, FALSE, TRUE);
++
++	gtk_source_search_context_set_match_style (context, comment);
++	check_match_colors (context, TRUE, FALSE);
++
++	g_object_unref (context);
++	g_object_unref (settings);
++	g_object_unref (buffer);
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -1692,6 +1752,7 @@ main (int argc, char **argv)
+ 	g_test_add_func ("/Search/regex/look-behind", test_regex_look_behind);
+ 	g_test_add_func ("/Search/regex/look-ahead", test_regex_look_ahead);
+ 	g_test_add_func ("/Search/destroy-buffer-during-search", test_destroy_buffer_during_search);
++	g_test_add_func ("/Search/match-style", test_match_style);
+ 
+ 	return g_test_run ();
+ }

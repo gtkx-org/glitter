@@ -1,0 +1,249 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:35:13 +0100
+Subject: [PATCH] listbox, flowbox: Don't select when the focus widget goes
+ away
+
+When the focus widget was removed or hidden, the window moved the focus
+on as the Tab key does, and the row of a list box or the child of a flow
+box that got the focus was selected. The list then emitted its signal as
+if the user had chosen the row: dismissing a tip above a list opened its
+first item.
+
+Only move the cursor and the focus in this case, as list views do. Keys
+still select.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3782
+Packet: gtk-listbox-focus-selects
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkflowbox.c b/gtk/gtkflowbox.c
+index aa80700a48b872d55ed2cbf55a1aab6f03863066..0ec98e52b2e30b8d45a6d40b47f994c75e147701 100644
+--- a/gtk/gtkflowbox.c
++++ b/gtk/gtkflowbox.c
+@@ -121,6 +121,7 @@
+ #include "gtktypebuiltins.h"
+ #include "gtkviewport.h"
+ #include "gtkwidgetprivate.h"
++#include "gtkwindowprivate.h"
+ 
+ /* Forward declarations and utilities {{{1 */
+ 
+@@ -317,11 +318,14 @@ static void
+ gtk_flow_box_child_set_focus (GtkFlowBoxChild *child)
+ {
+   GtkFlowBox *box = gtk_flow_box_child_get_box (child);
++  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (child));
+ 
+-  if (box)
+-    gtk_flow_box_update_selection (box, child, FALSE, FALSE);
+-  else
++  if (!box)
+     gtk_widget_grab_focus (GTK_WIDGET (child));
++  else if (GTK_IS_WINDOW (root) && gtk_window_is_moving_focus (GTK_WINDOW (root)))
++    gtk_flow_box_update_cursor (box, child);
++  else
++    gtk_flow_box_update_selection (box, child, FALSE, FALSE);
+ }
+ 
+ /* GtkWidget implementation {{{2 */
+diff --git a/gtk/gtklistbox.c b/gtk/gtklistbox.c
+index 7de3ac673e287bd7766ac416d8fd2b66bce55c70..5df198e5468e35fd65c99552efb663f1b84a0960 100644
+--- a/gtk/gtklistbox.c
++++ b/gtk/gtklistbox.c
+@@ -31,6 +31,7 @@
+ #include "gtkscrollable.h"
+ #include "gtktypebuiltins.h"
+ #include "gtkwidgetprivate.h"
++#include "gtkwindowprivate.h"
+ #include "gtksizerequest.h"
+ 
+ #include <float.h>
+@@ -3368,11 +3369,15 @@ static void
+ gtk_list_box_row_set_focus (GtkListBoxRow *row)
+ {
+   GtkListBox *box = gtk_list_box_row_get_box (row);
++  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (row));
+ 
+   if (!box)
+     return;
+ 
+-  gtk_list_box_update_selection (box, row, FALSE, FALSE);
++  if (GTK_IS_WINDOW (root) && gtk_window_is_moving_focus (GTK_WINDOW (root)))
++    gtk_list_box_update_cursor (box, row, TRUE);
++  else
++    gtk_list_box_update_selection (box, row, FALSE, FALSE);
+ }
+ 
+ static gboolean
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index db94229f21bc68921fcebc47e15d6d31e0ae1ff4..5adcfd9adf03441fc5542aa7a9c233d6e98bbf9c 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -272,6 +272,7 @@ typedef struct
+   guint    hide_on_close             : 1;
+   guint    in_emit_close_request     : 1;
+   guint    move_focus                : 1;
++  guint    moving_focus              : 1;
+   guint    unset_default             : 1;
+   guint    in_present                : 1;
+ 
+@@ -4914,6 +4915,21 @@ surface_size_changed (GtkWidget *widget,
+   gtk_widget_queue_allocate (widget);
+ }
+ 
++/*
++ * gtk_window_is_moving_focus:
++ * @window: a window
++ *
++ * Returns whether @window is giving the focus to another widget
++ * because the focus widget went away, and not because of a key.
++ */
++gboolean
++gtk_window_is_moving_focus (GtkWindow *window)
++{
++  GtkWindowPrivate *priv = gtk_window_get_instance_private (window);
++
++  return priv->moving_focus;
++}
++
+ static void
+ maybe_unset_focus_and_default (GtkWindow *window)
+ {
+@@ -4937,7 +4953,11 @@ maybe_unset_focus_and_default (GtkWindow *window)
+         }
+ 
+       if (!parent)
+-        gtk_widget_child_focus (GTK_WIDGET (window), GTK_DIR_TAB_FORWARD);
++        {
++          priv->moving_focus = TRUE;
++          gtk_widget_child_focus (GTK_WIDGET (window), GTK_DIR_TAB_FORWARD);
++          priv->moving_focus = FALSE;
++        }
+ 
+       priv->move_focus = FALSE;
+       g_clear_object (&priv->move_focus_widget);
+diff --git a/gtk/gtkwindowprivate.h b/gtk/gtkwindowprivate.h
+index 5c62b9d8cc5f4f7949c74251c15aade487513227..1af6fa250e70e94b6b126716346f8296a85594f3 100644
+--- a/gtk/gtkwindowprivate.h
++++ b/gtk/gtkwindowprivate.h
+@@ -30,6 +30,7 @@ void            _gtk_window_group_add_grab    (GtkWindowGroup *window_group,
+ void            _gtk_window_group_remove_grab (GtkWindowGroup *window_group,
+                                                GtkWidget      *widget);
+ 
++gboolean        gtk_window_is_moving_focus          (GtkWindow *window);
+ void            _gtk_window_unset_focus_and_default (GtkWindow *window,
+                                                      GtkWidget *widget);
+ 
+diff --git a/testsuite/gtk/flowbox.c b/testsuite/gtk/flowbox.c
+index 56c25814b86fc3ec2097b74f10ccaceef3f541ff..778b84cb334bc95c5dbd52ef877df02c417077a7 100644
+--- a/testsuite/gtk/flowbox.c
++++ b/testsuite/gtk/flowbox.c
+@@ -152,6 +152,46 @@ test_removed_cursor_child (void)
+   g_object_unref (box);
+ }
+ 
++static void
++on_selected_children_changed (GtkFlowBox *box,
++                              gpointer    data)
++{
++  (*(int *) data)++;
++}
++
++/* A child that gets the focus because the focus widget went away is not selected */
++static void
++test_focus_widget_removed (void)
++{
++  GtkWidget *window, *vbox, *button, *box, *child;
++  GList *selected;
++  int count = 0;
++
++  button = gtk_button_new ();
++  box = gtk_flow_box_new ();
++  gtk_flow_box_append (GTK_FLOW_BOX (box), gtk_label_new ("child"));
++  child = GTK_WIDGET (gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (box), 0));
++  g_signal_connect (box, "selected-children-changed", G_CALLBACK (on_selected_children_changed), &count);
++
++  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_box_append (GTK_BOX (vbox), button);
++  gtk_box_append (GTK_BOX (vbox), box);
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), vbox);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_widget_grab_focus (button);
++
++  gtk_box_remove (GTK_BOX (vbox), button);
++  while (gtk_window_get_focus (GTK_WINDOW (window)) != child)
++    g_main_context_iteration (NULL, TRUE);
++
++  g_assert_cmpint (count, ==, 0);
++  selected = gtk_flow_box_get_selected_children (GTK_FLOW_BOX (box));
++  g_assert_null (selected);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -162,6 +202,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/flowbox/destroy-children", test_destroy_children);
+   g_test_add_func ("/flowbox/removed-child-index", test_removed_child_index);
+   g_test_add_func ("/flowbox/removed-cursor-child", test_removed_cursor_child);
++  g_test_add_func ("/flowbox/focus-widget-removed", test_focus_widget_removed);
+ 
+   return g_test_run ();
+ }
+diff --git a/testsuite/gtk/listbox.c b/testsuite/gtk/listbox.c
+index d9bf570eb1985aaada48f68afa8668ef7c471a5b..1b12bfb92aeae6c85432bf08affb9c50695b23fe 100644
+--- a/testsuite/gtk/listbox.c
++++ b/testsuite/gtk/listbox.c
+@@ -437,6 +437,37 @@ test_header (void)
+   g_object_unref (list);
+ }
+ 
++/* A row that gets the focus because the focus widget went away is not selected */
++static void
++test_focus_widget_removed (void)
++{
++  GtkWidget *window, *box, *button, *list, *row;
++  int count = 0;
++
++  button = gtk_button_new ();
++  list = gtk_list_box_new ();
++  gtk_list_box_append (GTK_LIST_BOX (list), gtk_label_new ("row"));
++  row = GTK_WIDGET (gtk_list_box_get_row_at_index (GTK_LIST_BOX (list), 0));
++  g_signal_connect (list, "row-selected", G_CALLBACK (on_row_selected), &count);
++
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_box_append (GTK_BOX (box), button);
++  gtk_box_append (GTK_BOX (box), list);
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_widget_grab_focus (button);
++
++  gtk_box_remove (GTK_BOX (box), button);
++  while (gtk_window_get_focus (GTK_WINDOW (window)) != row)
++    g_main_context_iteration (NULL, TRUE);
++
++  g_assert_cmpint (count, ==, 0);
++  g_assert_null (gtk_list_box_get_selected_row (GTK_LIST_BOX (list)));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -447,6 +478,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listbox/multi-selection", test_multi_selection);
+   g_test_add_func ("/listbox/filter", test_filter);
+   g_test_add_func ("/listbox/header", test_header);
++  g_test_add_func ("/listbox/focus-widget-removed", test_focus_widget_removed);
+ 
+   return g_test_run ();
+ }

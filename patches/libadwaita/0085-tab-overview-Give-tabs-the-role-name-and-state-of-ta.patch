@@ -1,0 +1,298 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:47:17 +0100
+Subject: [PATCH] tab-overview: Give tabs the role, name and state of tabs
+
+The element of a tab that takes the focus in the overview had neither a role
+nor a name, so a screen reader said nothing when the focus moved from tab to
+tab.
+
+Give it the tab role, the title of the page and the selected state, and the
+grid the tab list role, as in the tab bar. The has-popup property moves there
+from the thumbnail, which doesn't take the focus.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3495
+Packet: adw-tab-overview-tabs-without-role
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab-grid.c b/src/adw-tab-grid.c
+index c181d2d8c71a644912fcd2de549614e1e08d7da1..1e4709520db3b0d82917f544e05fe68bd475f459 100644
+--- a/src/adw-tab-grid.c
++++ b/src/adw-tab-grid.c
+@@ -1844,6 +1844,66 @@ focus_tab (AdwGizmo         *widget,
+   return gtk_widget_grab_focus (GTK_WIDGET (widget));
+ }
+ 
++static void
++update_has_popup (GtkWidget  *container,
++                  GParamSpec *pspec,
++                  AdwTabView *view)
++{
++  if (adw_tab_view_get_menu_model (view)) {
++    gtk_accessible_update_property (GTK_ACCESSIBLE (container),
++                                    GTK_ACCESSIBLE_PROPERTY_HAS_POPUP, TRUE,
++                                    -1);
++  } else {
++    gtk_accessible_reset_property (GTK_ACCESSIBLE (container),
++                                   GTK_ACCESSIBLE_PROPERTY_HAS_POPUP);
++  }
++}
++
++static void
++update_title (GtkWidget  *container,
++              GParamSpec *pspec,
++              AdwTabPage *page)
++{
++  gtk_accessible_update_property (GTK_ACCESSIBLE (container),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, adw_tab_page_get_title (page),
++                                  -1);
++}
++
++static void
++update_selected (GtkWidget  *container,
++                 GParamSpec *pspec,
++                 AdwTabPage *page)
++{
++  gtk_accessible_update_state (GTK_ACCESSIBLE (container),
++                               GTK_ACCESSIBLE_STATE_SELECTED, adw_tab_page_get_selected (page),
++                               -1);
++}
++
++static void
++set_tab_page (TabInfo    *info,
++              AdwTabPage *page)
++{
++  if (info->page) {
++    g_signal_handlers_disconnect_by_func (info->page, update_title, info->container);
++    g_signal_handlers_disconnect_by_func (info->page, update_selected, info->container);
++  }
++
++  adw_tab_thumbnail_set_page (info->tab, page);
++  info->page = page;
++
++  if (info->page) {
++    update_title (info->container, NULL, info->page);
++    update_selected (info->container, NULL, info->page);
++
++    g_signal_connect_object (info->page, "notify::title",
++                             G_CALLBACK (update_title), info->container,
++                             G_CONNECT_SWAPPED);
++    g_signal_connect_object (info->page, "notify::selected",
++                             G_CALLBACK (update_selected), info->container,
++                             G_CONNECT_SWAPPED);
++  }
++}
++
+ static TabInfo *
+ create_tab_info (AdwTabGrid *self,
+                  AdwTabPage *page)
+@@ -1852,7 +1912,6 @@ create_tab_info (AdwTabGrid *self,
+ 
+   info = g_new0 (TabInfo, 1);
+   info->box = self;
+-  info->page = page;
+   info->unshifted_x = -1;
+   info->unshifted_y = -1;
+   info->pos_x = -1;
+@@ -1860,10 +1919,12 @@ create_tab_info (AdwTabGrid *self,
+   info->width = -1;
+   info->height = -1;
+   info->visible = tab_should_be_visible (self, page);
+-  info->container = adw_gizmo_new ("tabgridchild", measure_tab, allocate_tab,
+-                                   NULL, NULL,
+-                                   focus_tab,
+-                                   (AdwGizmoGrabFocusFunc) adw_widget_grab_focus_self);
++  info->container = adw_gizmo_new_with_role ("tabgridchild",
++                                             GTK_ACCESSIBLE_ROLE_TAB,
++                                             measure_tab, allocate_tab,
++                                             NULL, NULL,
++                                             focus_tab,
++                                             (AdwGizmoGrabFocusFunc) adw_widget_grab_focus_self);
+   gtk_widget_set_visible (info->container, info->visible);
+   info->tab = adw_tab_thumbnail_new (self->view, self->pinned);
+ 
+@@ -1871,7 +1932,7 @@ create_tab_info (AdwTabGrid *self,
+   gtk_widget_set_overflow (info->container, GTK_OVERFLOW_HIDDEN);
+   gtk_widget_set_focusable (info->container, TRUE);
+ 
+-  adw_tab_thumbnail_set_page (info->tab, page);
++  set_tab_page (info, page);
+   adw_tab_thumbnail_set_inverted (info->tab, self->inverted);
+   adw_tab_thumbnail_setup_extra_drop_target (info->tab,
+                                              self->extra_drag_actions,
+@@ -1885,6 +1946,9 @@ create_tab_info (AdwTabGrid *self,
+   g_signal_connect_object (info->tab, "extra-drag-drop", G_CALLBACK (extra_drag_drop_cb), self, 0);
+   g_signal_connect_object (info->tab, "extra-drag-value", G_CALLBACK (extra_drag_value_cb), self, 0);
+ 
++  g_signal_connect_object (self->view, "notify::menu-model", G_CALLBACK (update_has_popup), info->container, G_CONNECT_SWAPPED);
++  update_has_popup (info->container, NULL, self->view);
++
+   return info;
+ }
+ 
+@@ -2026,9 +2090,7 @@ page_detached_cb (AdwTabGrid *self,
+   if (info == self->selected_tab)
+     adw_tab_grid_select_page (self, NULL);
+ 
+-  adw_tab_thumbnail_set_page (info->tab, NULL);
+-
+-  info->page = NULL;
++  set_tab_page (info, NULL);
+ 
+   if (info->appear_animation)
+     adw_animation_skip (info->appear_animation);
+@@ -2264,8 +2326,7 @@ replace_placeholder (AdwTabGrid *self,
+ 
+   self->can_remove_placeholder = FALSE;
+ 
+-  adw_tab_thumbnail_set_page (info->tab, page);
+-  info->page = page;
++  set_tab_page (info, page);
+ 
+   adw_animation_skip (info->appear_animation);
+ 
+@@ -2292,8 +2353,7 @@ remove_animation_done_cb (TabInfo *info)
+   g_clear_object (&info->appear_animation);
+ 
+   if (!self->can_remove_placeholder) {
+-    adw_tab_thumbnail_set_page (info->tab, self->placeholder_page);
+-    info->page = self->placeholder_page;
++    set_tab_page (info, self->placeholder_page);
+ 
+     return;
+   }
+@@ -2331,8 +2391,7 @@ remove_placeholder (AdwTabGrid *self)
+   if (!info || !info->page)
+     return;
+ 
+-  adw_tab_thumbnail_set_page (info->tab, NULL);
+-  info->page = NULL;
++  set_tab_page (info, NULL);
+ 
+   if (info->appear_animation)
+     adw_animation_skip (info->appear_animation);
+@@ -3483,6 +3542,7 @@ adw_tab_grid_class_init (AdwTabGridClass *klass)
+   add_reorder_bindings (widget_class, GDK_KEY_Down,  GTK_DIR_DOWN);
+ 
+   gtk_widget_class_set_css_name (widget_class, "tabgrid");
++  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_TAB_LIST);
+ }
+ 
+ static void
+diff --git a/src/adw-tab-thumbnail.c b/src/adw-tab-thumbnail.c
+index d53b117463c2ef55c78c9d3a153c1b34d2b43e05..e394cbe8276e74dd168dc41a6b72a1d2b01ea4b4 100644
+--- a/src/adw-tab-thumbnail.c
++++ b/src/adw-tab-thumbnail.c
+@@ -140,19 +140,6 @@ update_indicator (AdwTabThumbnail *self)
+   set_style_class (GTK_WIDGET (self), "indicator", indicator != NULL);
+ }
+ 
+-static void
+-update_has_popup (AdwTabThumbnail *self)
+-{
+-  if (adw_tab_view_get_menu_model (self->view)) {
+-    gtk_accessible_update_property (GTK_ACCESSIBLE (self),
+-                                    GTK_ACCESSIBLE_PROPERTY_HAS_POPUP, TRUE,
+-                                    -1);
+-  } else {
+-    gtk_accessible_reset_property (GTK_ACCESSIBLE (self),
+-                                   GTK_ACCESSIBLE_PROPERTY_HAS_POPUP);
+-  }
+-}
+-
+ static void
+ close_idle_cb (AdwTabThumbnail *self)
+ {
+@@ -394,12 +381,6 @@ adw_tab_thumbnail_constructed (GObject *object)
+ 
+     gtk_widget_set_visible (GTK_WIDGET (self->picture), FALSE);
+   }
+-
+-  g_signal_connect_object (self->view, "notify::menu-model",
+-                           G_CALLBACK (update_has_popup), self,
+-                           G_CONNECT_SWAPPED);
+-
+-  update_has_popup (self);
+ }
+ 
+ static void
+diff --git a/tests/test-tab-overview.c b/tests/test-tab-overview.c
+index db4c53008cb1aa440559419867e5bf21af0252d1..7476c61f9e92fa9097c4e6b8717a94a82a886fa1 100644
+--- a/tests/test-tab-overview.c
++++ b/tests/test-tab-overview.c
+@@ -414,6 +414,64 @@ test_adw_tab_overview_keep_grids (void)
+   g_ptr_array_unref (kept);
+ }
+ 
++static GtkAccessible *
++find_tab (GtkWidget  *widget,
++          const char *title)
++{
++  GtkWidget *child;
++
++  if (gtk_test_accessible_has_role (GTK_ACCESSIBLE (widget), GTK_ACCESSIBLE_ROLE_TAB) &&
++      !gtk_test_accessible_check_property (GTK_ACCESSIBLE (widget), GTK_ACCESSIBLE_PROPERTY_LABEL, title))
++    return GTK_ACCESSIBLE (widget);
++
++  for (child = gtk_widget_get_first_child (widget); child; child = gtk_widget_get_next_sibling (child)) {
++    GtkAccessible *tab = find_tab (child, title);
++
++    if (tab)
++      return tab;
++  }
++
++  return NULL;
++}
++
++static void
++test_adw_tab_overview_accessible_tabs (void)
++{
++  GtkWidget *overview = g_object_ref_sink (adw_tab_overview_new ());
++  AdwTabView *view = g_object_ref_sink (adw_tab_view_new ());
++  AdwTabPage *page1 = adw_tab_view_append (view, gtk_button_new ());
++  AdwTabPage *page2 = adw_tab_view_append_pinned (view, gtk_button_new ());
++  GMenu *menu = g_menu_new ();
++  GtkAccessible *tab1, *tab2;
++
++  adw_tab_page_set_title (page1, "One");
++  adw_tab_page_set_title (page2, "Two");
++
++  adw_tab_overview_set_view (ADW_TAB_OVERVIEW (overview), view);
++
++  tab1 = find_tab (overview, "One");
++  tab2 = find_tab (overview, "Two");
++  g_assert_nonnull (tab1);
++  g_assert_nonnull (tab2);
++  gtk_test_accessible_assert_state (tab1, GTK_ACCESSIBLE_STATE_SELECTED, TRUE);
++  gtk_test_accessible_assert_state (tab2, GTK_ACCESSIBLE_STATE_SELECTED, FALSE);
++
++  adw_tab_view_set_selected_page (view, page2);
++  gtk_test_accessible_assert_state (tab1, GTK_ACCESSIBLE_STATE_SELECTED, FALSE);
++  gtk_test_accessible_assert_state (tab2, GTK_ACCESSIBLE_STATE_SELECTED, TRUE);
++
++  adw_tab_page_set_title (page1, "Three");
++  g_assert_true (find_tab (overview, "Three") == tab1);
++
++  g_assert_false (gtk_test_accessible_has_property (tab1, GTK_ACCESSIBLE_PROPERTY_HAS_POPUP));
++  adw_tab_view_set_menu_model (view, G_MENU_MODEL (menu));
++  gtk_test_accessible_assert_property (tab1, GTK_ACCESSIBLE_PROPERTY_HAS_POPUP, TRUE);
++
++  g_assert_finalize_object (overview);
++  g_assert_finalize_object (view);
++  g_assert_finalize_object (menu);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -433,6 +491,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/TabOverview/actions", test_adw_tab_overview_actions);
+   g_test_add_func ("/Adwaita/TabOverview/thumbnail_outlives_page", test_adw_tab_overview_thumbnail_outlives_page);
+   g_test_add_func ("/Adwaita/TabOverview/keep_grids", test_adw_tab_overview_keep_grids);
++  g_test_add_func ("/Adwaita/TabOverview/accessible_tabs", test_adw_tab_overview_accessible_tabs);
+ 
+   return g_test_run ();
+ }

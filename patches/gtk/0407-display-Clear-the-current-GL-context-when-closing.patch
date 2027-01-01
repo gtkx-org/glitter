@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 04:25:15 +0100
+Subject: [PATCH] display: Clear the current GL context when closing
+
+If the current GL context belongs to the display that is closed, it is
+cleared before the GL resources of the display are released. A context of
+another display stays current.
+
+Test included.
+
+Packet: gdk-display-close-gl-context
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/gdkdisplay.c b/gdk/gdkdisplay.c
+index f6951ed0a0f3a3adffb7acfaf123f1fe64e77f8d..94109f5cc1f2ce563f881b685e8b8025479f1b92 100644
+--- a/gdk/gdkdisplay.c
++++ b/gdk/gdkdisplay.c
+@@ -418,6 +418,7 @@ gdk_display_dispose (GObject *object)
+ {
+   GdkDisplay *display = GDK_DISPLAY (object);
+   GdkDisplayPrivate *priv = gdk_display_get_instance_private (display);
++  GdkGLContext *current;
+ 
+   if (display->vk_downloader)
+     {
+@@ -445,6 +446,10 @@ gdk_display_dispose (GObject *object)
+   g_clear_error (&display->vulkan_error);
+ #endif
+ 
++  current = gdk_gl_context_get_current ();
++  if (current != NULL && gdk_gl_context_get_display (current) == display)
++    gdk_gl_context_clear_current ();
++
+   g_clear_object (&priv->gl_context);
+ #ifdef HAVE_EGL
+   g_clear_pointer (&priv->egl_display, eglTerminate);
+diff --git a/testsuite/gdk/glcontext.c b/testsuite/gdk/glcontext.c
+index 05ebe10226b84c7ec9525863fc314d47e08b299f..78b990c4d717eaf58758360351574dfe0c1f7d6f 100644
+--- a/testsuite/gdk/glcontext.c
++++ b/testsuite/gdk/glcontext.c
+@@ -146,6 +146,51 @@ test_version (void)
+   g_object_unref (context);
+ }
+ 
++static void
++test_display_close (void)
++{
++  GdkDisplay *display, *other_display;
++  GdkGLContext *context, *other_context;
++  GError *error = NULL;
++
++  display = gdk_display_get_default ();
++  if (!gdk_display_prepare_gl (display, &error))
++    {
++      g_test_skip_printf ("no GL support: %s", error->message);
++      g_clear_error (&error);
++      return;
++    }
++
++  context = gdk_display_create_gl_context (display, &error);
++  g_assert_no_error (error);
++  gdk_gl_context_realize (context, &error);
++  g_assert_no_error (error);
++
++  other_display = gdk_display_open (gdk_display_get_name (display));
++  g_assert_nonnull (other_display);
++  other_context = gdk_display_create_gl_context (other_display, &error);
++  g_assert_no_error (error);
++  gdk_gl_context_realize (other_context, &error);
++  g_assert_no_error (error);
++
++  gdk_gl_context_make_current (other_context);
++  g_assert_true (gdk_gl_context_get_current () == other_context);
++  gdk_display_close (other_display);
++  g_assert_null (gdk_gl_context_get_current ());
++
++  gdk_gl_context_make_current (context);
++  g_assert_true (gdk_gl_context_get_current () == context);
++
++  other_display = gdk_display_open (gdk_display_get_name (display));
++  g_assert_nonnull (other_display);
++  gdk_display_close (other_display);
++  g_assert_true (gdk_gl_context_get_current () == context);
++
++  gdk_gl_context_clear_current ();
++  g_object_unref (other_context);
++  g_object_unref (context);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -158,6 +203,7 @@ main (int argc, char *argv[])
+ 
+   g_test_add_func ("/allowed-apis/use-es", test_use_es);
+   g_test_add_func ("/allowed-apis/version", test_version);
++  g_test_add_func ("/glcontext/display-close", test_display_close);
+ 
+   return g_test_run ();
+ }

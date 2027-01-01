@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:46:48 +0100
+Subject: [PATCH] widget: gtk4: Let a finger scroll the terminal
+
+The terminal claimed every press that can start a selection, so GTK denied
+the touch to all other gestures. A swipe didn't scroll the scrolled window
+around the terminal, and a long press didn't open the context menu.
+
+Leave a touch unclaimed until it is released as a tap, and keep the
+selection until then. When another gesture takes the touch there is no
+release, so forget the press. Otherwise, the next move of the pointer would
+select text.
+
+Based on the merge request by grorp, which also stops claiming the mouse. A
+widget that takes mouse drags, such as AdwCarousel, would then move when
+text in a terminal inside it is selected, so this patch leaves the mouse
+alone.
+
+Bug: https://gitlab.gnome.org/GNOME/vte/-/work_items/2964
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3688
+Packet: vte-touch-scroll
+Forwarded: https://gitlab.gnome.org/GNOME/vte/-/merge_requests/31
+Applied-Upstream: no
+
+diff --git a/src/vte.cc b/src/vte.cc
+index 6fa8ade0b97ae22e126c8a0fe45086619046f231..7b584cbc95037d12ab4182da3f3b48d845d57c2b 100644
+--- a/src/vte.cc
++++ b/src/vte.cc
+@@ -7399,10 +7399,14 @@ Terminal::widget_mouse_press(vte::platform::MouseEvent const& event)
+ 				}
+ 			}
+ 			if (start_selecting) {
+-				deselect_all();
++                                /* A touch may still turn out to scroll. Only
++                                 * handle it when it is released. */
++                                if (!event.is_touch()) {
++                                        deselect_all();
++                                        handled = true;
++                                }
+                                 m_will_select_after_threshold = true;
+                                 m_selection_block_mode = !!(m_modifiers & GDK_CONTROL_MASK);
+-				handled = true;
+ 			}
+ 			if (extend_selecting) {
+ 				/* The whole selection code needs to be
+@@ -7448,14 +7452,14 @@ Terminal::widget_mouse_press(vte::platform::MouseEvent const& event)
+ 			break;
+ 		}
+                 if (event.button_value() >= 1 && event.button_value() <= 15) {
+-                        if (handled)
++                        if (handled || start_selecting)
+                                 m_mouse_handled_buttons |= (1 << (event.button_value() - 1));
+                         else
+                                 m_mouse_handled_buttons &= ~(1 << (event.button_value() - 1));
+                 }
+ 		/* If we haven't done anything yet, try sending the mouse
+ 		 * event to the app. */
+-		if (handled == FALSE) {
++		if (!handled && !start_selecting) {
+                         handled = maybe_send_mouse_button(rowcol, event);
+ 		}
+ 		break;
+@@ -7568,6 +7572,8 @@ Terminal::widget_mouse_release(vte::platform::MouseEvent const& event)
+                 case vte::platform::MouseEvent::Button::eLEFT:
+                         if (!m_selecting)
+                                 m_real_widget->im_activate_osk();
++                        if (event.is_touch() && m_will_select_after_threshold)
++                                deselect_all();
+                         if ((m_mouse_handled_buttons & 1) != 0)
+                                 handled = maybe_end_selection();
+ 			break;
+@@ -7601,6 +7607,15 @@ Terminal::widget_mouse_release(vte::platform::MouseEvent const& event)
+ 	return handled;
+ }
+ 
++void
++Terminal::widget_touch_cancel()
++{
++        m_mouse_pressed_buttons &= ~1;
++        m_mouse_handled_buttons &= ~1;
++        m_will_select_after_threshold = false;
++        maybe_end_selection();
++}
++
+ void
+ Terminal::widget_focus_in()
+ {
+diff --git a/src/vteinternal.hh b/src/vteinternal.hh
+index dc0ece4f56f6056f4e43257d7af1c2e46f2a29db..d5bd2373474bb6806df7597d5da752fae7de1adf 100644
+--- a/src/vteinternal.hh
++++ b/src/vteinternal.hh
+@@ -1096,6 +1096,7 @@ public:
+         bool widget_mouse_motion(vte::platform::MouseEvent const& event);
+         bool widget_mouse_press(vte::platform::MouseEvent const& event);
+         bool widget_mouse_release(vte::platform::MouseEvent const& event);
++        void widget_touch_cancel();
+         void widget_mouse_enter(vte::platform::MouseEvent const& event);
+         void widget_mouse_leave(vte::platform::MouseEvent const& event);
+         bool widget_mouse_scroll(vte::platform::ScrollEvent const& event);
+diff --git a/src/widget.cc b/src/widget.cc
+index 5d7101d05b8f8d6e94f2163a0b757ca3d4cd937b..002429f8aace32cae554ab489ae6331eca58992e 100644
+--- a/src/widget.cc
++++ b/src/widget.cc
+@@ -579,6 +579,19 @@ catch (...)
+         vte::log_exception();
+ }
+ 
++static void
++click_end_cb(GtkGestureClick* gesture,
++             GdkEventSequence* sequence,
++             Widget* that) noexcept
++try
++{
++        that->gesture_click_end(gesture, sequence);
++}
++catch (...)
++{
++        vte::log_exception();
++}
++
+ static void
+ click_unpaired_release_cb(GtkGestureClick* gesture,
+                           double x,
+@@ -925,6 +938,8 @@ Widget::constructed() noexcept
+                          G_CALLBACK(click_released_cb), this);
+         g_signal_connect(gesture.get(), "stopped",
+                          G_CALLBACK(click_stopped_cb), this);
++        g_signal_connect(gesture.get(), "end",
++                         G_CALLBACK(click_end_cb), this);
+         g_signal_connect(gesture.get(), "unpaired-release",
+                          G_CALLBACK(click_unpaired_release_cb), this);
+         gtk_event_controller_set_name(GTK_EVENT_CONTROLLER(gesture.get()), "vte-click-gesture");
+@@ -1407,6 +1422,15 @@ Widget::gesture_click_stopped(GtkGestureClick* gesture)
+         // Should probably stop selection expansion mode, reset stored buttons, ...?
+ }
+ 
++void
++Widget::gesture_click_end(GtkGestureClick* gesture,
++                          GdkEventSequence* sequence)
++{
++        // Another gesture took the touch, for example to scroll. There will be no release then.
++        if (sequence && !gtk_gesture_handles_sequence(GTK_GESTURE(gesture), sequence))
++                terminal()->widget_touch_cancel();
++}
++
+ void
+ Widget::gesture_click_unpaired_release(GtkGestureClick* gesture,
+                                        double x,
+@@ -1862,7 +1886,8 @@ Widget::mouse_event_from_gesture_click(EventBase::Type type,
+                 gdk_event_get_modifier_state(event),
+                 MouseEvent::Button(button),
+                 x,
+-                y};
++                y,
++                sequence != nullptr};
+ }
+ 
+ #endif /* VTE_GTK == 4 */
+diff --git a/src/widget.hh b/src/widget.hh
+index 175520555ef8e22f0ee89ac0fd70fa494bac8ab4..827db9869605a7acec74e6cbd1ecc0d757b0c014 100644
+--- a/src/widget.hh
++++ b/src/widget.hh
+@@ -176,14 +176,16 @@ protected:
+                              unsigned modifiers,
+                              Button button,
+                              double x,
+-                             double y) noexcept
++                             double y,
++                             bool is_touch = false) noexcept
+                 : EventBase{type},
+                   m_platform_event{gdk_event},
+                   m_press_count{press_count},
+                   m_modifiers{modifiers},
+                   m_button{button},
+                   m_x{x},
+-                  m_y{y}
++                  m_y{y},
++                  m_is_touch{is_touch}
+         {
+         }
+ 
+@@ -204,6 +206,8 @@ public:
+         constexpr auto x()            const noexcept { return m_x;                }
+         constexpr auto y()            const noexcept { return m_y;                }
+ 
++        constexpr auto is_touch()     const noexcept { return m_is_touch;         }
++
+         constexpr auto is_mouse_enter()        const noexcept { return type() == Type::eMOUSE_ENTER;        }
+         constexpr auto is_mouse_leave()        const noexcept { return type() == Type::eMOUSE_LEAVE;        }
+         constexpr auto is_mouse_motion()       const noexcept { return type() == Type::eMOUSE_MOTION;       }
+@@ -217,6 +221,7 @@ private:
+         Button m_button;
+         double m_x;
+         double m_y;
++        bool m_is_touch;
+ }; // class MouseEvent
+ 
+ class ScrollEvent : public EventBase {
+@@ -469,6 +474,8 @@ public:
+                                     double x,
+                                     double y);
+         void gesture_click_stopped(GtkGestureClick* gesture);
++        void gesture_click_end(GtkGestureClick* gesture,
++                               GdkEventSequence* sequence);
+         void gesture_click_unpaired_release(GtkGestureClick* gesture,
+                                             double x,
+                                             double y,

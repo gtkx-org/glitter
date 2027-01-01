@@ -1,0 +1,362 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:45:20 +0100
+Subject: [PATCH] completion: Emit show and hide whenever the list opens and
+ closes
+
+The signals were emitted for the methods and a few internal calls only. The
+list opened while typing, and closed on Escape or with the last match,
+without them. Emit them when the visibility of the list changes, and once
+for a list that the show method asked for. Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3819
+Packet: gtksourceview-completion-signals
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourcecompletion.c b/gtksourceview/gtksourcecompletion.c
+index 0753c7ec3ea32a38a9990c962458f2106d7b117d..77ffd7e1b054a181fa389f5cdcf396de0b06c768 100644
+--- a/gtksourceview/gtksourcecompletion.c
++++ b/gtksourceview/gtksourcecompletion.c
+@@ -157,6 +157,15 @@ struct _GtkSourceCompletion
+ 	/* If the first item is automatically selected */
+ 	guint select_on_show : 1;
+ 
++	/* If "show" was emitted for a window that is yet to be displayed */
++	guint show_requested : 1;
++
++	/* If "show" is emitted because the window was displayed */
++	guint displayed : 1;
++
++	/* If the default handler of "hide" is hiding the window */
++	guint hiding : 1;
++
+ 	/* If we remember to re-show the info window */
+ 	guint remember_info_visibility : 1;
+ 
+@@ -408,6 +417,7 @@ gtk_source_completion_cancel (GtkSourceCompletion *self)
+ 	/* Nothing can re-use in-flight results now */
+ 	self->waiting_for_results = FALSE;
+ 	self->needs_refilter = FALSE;
++	self->show_requested = FALSE;
+ 
+ 	if (self->context != NULL)
+ 	{
+@@ -623,9 +633,13 @@ gtk_source_completion_real_hide (GtkSourceCompletion *self)
+ {
+ 	g_assert (GTK_SOURCE_IS_COMPLETION (self));
+ 
++	self->show_requested = FALSE;
++
+ 	if (self->display != NULL)
+ 	{
++		self->hiding = TRUE;
+ 		gtk_widget_set_visible (GTK_WIDGET (self->display), FALSE);
++		self->hiding = FALSE;
+ 	}
+ }
+ 
+@@ -636,6 +650,13 @@ gtk_source_completion_real_show (GtkSourceCompletion *self)
+ 
+ 	g_assert (GTK_SOURCE_IS_COMPLETION (self));
+ 
++	if (self->displayed)
++	{
++		return;
++	}
++
++	self->show_requested = TRUE;
++
+ 	display = _gtk_source_completion_get_display (self);
+ 
+ 	/* If the user is requesting completion manually, we should throw away
+@@ -659,6 +680,40 @@ gtk_source_completion_real_show (GtkSourceCompletion *self)
+ 	}
+ }
+ 
++static void
++gtk_source_completion_notify_visible_cb (GtkSourceCompletion     *self,
++                                         GParamSpec              *pspec,
++                                         GtkSourceCompletionList *display)
++{
++	g_assert (GTK_SOURCE_IS_COMPLETION (self));
++	g_assert (GTK_SOURCE_IS_COMPLETION_LIST (display));
++
++	if (self->disposed)
++	{
++		return;
++	}
++
++	if (!gtk_widget_get_visible (GTK_WIDGET (display)))
++	{
++		if (!self->hiding)
++		{
++			gtk_source_completion_hide (self);
++		}
++	}
++	else if (self->show_requested)
++	{
++		self->show_requested = FALSE;
++	}
++	else
++	{
++		self->showing++;
++		self->displayed = TRUE;
++		g_signal_emit (self, signals [SHOW], 0);
++		self->displayed = FALSE;
++		self->showing--;
++	}
++}
++
+ static gboolean
+ gtk_source_completion_queued_update_cb (gpointer user_data)
+ {
+@@ -1484,6 +1539,11 @@ _gtk_source_completion_get_display (GtkSourceCompletion *self)
+ 	if (self->display == NULL)
+ 	{
+ 		self->display = _gtk_source_completion_list_new ();
++		g_signal_connect_object (self->display,
++		                         "notify::visible",
++		                         G_CALLBACK (gtk_source_completion_notify_visible_cb),
++		                         self,
++		                         G_CONNECT_SWAPPED);
+ 		_gtk_source_completion_list_set_n_rows (self->display, self->page_size);
+ 		_gtk_source_completion_list_set_font_desc (self->display, self->font_desc);
+ 		_gtk_source_completion_list_set_show_icons (self->display, self->show_icons);
+diff --git a/testsuite/meson.build b/testsuite/meson.build
+index 904fe8bbc3ea88fe5a5e27cf7fa607ff6168ac45..4b3a25481e69dd8da142b8e2853231f037a164a5 100644
+--- a/testsuite/meson.build
++++ b/testsuite/meson.build
+@@ -25,6 +25,7 @@ testsuite_sources = [
+   ['test-buffer'],
+   ['test-buffer-input-stream'],
+   ['test-buffer-output-stream'],
++  ['test-completion'],
+   ['test-completion-words'],
+   ['test-encoding'],
+   ['test-file-loader'],
+@@ -71,12 +72,17 @@ foreach test: testsuite_sources
+   # link and size bloat to make the common case better.
+   test_exe = executable(test_name, test_sources,
+           c_args: testsuite_c_args + deprecated_c_args,
+-    dependencies: [core_dep, completionwords_dep],
++    dependencies: [core_dep, completionsnippets_dep, completionwords_dep],
+          install: install_test,
+      install_dir: testexecdir
+   )
+ 
+-  test(test_name, test_exe, suite: package_string, env: test_env)
++  # The window of test-completion needs the keyboard focus
++  test(test_name, test_exe,
++          suite: package_string,
++            env: test_env,
++    is_parallel: test_name != 'test-completion',
++  )
+ 
+   if install_test
+     test_t = configuration_data()
+diff --git a/testsuite/test-completion.c b/testsuite/test-completion.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..f4ad39189568a9a11c3ce888336c523448935763
+--- /dev/null
++++ b/testsuite/test-completion.c
+@@ -0,0 +1,199 @@
++/*
++ * This file is part of GtkSourceView
++ *
++ * GtkSourceView is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * GtkSourceView is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public License
++ * along with this library; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#include <gtksourceview/gtksource.h>
++
++typedef struct
++{
++	GtkWidget           *window;
++	GtkWidget           *view;
++	GtkTextBuffer       *buffer;
++	GtkSourceCompletion *completion;
++	guint                n_show;
++	guint                n_hide;
++} Fixture;
++
++static void
++count_cb (guint *count)
++{
++	(*count)++;
++}
++
++static gboolean
++stop_cb (gpointer data)
++{
++	*(gboolean *)data = TRUE;
++
++	return G_SOURCE_REMOVE;
++}
++
++static void
++wait_ms (guint interval)
++{
++	gboolean done = FALSE;
++
++	g_timeout_add (interval, stop_cb, &done);
++
++	while (!done)
++	{
++		g_main_context_iteration (NULL, TRUE);
++	}
++}
++
++static GtkWidget *
++get_list (Fixture *fixture)
++{
++	for (GtkWidget *child = gtk_widget_get_first_child (fixture->view);
++	     child != NULL;
++	     child = gtk_widget_get_next_sibling (child))
++	{
++		if (GTK_IS_POPOVER (child))
++		{
++			return child;
++		}
++	}
++
++	return NULL;
++}
++
++static void
++wait_until_open (Fixture  *fixture,
++                 gboolean  open)
++{
++	for (guint i = 0; i < 300; i++)
++	{
++		GtkWidget *list = get_list (fixture);
++
++		if ((list != NULL && gtk_widget_get_visible (list)) == open)
++		{
++			return;
++		}
++
++		wait_ms (10);
++	}
++
++	g_assert_not_reached ();
++}
++
++static void
++type_text (Fixture    *fixture,
++           const char *text)
++{
++	for (const char *c = text; *c != 0; c++)
++	{
++		gtk_text_buffer_insert_at_cursor (fixture->buffer, c, 1);
++	}
++}
++
++static gboolean
++set_up (Fixture *fixture)
++{
++	const char *language_path[] = { TOP_SRCDIR"/data/language-specs", NULL };
++	const char *snippet_path[] = { TOP_SRCDIR"/data/snippets", NULL };
++	GtkSourceLanguageManager *languages = gtk_source_language_manager_get_default ();
++	GtkSourceCompletionSnippets *provider = gtk_source_completion_snippets_new ();
++
++	gtk_source_language_manager_set_search_path (languages, language_path);
++	gtk_source_snippet_manager_set_search_path (gtk_source_snippet_manager_get_default (), snippet_path);
++
++	fixture->window = gtk_window_new ();
++	fixture->view = gtk_source_view_new ();
++	fixture->buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (fixture->view));
++	fixture->completion = gtk_source_view_get_completion (GTK_SOURCE_VIEW (fixture->view));
++
++	gtk_source_buffer_set_language (GTK_SOURCE_BUFFER (fixture->buffer),
++	                                gtk_source_language_manager_get_language (languages, "c"));
++	gtk_source_completion_add_provider (fixture->completion, GTK_SOURCE_COMPLETION_PROVIDER (provider));
++	g_object_unref (provider);
++
++	g_signal_connect_swapped (fixture->completion, "show", G_CALLBACK (count_cb), &fixture->n_show);
++	g_signal_connect_swapped (fixture->completion, "hide", G_CALLBACK (count_cb), &fixture->n_hide);
++
++	gtk_window_set_child (GTK_WINDOW (fixture->window), fixture->view);
++	gtk_window_present (GTK_WINDOW (fixture->window));
++
++	for (guint i = 0; i < 300 && !gtk_widget_has_focus (fixture->view); i++)
++	{
++		wait_ms (10);
++	}
++
++	return gtk_widget_has_focus (fixture->view);
++}
++
++static void
++test_signals (void)
++{
++	Fixture fixture = { 0 };
++
++	if (!set_up (&fixture))
++	{
++		g_test_skip ("The window did not receive the focus");
++		gtk_window_destroy (GTK_WINDOW (fixture.window));
++		return;
++	}
++
++	type_text (&fixture, "gpl");
++	wait_until_open (&fixture, TRUE);
++	g_assert_cmpuint (fixture.n_show, ==, 1);
++	g_assert_cmpuint (fixture.n_hide, ==, 0);
++
++	/* No snippet matches */
++	type_text (&fixture, "xyz");
++	wait_until_open (&fixture, FALSE);
++	g_assert_cmpuint (fixture.n_show, ==, 1);
++	g_assert_cmpuint (fixture.n_hide, ==, 1);
++
++	gtk_text_buffer_set_text (fixture.buffer, "", -1);
++	type_text (&fixture, "gpl");
++	wait_until_open (&fixture, TRUE);
++	g_assert_cmpuint (fixture.n_show, ==, 2);
++	g_assert_cmpuint (fixture.n_hide, ==, 1);
++
++	/* As Escape does */
++	gtk_widget_activate_action (get_list (&fixture), "assistant.hide", NULL);
++	wait_until_open (&fixture, FALSE);
++	g_assert_cmpuint (fixture.n_show, ==, 2);
++	g_assert_cmpuint (fixture.n_hide, ==, 2);
++
++	gtk_source_completion_show (fixture.completion);
++	wait_until_open (&fixture, TRUE);
++	g_assert_cmpuint (fixture.n_show, ==, 3);
++	g_assert_cmpuint (fixture.n_hide, ==, 2);
++
++	gtk_source_completion_hide (fixture.completion);
++	wait_until_open (&fixture, FALSE);
++	g_assert_cmpuint (fixture.n_show, ==, 3);
++	g_assert_cmpuint (fixture.n_hide, ==, 3);
++
++	gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++int
++main (int argc, char **argv)
++{
++	int ret;
++
++	gtk_test_init (&argc, &argv);
++	gtk_source_init ();
++	g_test_add_func ("/Completion/signals", test_signals);
++	ret = g_test_run ();
++	gtk_source_finalize ();
++
++	return ret;
++}

@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:36:35 +0100
+Subject: [PATCH] listbox: Leave filtered rows out when sharing out a height
+
+To find its natural width for a height, a list box shares the height out
+among its rows. It included the rows that its filter hides, so it
+measured rows for a height that was not theirs, and GTK logged size
+warnings.
+
+Share the height out among the rows that are shown. The natural width of
+the filtered rows still counts, so that the list keeps its width during
+filtering.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4078
+Packet: gtk-list-box-filter-measure
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbox.c b/gtk/gtklistbox.c
+index 5c38cf39cd5dae6c9293d7e0338e20e7b6a14841..c66711664433b9e07bb24a677b3d2f5f438b66e4 100644
+--- a/gtk/gtklistbox.c
++++ b/gtk/gtklistbox.c
+@@ -2734,6 +2734,9 @@ gtk_list_box_measure_width_for_height (GtkListBox *box,
+       *minimum = MAX (*minimum, row_min);
+       *natural = MAX (*natural, row_nat);
+ 
++      if (!row_is_visible (row))
++        continue;
++
+       if (for_height >= 0 && gtk_widget_compute_expand (GTK_WIDGET (row), GTK_ORIENTATION_VERTICAL))
+         n_vexpand_children++;
+ 
+@@ -2811,6 +2814,14 @@ gtk_list_box_measure_width_for_height (GtkListBox *box,
+       if (!gtk_widget_get_visible (GTK_WIDGET (row)))
+         continue;
+ 
++      if (!row_is_visible (row))
++        {
++          gtk_widget_measure (GTK_WIDGET (row), GTK_ORIENTATION_HORIZONTAL,
++                              -1, &row_min, &row_nat, NULL, NULL);
++          *natural = MAX (*natural, row_nat);
++          continue;
++        }
++
+       if (ROW_PRIV (row)->header != NULL)
+         {
+           row_height = sizes[i].minimum_size;
+diff --git a/testsuite/gtk/listbox.c b/testsuite/gtk/listbox.c
+index c177070f95bffb9034717826df9fbcc2ad87fbdb..4c3ce233b90620cbc476f6ff0823517eb0812223 100644
+--- a/testsuite/gtk/listbox.c
++++ b/testsuite/gtk/listbox.c
+@@ -541,6 +541,43 @@ test_header_measure (void)
+   g_object_unref (list);
+ }
+ 
++static gboolean
++filter_first_row (GtkListBoxRow *row,
++                  gpointer       data)
++{
++  return gtk_list_box_row_get_index (row) == 0;
++}
++
++static void
++test_filter_measure (void)
++{
++  GtkListBox *list;
++  GtkWidget *label;
++  int height, natural, natural_for_height;
++
++  list = GTK_LIST_BOX (gtk_list_box_new ());
++  g_object_ref_sink (list);
++
++  for (int i = 0; i < 20; i++)
++    {
++      label = gtk_label_new ("one two three four five six seven eight nine ten");
++      gtk_label_set_wrap (GTK_LABEL (label), TRUE);
++      gtk_list_box_append (list, label);
++    }
++
++  gtk_widget_measure (GTK_WIDGET (list), GTK_ORIENTATION_HORIZONTAL, -1,
++                      NULL, &natural, NULL, NULL);
++  gtk_list_box_set_filter_func (list, filter_first_row, NULL, NULL);
++
++  gtk_widget_measure (GTK_WIDGET (list), GTK_ORIENTATION_VERTICAL, -1,
++                      &height, NULL, NULL, NULL);
++  gtk_widget_measure (GTK_WIDGET (list), GTK_ORIENTATION_HORIZONTAL, height,
++                      NULL, &natural_for_height, NULL, NULL);
++  g_assert_cmpint (natural_for_height, ==, natural);
++
++  g_object_unref (list);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -554,6 +591,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listbox/focus-widget-removed", test_focus_widget_removed);
+   g_test_add_func ("/listbox/move-cursor-from-child", test_move_cursor_from_child);
+   g_test_add_func ("/listbox/header-measure", test_header_measure);
++  g_test_add_func ("/listbox/filter-measure", test_filter_measure);
+ 
+   return g_test_run ();
+ }

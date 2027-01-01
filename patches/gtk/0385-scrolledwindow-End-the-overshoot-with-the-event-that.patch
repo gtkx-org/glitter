@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:35:48 +0100
+Subject: [PATCH] scrolledwindow: End the overshoot with the event that reaches
+ it
+
+The last movement of a touchpad scroll and its end can come in one
+event. When that event reached the maximum overshoot, the scrolled
+window took the scroll for one that is over and did not spring back. The
+overshoot glow stayed until the pointer moved or the next scroll.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3644
+Packet: gtk-scrolled-window-overshoot-end
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkscrolledwindow.c b/gtk/gtkscrolledwindow.c
+index 33fb4a1d2d6e6ede6b5a68268a305968364e9c8d..91213aaf8f418111050eb56b55d2bbb3a05c8fc7 100644
+--- a/gtk/gtkscrolledwindow.c
++++ b/gtk/gtkscrolledwindow.c
+@@ -1580,7 +1580,11 @@ scroll_controller_decelerate (GtkEventControllerScroll *scroll,
+   gboolean shifted;
+   GdkModifierType state;
+ 
+-  if (!priv->scrolling)
++  /* When the event that ends the scroll also reaches the maximum overshoot,
++   * captured_scroll_cb() has just unset priv->scrolling
++   */
++  if (!priv->scrolling &&
++      !_gtk_scrolled_window_get_overshoot (scrolled_window, NULL, NULL))
+     return;
+ 
+   scroll_unit = gtk_event_controller_scroll_get_unit (scroll);
+diff --git a/testsuite/gtk/scrolledwindow.c b/testsuite/gtk/scrolledwindow.c
+index a5e316587f7b99533c5407c4dafb4f6e4963b7e1..dfa9b11bf63cffdb5b56eb768492801daa13d9ac 100644
+--- a/testsuite/gtk/scrolledwindow.c
++++ b/testsuite/gtk/scrolledwindow.c
+@@ -758,6 +758,95 @@ hscroll_rtl_child (gconstpointer data)
+   test_hscroll (data, GTK_TEXT_DIR_LTR, GTK_TEXT_DIR_RTL);
+ }
+ 
++static void
++scroll_touchpad (GtkWidget *widget,
++                 double     delta_y,
++                 gboolean   is_stop)
++{
++  GdkMotionEvent *motion = create_event (widget, GDK_TYPE_MOTION_EVENT, GDK_MOTION_NOTIFY);
++  GdkScrollEvent *event = create_event (widget, GDK_TYPE_SCROLL_EVENT, GDK_SCROLL);
++
++  motion->x = motion->y = VIEW_SIZE / 2;
++  inject_event (widget, (GdkEvent *) motion);
++
++  event->direction = GDK_SCROLL_SMOOTH;
++  event->delta_y = delta_y;
++  event->is_stop = is_stop;
++  event->unit = GDK_SCROLL_UNIT_SURFACE;
++  inject_event (widget, (GdkEvent *) event);
++}
++
++/* Returns what the widget draws */
++static GBytes *
++render (GtkWidget *widget)
++{
++  GdkPaintable *paintable;
++  GtkSnapshot *snapshot = gtk_snapshot_new ();
++  GskRenderNode *node;
++  GBytes *bytes;
++
++  gtk_test_widget_wait_for_draw (widget);
++  paintable = gtk_widget_paintable_new (widget);
++  gdk_paintable_snapshot (paintable, snapshot, VIEW_SIZE, VIEW_SIZE);
++  node = gtk_snapshot_free_to_node (snapshot);
++  g_assert_nonnull (node);
++  bytes = gsk_render_node_serialize (node);
++  gsk_render_node_unref (node);
++  g_object_unref (paintable);
++
++  return bytes;
++}
++
++static gboolean
++is_drawn_as (GtkWidget *widget,
++             GBytes    *expected)
++{
++  GBytes *bytes = render (widget);
++  gboolean equal = g_bytes_equal (bytes, expected);
++
++  g_bytes_unref (bytes);
++
++  return equal;
++}
++
++/* The glow fades after a touchpad scroll past the edge, also when the
++ * end of the scroll comes in the same event as its last movement
++ */
++static void
++test_overshoot_ends (gconstpointer data)
++{
++  gboolean in_one_event = GPOINTER_TO_INT (data);
++  GtkWidget *window, *scrolled_window, *child;
++  GBytes *at_rest;
++
++  child = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_widget_set_size_request (child, -1, BOX_SIZE);
++  scrolled_window = gtk_scrolled_window_new ();
++  gtk_scrolled_window_set_overlay_scrolling (GTK_SCROLLED_WINDOW (scrolled_window), FALSE);
++  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scrolled_window), child);
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), VIEW_SIZE, VIEW_SIZE);
++  gtk_window_set_decorated (GTK_WINDOW (window), FALSE);
++  gtk_window_set_child (GTK_WINDOW (window), scrolled_window);
++  gtk_window_present (GTK_WINDOW (window));
++  at_rest = render (scrolled_window);
++
++  scroll_touchpad (scrolled_window, -10, FALSE);
++  scroll_touchpad (scrolled_window, -10, FALSE);
++  g_assert_false (is_drawn_as (scrolled_window, at_rest));
++
++  scroll_touchpad (scrolled_window, -100, in_one_event);
++  if (!in_one_event)
++    scroll_touchpad (scrolled_window, 0, TRUE);
++  g_assert_false (is_drawn_as (scrolled_window, at_rest));
++
++  for (guint i = 0; i < 200 && !is_drawn_as (scrolled_window, at_rest); i++);
++  g_assert_true (is_drawn_as (scrolled_window, at_rest));
++
++  g_bytes_unref (at_rest);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -792,6 +881,9 @@ main (int argc, char **argv)
+   g_test_add_func ("/sizing/scrolledwindow/nonoverlay_always_width_min_max", nonoverlay_always_width_min_max);
+   g_test_add_func ("/sizing/scrolledwindow/nonoverlay_always_height_min_max", nonoverlay_always_height_min_max);
+ 
++  g_test_add_data_func ("/overshoot/ends/separately", GINT_TO_POINTER (FALSE), test_overshoot_ends);
++  g_test_add_data_func ("/overshoot/ends/in-one-event", GINT_TO_POINTER (TRUE), test_overshoot_ends);
++
+   for (guint i = 0; i < G_N_ELEMENTS (hscroll_children); i++)
+     {
+       const HScrollChild *child = &hscroll_children[i];

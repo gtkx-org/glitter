@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:40:19 +0100
+Subject: [PATCH] printcompositor: Declare the default of print-line-numbers
+
+The property declared 1, but a new compositor prints no line numbers. Code
+that resets the property to its declared default turned them on. Test
+included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3801
+Packet: gtksourceview-print-line-numbers-default
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourceprintcompositor.c b/gtksourceview/gtksourceprintcompositor.c
+index efa5cb35dfb909356a37c4278863daf524d06658..bb438f963c07df5b2496e8482d9e3776a41bd088 100644
+--- a/gtksourceview/gtksourceprintcompositor.c
++++ b/gtksourceview/gtksourceprintcompositor.c
+@@ -514,7 +514,7 @@ gtk_source_print_compositor_class_init (GtkSourcePrintCompositorClass *klass)
+ 		g_param_spec_uint ("print-line-numbers",
+ 		                   "Print Line Numbers",
+ 		                   "",
+-		                   0, 100, 1,
++		                   0, 100, 0,
+ 		                   (G_PARAM_READWRITE |
+ 		                    G_PARAM_EXPLICIT_NOTIFY |
+ 		                    G_PARAM_STATIC_STRINGS));
+diff --git a/testsuite/test-printcompositor.c b/testsuite/test-printcompositor.c
+index 6074e75eb3c8757ba24cd337c1cb7870eba0bd44..918449aa5173471c554272e4f6c436b994fb9633 100644
+--- a/testsuite/test-printcompositor.c
++++ b/testsuite/test-printcompositor.c
+@@ -87,6 +87,20 @@ test_default_font_names (void)
+ 	g_object_unref (buffer);
+ }
+ 
++static void
++test_print_line_numbers_default (void)
++{
++	GtkSourceBuffer *buffer = gtk_source_buffer_new (NULL);
++	GtkSourcePrintCompositor *compositor = gtk_source_print_compositor_new (buffer);
++	GParamSpec *pspec = g_object_class_find_property (G_OBJECT_GET_CLASS (compositor), "print-line-numbers");
++
++	g_assert_cmpuint (gtk_source_print_compositor_get_print_line_numbers (compositor), ==,
++	                  g_value_get_uint (g_param_spec_get_default_value (pspec)));
++
++	g_object_unref (compositor);
++	g_object_unref (buffer);
++}
++
+ int
+ main (int argc, char** argv)
+ {
+@@ -95,6 +109,7 @@ main (int argc, char** argv)
+ 	g_test_add_func ("/PrintCompositor/buffer-ref", test_buffer_ref);
+ 	g_test_add_func ("/PrintCompositor/buffer-view-ref", test_buffer_view_ref);
+ 	g_test_add_func ("/PrintCompositor/default-font-names", test_default_font_names);
++	g_test_add_func ("/PrintCompositor/print-line-numbers-default", test_print_line_numbers_default);
+ 
+ 	return g_test_run();
+ }

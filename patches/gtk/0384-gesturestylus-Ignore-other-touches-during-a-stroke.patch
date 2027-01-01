@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 04:02:38 +0100
+Subject: [PATCH] gesturestylus: Ignore other touches during a stroke
+
+With stylus-only off, a second finger or a palm that touched the widget
+during a stroke emitted signals of its own. Once the gesture only emits
+them while it is recognized, the stroke got no up signal instead,
+because a second touch ends the recognition.
+
+Ignore other touches, and a pointer during a touch, until the stroke
+ends.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3474
+Packet: gtk-gesture-stylus-button
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkgesturestylus.c b/gtk/gtkgesturestylus.c
+index 78051bd3c7aac235d8d3ea16c1918185fe8e8d16..5f8ebc7b03bd94ff5759ff36898024299c05500f 100644
+--- a/gtk/gtkgesturestylus.c
++++ b/gtk/gtkgesturestylus.c
+@@ -95,9 +95,27 @@ gtk_gesture_stylus_filter_event (GtkEventController *controller,
+                                  GdkEvent           *event)
+ {
+   GtkGestureStylusPrivate *priv;
++  GtkGesture *gesture = GTK_GESTURE (controller);
+ 
+   priv = gtk_gesture_stylus_get_instance_private (GTK_GESTURE_STYLUS (controller));
+ 
++  switch ((guint) gdk_event_get_event_type (event))
++    {
++    case GDK_BUTTON_PRESS:
++    case GDK_BUTTON_RELEASE:
++    case GDK_MOTION_NOTIFY:
++    case GDK_TOUCH_BEGIN:
++    case GDK_TOUCH_UPDATE:
++    case GDK_TOUCH_END:
++      /* Another finger, or a palm, doesn't end the interaction */
++      if (gtk_gesture_is_active (gesture) &&
++          !gtk_gesture_handles_sequence (gesture, gdk_event_get_event_sequence (event)))
++        return TRUE;
++      break;
++    default:
++      break;
++    }
++
+   switch ((guint) gdk_event_get_event_type (event))
+     {
+     case GDK_BUTTON_PRESS:
+diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
+index ab4431263f96984971516854b01aca9666dcbb3b..04f856e39823dd3d96ff901f55f2464a577b15dc 100644
+--- a/testsuite/gtk/gestures.c
++++ b/testsuite/gtk/gestures.c
+@@ -2396,6 +2396,60 @@ test_stylus_mouse (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++/* A finger or a palm that touches the widget during a stroke does not end it */
++static void
++test_stylus_second_touch (gconstpointer data)
++{
++  gboolean second_lifts_first = GPOINTER_TO_INT (data);
++  GtkWidget *window, *content;
++  GtkGesture *gesture;
++  GString *str = g_string_new ("");
++  double x, y;
++
++  content = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), content);
++  gtk_window_set_default_size (GTK_WINDOW (window), 200, 200);
++  show_toplevel (GTK_WINDOW (window));
++  widget_to_surface_coords (content, 0, 0, &x, &y);
++
++  gesture = gtk_gesture_stylus_new ();
++  gtk_gesture_stylus_set_stylus_only (GTK_GESTURE_STYLUS (gesture), FALSE);
++  g_signal_connect (gesture, "down", G_CALLBACK (stylus_down_cb), str);
++  g_signal_connect (gesture, "up", G_CALLBACK (stylus_up_cb), str);
++  g_signal_connect (gesture, "motion", G_CALLBACK (stylus_motion_cb), str);
++  g_signal_connect (gesture, "proximity", G_CALLBACK (stylus_proximity_cb), str);
++  gtk_widget_add_controller (content, GTK_EVENT_CONTROLLER (gesture));
++
++  touch_state[0].x = x + 10;
++  touch_state[0].y = y + 10;
++  point_press (&touch_state[0], content, 1);
++  touch_state[1].x = x + 80;
++  touch_state[1].y = y + 80;
++  point_press (&touch_state[1], content, 1);
++  point_update (&touch_state[1], content, x + 90, y + 90);
++  point_update (&touch_state[0], content, x + 20, y + 20);
++  if (second_lifts_first)
++    point_release (&touch_state[1], 1);
++  point_update (&touch_state[0], content, x + 30, y + 30);
++  point_release (&touch_state[0], 1);
++  if (!second_lifts_first)
++    {
++      point_update (&touch_state[1], content, x + 80, y + 80);
++      point_release (&touch_state[1], 1);
++    }
++
++  g_assert_cmpstr (str->str, ==,
++                   "down (10, 10), "
++                   "motion (20, 20), "
++                   "motion (30, 30), "
++                   "up (30, 30)");
++  g_assert_false (gtk_gesture_is_active (gesture));
++
++  g_string_free (str, TRUE);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -2428,6 +2482,8 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/gestures/stylus/mouse/any-button", GUINT_TO_POINTER (0), test_stylus_mouse);
+   g_test_add_data_func ("/gestures/stylus/mouse/primary", GUINT_TO_POINTER (GDK_BUTTON_PRIMARY), test_stylus_mouse);
+   g_test_add_data_func ("/gestures/stylus/mouse/secondary", GUINT_TO_POINTER (GDK_BUTTON_SECONDARY), test_stylus_mouse);
++  g_test_add_data_func ("/gestures/stylus/second-touch/lifts-first", GINT_TO_POINTER (TRUE), test_stylus_second_touch);
++  g_test_add_data_func ("/gestures/stylus/second-touch/lifts-last", GINT_TO_POINTER (FALSE), test_stylus_second_touch);
+ #if 0
+   g_test_add_func ("/gestures/grabs/gestures-outside-grab", test_gestures_outside_grab);
+   g_test_add_func ("/gestures/grabs/gestures-inside-grab", test_gestures_inside_grab);

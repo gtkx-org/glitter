@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:36:56 +0100
+Subject: [PATCH] pagesetup: Initialize one orientation button
+
+The template marks grouped orientation buttons active before grouping.
+This leaves conflicting initial selections, so setting landscape can
+still return portrait.
+
+Keep portrait active initially and cover public orientation round trips
+in the template tests.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3536
+Packet: gtk-page-setup-orientation
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10494
+Applied-Upstream: no
+
+diff --git a/gtk/print/ui/gtkpagesetupunixdialog.ui b/gtk/print/ui/gtkpagesetupunixdialog.ui
+index 21315e0d05ed29add51893f3547dba8427d30dc4..da725c82f3c8c317e644dd02cafcc8404aee0a74 100644
+--- a/gtk/print/ui/gtkpagesetupunixdialog.ui
++++ b/gtk/print/ui/gtkpagesetupunixdialog.ui
+@@ -107,7 +107,6 @@
+             </child>
+             <child>
+               <object class="GtkCheckButton" id="reverse_portrait_radio">
+-                <property name="active">1</property>
+                 <property name="group">portrait_radio</property>
+                 <property name="label" translatable="yes">Reverse portrait</property>
+                 <layout>
+@@ -119,7 +118,6 @@
+             <child>
+               <object class="GtkCheckButton" id="landscape_radio">
+                 <property name="hexpand">1</property>
+-                <property name="active">1</property>
+                 <property name="group">portrait_radio</property>
+                 <property name="label" translatable="yes">Landscape</property>
+                 <layout>
+diff --git a/testsuite/gtk/templates.c b/testsuite/gtk/templates.c
+index cf038e6fd1cd4ca723b16c7ded7d59869a97a9fb..e0dd21361efe6b2e594e4774b8de883b816062ff 100644
+--- a/testsuite/gtk/templates.c
++++ b/testsuite/gtk/templates.c
+@@ -399,6 +399,33 @@ test_page_setup_unix_dialog_show (void)
+   gtk_window_destroy (GTK_WINDOW (widget));
+ }
+ 
++static void
++test_page_setup_unix_dialog_orientation (void)
++{
++  const GtkPageOrientation orientations[] = {
++    GTK_PAGE_ORIENTATION_PORTRAIT,
++    GTK_PAGE_ORIENTATION_LANDSCAPE,
++    GTK_PAGE_ORIENTATION_REVERSE_PORTRAIT,
++    GTK_PAGE_ORIENTATION_REVERSE_LANDSCAPE
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (orientations); i++)
++    {
++      GtkWidget *widget;
++      GtkPageSetup *setup;
++      GtkPageSetup *result;
++
++      widget = gtk_page_setup_unix_dialog_new ("Setup your Page !", NULL);
++      setup = gtk_page_setup_new ();
++      gtk_page_setup_set_orientation (setup, orientations[i]);
++      gtk_page_setup_unix_dialog_set_page_setup (GTK_PAGE_SETUP_UNIX_DIALOG (widget), setup);
++      result = gtk_page_setup_unix_dialog_get_page_setup (GTK_PAGE_SETUP_UNIX_DIALOG (widget));
++      g_assert_cmpint (gtk_page_setup_get_orientation (result), ==, orientations[i]);
++      gtk_window_destroy (GTK_WINDOW (widget));
++      g_object_unref (setup);
++    }
++}
++
+ static void
+ test_print_unix_dialog_basic (void)
+ {
+@@ -465,6 +492,7 @@ main (int argc, char **argv)
+ #ifdef HAVE_UNIX_PRINT_WIDGETS
+   g_test_add_func ("/template/GtkPageSetupUnixDialog/basic", test_page_setup_unix_dialog_basic);
+   g_test_add_func ("/template/GtkPageSetupUnixDialog/show", test_page_setup_unix_dialog_show);
++  g_test_add_func ("/template/GtkPageSetupUnixDialog/orientation", test_page_setup_unix_dialog_orientation);
+   g_test_add_func ("/template/GtkPrintUnixDialog/basic", test_print_unix_dialog_basic);
+   g_test_add_func ("/template/GtkPrintUnixDialog/show", test_print_unix_dialog_show);
+ #endif

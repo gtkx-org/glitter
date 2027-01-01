@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:36:19 +0100
+Subject: [PATCH] listbox: Measure rows and headers for their own height
+
+To find its natural width for a height, a list box gives each row and
+each header a part of that height. It then measured the row for the part
+of its header, and the header for the part of its row. GTK logged a
+warning if the header was shorter than the row. If it was taller, the
+list got too narrow and wrapped its text.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4064
+Packet: gtk-list-box-header-height
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbox.c b/gtk/gtklistbox.c
+index 039a95ffc22519e5e7584b53f17538be0bf40e67..5c38cf39cd5dae6c9293d7e0338e20e7b6a14841 100644
+--- a/gtk/gtklistbox.c
++++ b/gtk/gtklistbox.c
+@@ -2811,17 +2811,6 @@ gtk_list_box_measure_width_for_height (GtkListBox *box,
+       if (!gtk_widget_get_visible (GTK_WIDGET (row)))
+         continue;
+ 
+-      row_height = sizes[i].minimum_size;
+-      if (gtk_widget_compute_expand (GTK_WIDGET (row), GTK_ORIENTATION_VERTICAL))
+-        row_height += extra_height / n_vexpand_children;
+-
+-      gtk_widget_measure (GTK_WIDGET (row), GTK_ORIENTATION_HORIZONTAL,
+-                          row_height, &row_min, &row_nat,
+-                          NULL, NULL);
+-
+-      *natural = MAX (*natural, row_nat);
+-      i++;
+-
+       if (ROW_PRIV (row)->header != NULL)
+         {
+           row_height = sizes[i].minimum_size;
+@@ -2835,6 +2824,17 @@ gtk_list_box_measure_width_for_height (GtkListBox *box,
+           *natural = MAX (*natural, row_nat);
+           i++;
+         }
++
++      row_height = sizes[i].minimum_size;
++      if (gtk_widget_compute_expand (GTK_WIDGET (row), GTK_ORIENTATION_VERTICAL))
++        row_height += extra_height / n_vexpand_children;
++
++      gtk_widget_measure (GTK_WIDGET (row), GTK_ORIENTATION_HORIZONTAL,
++                          row_height, &row_min, &row_nat,
++                          NULL, NULL);
++
++      *natural = MAX (*natural, row_nat);
++      i++;
+     }
+ 
+   g_free (sizes);
+diff --git a/testsuite/gtk/listbox.c b/testsuite/gtk/listbox.c
+index d0d6a82cc6162af7f61580af62abc5af0c96b082..c177070f95bffb9034717826df9fbcc2ad87fbdb 100644
+--- a/testsuite/gtk/listbox.c
++++ b/testsuite/gtk/listbox.c
+@@ -500,6 +500,47 @@ test_move_cursor_from_child (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++add_tall_header (GtkListBoxRow *row,
++                 GtkListBoxRow *before,
++                 gpointer       data)
++{
++  GtkWidget *header;
++
++  if (gtk_list_box_row_get_header (row) != NULL)
++    return;
++
++  header = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_widget_set_size_request (header, 1, 200);
++  gtk_list_box_row_set_header (row, header);
++}
++
++static void
++test_header_measure (void)
++{
++  GtkListBox *list;
++  GtkWidget *label;
++  int height, natural, natural_for_height;
++
++  list = GTK_LIST_BOX (gtk_list_box_new ());
++  g_object_ref_sink (list);
++
++  label = gtk_label_new ("one two three four five six seven eight");
++  gtk_label_set_wrap (GTK_LABEL (label), TRUE);
++  gtk_list_box_append (list, label);
++  gtk_list_box_set_header_func (list, add_tall_header, NULL, NULL);
++
++  gtk_widget_measure (GTK_WIDGET (list), GTK_ORIENTATION_VERTICAL, -1,
++                      &height, NULL, NULL, NULL);
++  gtk_widget_measure (GTK_WIDGET (list), GTK_ORIENTATION_HORIZONTAL, -1,
++                      NULL, &natural, NULL, NULL);
++  gtk_widget_measure (GTK_WIDGET (list), GTK_ORIENTATION_HORIZONTAL, height,
++                      NULL, &natural_for_height, NULL, NULL);
++  g_assert_cmpint (natural_for_height, ==, natural);
++
++  g_object_unref (list);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -512,6 +553,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listbox/header", test_header);
+   g_test_add_func ("/listbox/focus-widget-removed", test_focus_widget_removed);
+   g_test_add_func ("/listbox/move-cursor-from-child", test_move_cursor_from_child);
++  g_test_add_func ("/listbox/header-measure", test_header_measure);
+ 
+   return g_test_run ();
+ }

@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:38:40 +0100
+Subject: [PATCH] checkbutton: Skip radio buttons that can't take the focus
+
+The arrow keys activated the next button of a group even when it wasn't
+focusable. The focus stayed on the old button, so each further key
+activated the same button again and never reached the ones behind it.
+
+Go on to the next button that takes the focus.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4120
+Packet: gtk-checkbutton-unfocusable
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcheckbutton.c b/gtk/gtkcheckbutton.c
+index bb66159f918b5bc515f0892938bd80e8388a1e14..7a969ba5df756f23f756f86615723e0db088ed13 100644
+--- a/gtk/gtkcheckbutton.c
++++ b/gtk/gtkcheckbutton.c
+@@ -559,7 +559,8 @@ gtk_check_button_focus (GtkWidget         *widget,
+         {
+           GtkWidget *child = g_ptr_array_index (child_array, i);
+ 
+-          if (gtk_widget_get_mapped (child) && gtk_widget_is_sensitive (child))
++          if (gtk_widget_get_mapped (child) && gtk_widget_is_sensitive (child) &&
++              (child == widget || gtk_widget_grab_focus (child)))
+             {
+               new_focus = child;
+               break;
+@@ -570,7 +571,6 @@ gtk_check_button_focus (GtkWidget         *widget,
+ 
+       if (new_focus && new_focus != widget)
+         {
+-          gtk_widget_grab_focus (new_focus);
+           gtk_widget_activate (new_focus);
+           return TRUE;
+         }
+diff --git a/testsuite/gtk/focus-chain/radio-group.down b/testsuite/gtk/focus-chain/radio-group.down
+new file mode 100644
+index 0000000000000000000000000000000000000000..4e6d2b02bb802d1721fe6aa0f7e1b5e4915eca83
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/radio-group.down
+@@ -0,0 +1,3 @@
++radio1
++radio3
++STOP
+diff --git a/testsuite/gtk/focus-chain/radio-group.ui b/testsuite/gtk/focus-chain/radio-group.ui
+new file mode 100644
+index 0000000000000000000000000000000000000000..a0246cc432aaa093f3469509037748ec7f40a126
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/radio-group.ui
+@@ -0,0 +1,27 @@
++<interface>
++  <object class="GtkWindow" id="window">
++    <property name="child">
++      <object class="GtkBox">
++        <property name="orientation">vertical</property>
++        <child>
++          <object class="GtkCheckButton" id="radio1">
++            <property name="name">radio1</property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkCheckButton" id="radio2">
++            <property name="name">radio2</property>
++            <property name="group">radio1</property>
++            <property name="focusable">0</property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkCheckButton" id="radio3">
++            <property name="name">radio3</property>
++            <property name="group">radio1</property>
++          </object>
++        </child>
++      </object>
++    </property>
++  </object>
++</interface>
+diff --git a/testsuite/gtk/focus-chain/radio-group.up b/testsuite/gtk/focus-chain/radio-group.up
+new file mode 100644
+index 0000000000000000000000000000000000000000..1aa7583ec66ae148c261e3a479af1d272b4801cb
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/radio-group.up
+@@ -0,0 +1,3 @@
++radio3
++radio1
++STOP
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 59d0d915737a6513862550d1c6448b4fdd2a165a..d32ad26f7736d5b3f94dd7961b43c1e9e38ad9df 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -270,6 +270,8 @@ focus_chain_tests = [
+   [ 'listbox', 'down' ],
+   [ 'listview-headers', 'tab' ],
+   [ 'listview-headers', 'tab-backward' ],
++  [ 'radio-group', 'down' ],
++  [ 'radio-group', 'up' ],
+   [ 'unfocusable', 'tab' ],
+   [ 'unfocusable', 'tab-backward' ],
+   [ 'widget-factory', 'tab' ],

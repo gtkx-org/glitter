@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:49:58 +0100
+Subject: [PATCH] view-switcher: Move the focus to the tab of the visible page
+
+When an earlier page became visible, the switcher kept the tab of the later
+one as the active tab, so Tab moved the focus to a tab that wasn't selected.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4128
+Packet: adw-view-switcher-focus-hidden-page
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-view-switcher.c b/src/adw-view-switcher.c
+index 9bdd019181a478c7c5ece39292b1d9bd10dbe5b5..6a907a0caf9cd589f0b5d933a025a9c290e320e9 100644
+--- a/src/adw-view-switcher.c
++++ b/src/adw-view-switcher.c
+@@ -303,7 +303,8 @@ selection_changed_cb (AdwViewSwitcher   *self,
+       selected = gtk_selection_model_is_selected (self->pages, i);
+       gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (button), selected);
+ 
+-      self->active_button = button;
++      if (selected)
++        self->active_button = button;
+ 
+       gtk_accessible_update_state (GTK_ACCESSIBLE (button),
+                                    GTK_ACCESSIBLE_STATE_SELECTED, selected,
+diff --git a/tests/test-view-switcher.c b/tests/test-view-switcher.c
+index 03df77d26d041258b35d7442136140ab59878e9d..2b6404f79de466aed702bd53a62dfb05b5b0dd94 100644
+--- a/tests/test-view-switcher.c
++++ b/tests/test-view-switcher.c
+@@ -92,6 +92,35 @@ test_adw_view_switcher_keep_tabs (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_adw_view_switcher_focus_visible_page (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *switcher = adw_view_switcher_new ();
++  AdwViewStack *stack = ADW_VIEW_STACK (adw_view_stack_new ());
++  GtkWidget *first = adw_bin_new ();
++  GtkWidget *third = adw_bin_new ();
++
++  adw_view_stack_add_titled (stack, first, NULL, "First");
++  adw_view_stack_add_titled (stack, adw_bin_new (), NULL, "Second");
++  adw_view_stack_add_titled (stack, third, NULL, "Third");
++  adw_view_switcher_set_stack (ADW_VIEW_SWITCHER (switcher), stack);
++  gtk_window_set_child (GTK_WINDOW (window), switcher);
++  gtk_window_present (GTK_WINDOW (window));
++
++  adw_view_stack_set_visible_child (stack, third);
++  gtk_window_set_focus (GTK_WINDOW (window), NULL);
++  gtk_widget_grab_focus (switcher);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == gtk_widget_get_last_child (switcher));
++
++  adw_view_stack_set_visible_child (stack, first);
++  gtk_window_set_focus (GTK_WINDOW (window), NULL);
++  gtk_widget_grab_focus (switcher);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == gtk_widget_get_first_child (switcher));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -102,6 +131,7 @@ main (int   argc,
+   g_test_add_func("/Adwaita/ViewSwitcher/policy", test_adw_view_switcher_policy);
+   g_test_add_func("/Adwaita/ViewSwitcher/stack", test_adw_view_switcher_stack);
+   g_test_add_func("/Adwaita/ViewSwitcher/keep_tabs", test_adw_view_switcher_keep_tabs);
++  g_test_add_func("/Adwaita/ViewSwitcher/focus_visible_page", test_adw_view_switcher_focus_visible_page);
+ 
+   return g_test_run();
+ }

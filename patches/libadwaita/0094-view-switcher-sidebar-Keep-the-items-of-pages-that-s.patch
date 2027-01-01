@@ -1,0 +1,322 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 04:09:08 +0100
+Subject: [PATCH] view-switcher-sidebar: Keep the items of pages that stay
+
+The sidebar created every item anew when a page was added to the stack, removed
+from it, shown or hidden, so the keyboard focus jumped from the user's item to
+the first one.
+
+Create and remove only the items of the pages that change. The visibility of an
+item already follows its page. Only the removal of a page that starts a later
+section still creates the items anew, since its pages join the section before.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3597
+Packet: adw-view-switcher-sidebar-items-recreated
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-view-switcher-sidebar.c b/src/adw-view-switcher-sidebar.c
+index ebb958f6db8391784313ee4fe409a32656d7b990..25e2fccf2a9ba36056cb4579e6d5d58e6d5f2f58 100644
+--- a/src/adw-view-switcher-sidebar.c
++++ b/src/adw-view-switcher-sidebar.c
+@@ -205,37 +205,34 @@ add_item (AdwViewSwitcherSidebar *self,
+ }
+ 
+ static void
+-populate_sidebar (AdwViewSwitcherSidebar *self)
++add_page (AdwViewSwitcherSidebar *self,
++          guint                   position)
+ {
+-  guint i, n = g_list_model_get_n_items (self->pages);
+-  GtkWidget *visible_child;
+-  AdwViewStackPage *page;
+-  guint index = GTK_INVALID_LIST_POSITION;
+-  AdwSidebarSection *section = NULL;
+-
+-  for (i = 0; i < n; i++) {
+-    page = g_list_model_get_item (self->pages, i);
+-
+-    if (!section || adw_view_stack_page_get_starts_section (page)) {
+-      if (section)
+-        adw_sidebar_append (ADW_SIDEBAR (self->sidebar), section);
+-
+-      section = adw_sidebar_section_new ();
+-      g_object_bind_property (page, "section-title", section, "title", G_BINDING_SYNC_CREATE);
+-    }
+-
+-    add_item (self, section, page, i);
++  AdwSidebar *sidebar = ADW_SIDEBAR (self->sidebar);
++  AdwViewStackPage *page = g_list_model_get_item (self->pages, position);
++  AdwSidebarSection *section;
++
++  if (position == 0 || adw_view_stack_page_get_starts_section (page)) {
++    section = adw_sidebar_section_new ();
++    g_object_bind_property (page, "section-title", section, "title", G_BINDING_SYNC_CREATE);
++    adw_sidebar_append (sidebar, section);
++  } else {
++    section = adw_sidebar_item_get_section (adw_sidebar_get_item (sidebar, position - 1));
+   }
+ 
+-  if (section)
+-    adw_sidebar_append (ADW_SIDEBAR (self->sidebar), section);
++  /* page ownership is passed into add_item() */
++  add_item (self, section, page, position);
++}
+ 
+-  visible_child = adw_view_stack_get_visible_child (self->stack);
+-  if (visible_child) {
+-    AdwSidebarItem *item;
++static void
++update_selected (AdwViewSwitcherSidebar *self)
++{
++  GtkWidget *visible_child = adw_view_stack_get_visible_child (self->stack);
++  guint index = GTK_INVALID_LIST_POSITION;
+ 
+-    page = adw_view_stack_get_page (self->stack, visible_child);
+-    item = g_hash_table_lookup (self->items, page);
++  if (visible_child) {
++    AdwViewStackPage *page = adw_view_stack_get_page (self->stack, visible_child);
++    AdwSidebarItem *item = g_hash_table_lookup (self->items, page);
+     index = adw_sidebar_item_get_index (item);
+   }
+ 
+@@ -245,79 +242,96 @@ populate_sidebar (AdwViewSwitcherSidebar *self)
+ static void
+ repopulate_sidebar (AdwViewSwitcherSidebar *self)
+ {
++  guint i, n = g_list_model_get_n_items (self->pages);
++
+   adw_sidebar_remove_all (ADW_SIDEBAR (self->sidebar));
+-  populate_sidebar (self);
++  g_hash_table_remove_all (self->items);
++
++  for (i = 0; i < n; i++)
++    add_page (self, i);
++
++  update_selected (self);
++}
++
++static gboolean
++is_item (AdwViewStackPage *page,
++         AdwSidebarItem   *item,
++         AdwSidebarItem   *removed_item)
++{
++  return item == removed_item;
+ }
+ 
+ static void
+-selection_changed_cb (AdwViewSwitcherSidebar *self,
+-                      guint                   position,
+-                      guint                   n_items,
+-                      GtkSelectionModel      *model)
++items_changed_cb (AdwViewSwitcherSidebar *self,
++                  guint                   position,
++                  guint                   removed,
++                  guint                   added)
+ {
+-  GtkWidget *visible_child = adw_view_stack_get_visible_child (self->stack);
+-  guint index = GTK_INVALID_LIST_POSITION;
++  AdwSidebar *sidebar = ADW_SIDEBAR (self->sidebar);
++  guint i;
++
++  if (removed > 0) {
++    AdwSidebarItem *item = adw_sidebar_get_item (sidebar, position);
++    AdwSidebarSection *section = adw_sidebar_item_get_section (item);
++    gboolean is_first = adw_sidebar_item_get_section_index (item) == 0;
++
++    /* Without the page that starts a section, its pages join the previous one */
++    if (removed > 1 || (is_first && position > 0)) {
++      repopulate_sidebar (self);
++      return;
++    }
+ 
+-  if (visible_child) {
+-    AdwViewStackPage *page = adw_view_stack_get_page (self->stack, visible_child);
+-    AdwSidebarItem *item = g_hash_table_lookup (self->items, page);
+-    index = adw_sidebar_item_get_index (item);
++    g_hash_table_foreach_remove (self->items, (GHRFunc) is_item, item);
++    adw_sidebar_section_remove (section, item);
++
++    if (is_first) {
++      AdwViewStackPage *next_page = g_list_model_get_item (self->pages, position);
++
++      if (next_page && !adw_view_stack_page_get_starts_section (next_page))
++        g_object_bind_property (next_page, "section-title", section, "title", G_BINDING_SYNC_CREATE);
++      else
++        adw_sidebar_remove (sidebar, section);
++
++      g_clear_object (&next_page);
++    }
+   }
+ 
+-  adw_sidebar_set_selected (ADW_SIDEBAR (self->sidebar), index);
++  /* AdwViewStack only adds pages at the end */
++  for (i = position; i < position + added; i++)
++    add_page (self, i);
++
++  update_selected (self);
+ }
+ 
+ static void
+ set_stack (AdwViewSwitcherSidebar *self,
+            AdwViewStack           *stack)
+ {
+-  guint i, n;
+-
+   if (!stack)
+     return;
+ 
+   self->stack = g_object_ref (stack);
+   self->pages = g_object_ref (G_LIST_MODEL (adw_view_stack_get_pages (stack)));
+ 
+-  populate_sidebar (self);
+-
+-  n = g_list_model_get_n_items (self->pages);
+-
+-  for (i = 0; i < n; i++) {
+-    AdwViewStackPage *page = g_list_model_get_item (self->pages, i);
+-
+-    g_signal_connect_swapped (page, "notify::visible", G_CALLBACK (repopulate_sidebar), self);
+-
+-    g_object_unref (page);
+-  }
++  repopulate_sidebar (self);
+ 
+-  g_signal_connect_swapped (self->pages, "items-changed", G_CALLBACK (repopulate_sidebar), self);
++  g_signal_connect_swapped (self->pages, "items-changed", G_CALLBACK (items_changed_cb), self);
+   g_signal_connect_swapped (self->pages, "sections-changed", G_CALLBACK (repopulate_sidebar), self);
+-  g_signal_connect_swapped (self->pages, "selection-changed", G_CALLBACK (selection_changed_cb), self);
++  g_signal_connect_swapped (self->pages, "selection-changed", G_CALLBACK (update_selected), self);
+ }
+ 
+ static void
+ unset_stack (AdwViewSwitcherSidebar *self)
+ {
+-  guint i, n;
+-
+   if (!self->stack)
+     return;
+ 
+   adw_sidebar_remove_all (ADW_SIDEBAR (self->sidebar));
++  g_hash_table_remove_all (self->items);
+ 
+-  n = g_list_model_get_n_items (self->pages);
+-
+-  for (i = 0; i < n; i++) {
+-    AdwViewStackPage *page = g_list_model_get_item (self->pages, i);
+-
+-    g_signal_handlers_disconnect_by_func (page, repopulate_sidebar, self);
+-
+-    g_object_unref (page);
+-  }
+-
++  g_signal_handlers_disconnect_by_func (self->pages, items_changed_cb, self);
+   g_signal_handlers_disconnect_by_func (self->pages, repopulate_sidebar, self);
+-  g_signal_handlers_disconnect_by_func (self->pages, selection_changed_cb, self);
++  g_signal_handlers_disconnect_by_func (self->pages, update_selected, self);
+   g_clear_object (&self->pages);
+   g_clear_object (&self->stack);
+ }
+diff --git a/tests/test-view-switcher-sidebar.c b/tests/test-view-switcher-sidebar.c
+index 65a2ebc5e113b3011910b54f674330300dae802f..4fc0ceab6501a08b39d1740f488d04b3ab2b15ce 100644
+--- a/tests/test-view-switcher-sidebar.c
++++ b/tests/test-view-switcher-sidebar.c
+@@ -124,6 +124,87 @@ test_adw_view_switcher_sidebar_placeholder (void)
+   g_assert_finalize_object (sidebar);
+ }
+ 
++static void
++assert_items (AdwViewSwitcherSidebar *sidebar,
++              const char             *expected)
++{
++  AdwSidebar *inner_sidebar = ADW_SIDEBAR (gtk_widget_get_first_child (GTK_WIDGET (sidebar)));
++  GString *items = g_string_new (NULL);
++  AdwSidebarSection *section;
++  AdwSidebarItem *item;
++  guint i, j;
++
++  for (i = 0; (section = adw_sidebar_get_section (inner_sidebar, i)); i++) {
++    g_string_append_printf (items, "[%s]", adw_sidebar_section_get_title (section));
++
++    for (j = 0; (item = adw_sidebar_section_get_item (section, j)); j++) {
++      g_string_append (items, adw_sidebar_item_get_title (item));
++      if (adw_sidebar_get_selected_item (inner_sidebar) == item)
++        g_string_append_c (items, '*');
++    }
++  }
++
++  g_assert_cmpstr (items->str, ==, expected);
++  g_string_free (items, TRUE);
++}
++
++static void
++test_adw_view_switcher_sidebar_keep_items (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  AdwViewSwitcherSidebar *sidebar = ADW_VIEW_SWITCHER_SIDEBAR (adw_view_switcher_sidebar_new ());
++  AdwViewStack *stack = g_object_ref_sink (ADW_VIEW_STACK (adw_view_stack_new ()));
++  AdwViewStackPage *pages[5];
++  GtkWidget *children[5];
++  GtkWidget *focus;
++  int i;
++
++  for (i = 0; i < 5; i++) {
++    const char title[] = { 'A' + i, '\0' };
++
++    children[i] = adw_bin_new ();
++    pages[i] = adw_view_stack_add_titled (stack, children[i], NULL, title);
++  }
++
++  adw_view_stack_page_set_section_title (pages[0], "Main");
++  adw_view_stack_page_set_section_title (pages[1], "First");
++  adw_view_stack_page_set_starts_section (pages[3], TRUE);
++  adw_view_stack_page_set_section_title (pages[3], "Second");
++  adw_view_stack_set_visible_child (stack, children[2]);
++
++  adw_view_switcher_sidebar_set_stack (sidebar, stack);
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (sidebar));
++  gtk_window_present (GTK_WINDOW (window));
++  assert_items (sidebar, "[Main]ABC*[Second]DE");
++
++  gtk_widget_grab_focus (GTK_WIDGET (sidebar));
++  focus = g_object_ref (gtk_window_get_focus (GTK_WINDOW (window)));
++  g_assert_true (GTK_IS_LIST_BOX_ROW (focus));
++
++  adw_view_stack_add_titled (stack, adw_bin_new (), NULL, "F");
++  assert_items (sidebar, "[Main]ABC*[Second]DEF");
++  g_assert_true (gtk_widget_get_root (focus) == GTK_ROOT (window));
++
++  adw_view_stack_remove (stack, children[0]);
++  assert_items (sidebar, "[First]BC*[Second]DEF");
++  g_assert_true (gtk_widget_get_root (focus) == GTK_ROOT (window));
++
++  adw_view_stack_page_set_visible (pages[4], FALSE);
++  adw_view_stack_remove (stack, children[4]);
++  assert_items (sidebar, "[First]BC*[Second]DF");
++  g_assert_true (gtk_widget_get_root (focus) == GTK_ROOT (window));
++
++  adw_view_stack_remove (stack, children[3]);
++  assert_items (sidebar, "[First]BC*F");
++
++  adw_view_stack_set_visible_child (stack, children[1]);
++  assert_items (sidebar, "[First]B*CF");
++
++  g_object_unref (focus);
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_assert_finalize_object (stack);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -135,6 +216,7 @@ main (int   argc,
+   g_test_add_func("/Adwaita/ViewSwitcherSidebar/mode", test_adw_view_switcher_sidebar_mode);
+   g_test_add_func("/Adwaita/ViewSwitcherSidebar/filter", test_adw_view_switcher_sidebar_filter);
+   g_test_add_func("/Adwaita/ViewSwitcherSidebar/placeholder", test_adw_view_switcher_sidebar_placeholder);
++  g_test_add_func("/Adwaita/ViewSwitcherSidebar/keep_items", test_adw_view_switcher_sidebar_keep_items);
+ 
+   return g_test_run();
+ }

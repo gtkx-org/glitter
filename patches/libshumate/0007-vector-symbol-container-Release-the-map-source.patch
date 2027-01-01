@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:34:40 +0100
+Subject: [PATCH] vector-symbol-container: Release the map source
+
+The container takes a reference on the map source and never released it.
+Every map layer has a container, so the source of a layer was never freed.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3758
+Packet: libshumate-map-source-leak
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/shumate/vector/shumate-vector-symbol-container.c b/shumate/vector/shumate-vector-symbol-container.c
+index bcb4e8ffc0c8ea21ac429c782ae27506d82951da..fbe19e25dba0cf1d071fa5a4c3245f306808ea01 100644
+--- a/shumate/vector/shumate-vector-symbol-container.c
++++ b/shumate/vector/shumate-vector-symbol-container.c
+@@ -204,6 +204,8 @@ shumate_vector_symbol_container_dispose (GObject *object)
+   while ((child = gtk_widget_get_first_child (GTK_WIDGET (object))))
+     gtk_widget_unparent (child);
+ 
++  g_clear_object (&self->map_source);
++
+   G_OBJECT_CLASS (shumate_vector_symbol_container_parent_class)->dispose (object);
+ }
+ 
+diff --git a/tests/map.c b/tests/map.c
+index 57bc20f365f1e6ddf77130f592241bca64700c5f..7078900862b02530cd24a03ddb85be2d1fe201ba 100644
+--- a/tests/map.c
++++ b/tests/map.c
+@@ -171,6 +171,21 @@ test_map_loaded (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_map_layer_releases_source (void)
++{
++  ShumateMapSource *source = g_object_new (TEST_TYPE_MAP_SOURCE, "id", "test", NULL);
++  g_autoptr(ShumateViewport) viewport = shumate_viewport_new ();
++  ShumateMapLayer *layer = g_object_ref_sink (shumate_map_layer_new (source, viewport));
++
++  g_object_add_weak_pointer (G_OBJECT (source), (gpointer *) &source);
++  g_object_unref (source);
++  g_assert_nonnull (source);
++
++  g_object_unref (layer);
++  g_assert_null (source);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -180,6 +195,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/map/add-layers", test_map_add_layers);
+   g_test_add_func ("/map/zoom_on_double_click_switch", test_map_zoom_on_double_click_switch);
+   g_test_add_func ("/map/loaded", test_map_loaded);
++  g_test_add_func ("/map/layer-releases-source", test_map_layer_releases_source);
+ 
+   return g_test_run ();
+ }

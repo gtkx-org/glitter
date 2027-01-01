@@ -5,10 +5,10 @@ set -euo pipefail
 libraries=$(realpath "$1")
 shift
 cd "$(dirname "$0")"
-[ $# -gt 0 ] || set -- list-scroll popover-focus popover-outside menu-key submenu-selected submenu-rest item-drag header-drag nested-swipe
+[ $# -gt 0 ] || set -- list-scroll popover-focus popover-outside menu-key submenu-selected submenu-rest item-drag header-drag nested-swipe touch-hover data-stream terminal-touch
 
 in_mutter() {
-  if [ "$1" = nested-swipe ]; then
+  if [ "$1" = nested-swipe ] || [ "$1" = touch-hover ] || [ "$1" = terminal-touch ]; then
     pipewire &
     trap "kill $!" EXIT
   fi

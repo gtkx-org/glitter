@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:43:02 +0100
+Subject: [PATCH] gutterlines: Place the numbers of lines with space around
+ them
+
+The space above and below a line's text is part of the height of the line,
+and in views that don't wrap that height was taken for the height of the
+line's first and last row. Line numbers and marks were centered on the text
+and its space together, beside neither. Empty lines had the same problem in
+views that wrap. Use the location of the text in both cases.
+
+Lines whose text is invisible keep a height of 0 in every alignment mode.
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3913
+Packet: gtksourceview-line-number-spacing
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourcegutterlines.c b/gtksourceview/gtksourcegutterlines.c
+index a2c56c9e0b445d854f02d6a616bc244aff01dffa..9994a7b876ac994ac302208fb470e4d6de21a97d 100644
+--- a/gtksourceview/gtksourcegutterlines.c
++++ b/gtksourceview/gtksourcegutterlines.c
+@@ -159,13 +159,6 @@ _gtk_source_gutter_lines_new (GtkTextView       *text_view,
+ 
+ 	gtk_text_view_get_visible_offset (text_view, NULL, &lines->visible_offset);
+ 
+-	/* No need to calculate special wrapping if wrap mode is none */
+-	if (gtk_text_view_get_wrap_mode (text_view) == GTK_WRAP_NONE)
+-	{
+-		needs_wrap_first = FALSE;
+-		needs_wrap_last = FALSE;
+-	}
+-
+ 	single_line = !needs_wrap_first && !needs_wrap_last;
+ 
+ 	/* Get the line number containing the cursor to compare while
+@@ -205,8 +198,8 @@ _gtk_source_gutter_lines_new (GtkTextView       *text_view,
+ 			                               &info.y,
+ 			                               &info.height);
+ 
+-			if (gtk_text_iter_starts_line (&iter) &&
+-			    gtk_text_iter_ends_line (&iter))
++			/* Lines whose text is invisible have no height */
++			if (info.height == 0)
+ 			{
+ 				info.first_height = info.height;
+ 				info.last_height = info.height;
+@@ -229,7 +222,10 @@ _gtk_source_gutter_lines_new (GtkTextView       *text_view,
+ 
+ 				if (needs_wrap_last)
+ 				{
+-					gtk_text_iter_forward_to_line_end (&iter);
++					if (!gtk_text_iter_ends_line (&iter))
++					{
++						gtk_text_iter_forward_to_line_end (&iter);
++					}
+ 
+ 					/* Prefer the character right before \n to get
+ 					 * more accurate rectangle sizing.
+diff --git a/testsuite/test-view.c b/testsuite/test-view.c
+index 8346c0b6f84fc23864aaee9c453e4ed001daac03..f4461eb9bf6c4636bc31c288fd711a4837b3d74d 100644
+--- a/testsuite/test-view.c
++++ b/testsuite/test-view.c
+@@ -1021,6 +1021,87 @@ test_gutter_invisible_lines (gconstpointer data)
+ 	gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++check_row_beside_text (GtkSourceGutterRenderer *renderer,
++                       GtkSourceGutterLines    *lines,
++                       guint                    line,
++                       guint                   *checked)
++{
++	GtkSourceGutterRendererAlignmentMode mode = gtk_source_gutter_renderer_get_alignment_mode (renderer);
++	GtkTextIter iter;
++	GdkRectangle text;
++	double y, height;
++
++	*checked |= 1 << line;
++
++	gtk_source_gutter_lines_get_iter_at_line (lines, &iter, line);
++	gtk_source_gutter_lines_get_line_extent (lines, line, mode, &y, &height);
++
++	if (gtk_text_iter_starts_tag (&iter, NULL))
++	{
++		g_assert_cmpfloat (height, ==, 0);
++		return;
++	}
++
++	if (mode == GTK_SOURCE_GUTTER_RENDERER_ALIGNMENT_MODE_LAST && !gtk_text_iter_ends_line (&iter))
++	{
++		gtk_text_iter_forward_to_line_end (&iter);
++		gtk_text_iter_backward_char (&iter);
++	}
++
++	gtk_text_view_get_iter_location (GTK_TEXT_VIEW (gtk_source_gutter_renderer_get_view (renderer)), &iter, &text);
++	g_assert_cmpfloat (y + height / 2, ==, text.y + text.height / 2.);
++}
++
++static void
++test_gutter_rows_with_spacing (gconstpointer data)
++{
++	const GtkWrapMode wrap_modes[] = { GTK_WRAP_NONE, GTK_WRAP_WORD };
++
++	for (guint i = 0; i < 2 * G_N_ELEMENTS (wrap_modes); i++)
++	{
++		GtkWidget *view = gtk_source_view_new ();
++		GtkWidget *window = gtk_window_new ();
++		GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
++		GtkSourceGutter *gutter = gtk_source_view_get_gutter (GTK_SOURCE_VIEW (view), GTK_TEXT_WINDOW_LEFT);
++		GtkSourceGutterRenderer *renderer = gtk_source_gutter_renderer_text_new ();
++		GtkTextIter begin, end;
++		guint checked = 0;
++
++		gtk_text_view_set_wrap_mode (GTK_TEXT_VIEW (view), wrap_modes[i / 2]);
++		gtk_text_view_set_pixels_above_lines (GTK_TEXT_VIEW (view), i % 2 ? 24 : 0);
++		gtk_text_view_set_pixels_below_lines (GTK_TEXT_VIEW (view), i % 2 ? 0 : 24);
++
++		gtk_text_buffer_set_text (buffer, "0\n\n2\n3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3\n4", -1);
++		gtk_text_buffer_create_tag (buffer, "invisible", "invisible", TRUE, NULL);
++		gtk_text_buffer_get_iter_at_line (buffer, &begin, 2);
++		gtk_text_buffer_get_iter_at_line (buffer, &end, 3);
++		gtk_text_buffer_apply_tag_by_name (buffer, "invisible", &begin, &end);
++
++		gtk_source_gutter_renderer_set_alignment_mode (renderer, GPOINTER_TO_INT (data));
++		gtk_widget_set_size_request (GTK_WIDGET (renderer), 20, -1);
++		g_assert_true (gtk_source_gutter_insert (gutter, renderer, 0));
++
++		gtk_window_set_default_size (GTK_WINDOW (window), 200, 400);
++		gtk_window_set_child (GTK_WINDOW (window), view);
++		gtk_window_present (GTK_WINDOW (window));
++
++		/* The heights of the lines are known after the first frames */
++		for (guint j = 0; j < 5; j++)
++		{
++			gtk_widget_queue_draw (GTK_WIDGET (renderer));
++			gtk_test_widget_wait_for_draw (GTK_WIDGET (renderer));
++		}
++
++		g_signal_connect (renderer, "query-data", G_CALLBACK (check_row_beside_text), &checked);
++		gtk_widget_queue_draw (GTK_WIDGET (renderer));
++		gtk_test_widget_wait_for_draw (GTK_WIDGET (renderer));
++		g_assert_cmphex (checked & 0x1b, ==, 0x1b);
++
++		gtk_window_destroy (GTK_WINDOW (window));
++	}
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -1037,6 +1118,13 @@ main (int argc, char **argv)
+ 
+ 	g_test_add_func ("/view/keys-in-child-widget", test_keys_in_child_widget);
+ 
++	g_test_add_data_func ("/view/gutter-rows-with-spacing/first",
++	                      GINT_TO_POINTER (GTK_SOURCE_GUTTER_RENDERER_ALIGNMENT_MODE_FIRST),
++	                      test_gutter_rows_with_spacing);
++	g_test_add_data_func ("/view/gutter-rows-with-spacing/last",
++	                      GINT_TO_POINTER (GTK_SOURCE_GUTTER_RENDERER_ALIGNMENT_MODE_LAST),
++	                      test_gutter_rows_with_spacing);
++
+ 	g_test_add_data_func ("/view/gutter-invisible-lines/cell",
+ 	                      GINT_TO_POINTER (GTK_SOURCE_GUTTER_RENDERER_ALIGNMENT_MODE_CELL),
+ 	                      test_gutter_invisible_lines);

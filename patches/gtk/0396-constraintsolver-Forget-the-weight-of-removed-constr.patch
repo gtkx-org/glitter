@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:33:34 +0100
+Subject: [PATCH] constraintsolver: Forget the weight of removed constraints
+
+gtk_constraint_solver_remove_constraint() added the error variables of a
+constraint to the objective function a second time, instead of taking
+them out. The solver then kept on optimizing for constraints that are
+gone. A GtkConstraintLayout that was measured again after an allocation
+reported the allocated size as its minimum size, so its window could not
+shrink any more.
+
+Subtract the error variables, as the Cassowary algorithm does.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3660
+Packet: gtk-constraint-layout-shrink
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8617
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkconstraintsolver.c b/gtk/gtkconstraintsolver.c
+index a6fee4bb5075dc6ea8050e686ee452eb7540277e..954fc71600439b22c9e48e4b7f1a05e4ce2df27b 100644
+--- a/gtk/gtkconstraintsolver.c
++++ b/gtk/gtkconstraintsolver.c
+@@ -1762,7 +1762,7 @@ gtk_constraint_solver_remove_constraint (GtkConstraintSolver *self,
+             {
+               gtk_constraint_expression_add_variable (z_row,
+                                                       v,
+-                                                      constraint->strength,
++                                                      -constraint->strength,
+                                                       self->objective,
+                                                       self);
+             }
+@@ -1770,7 +1770,7 @@ gtk_constraint_solver_remove_constraint (GtkConstraintSolver *self,
+             {
+               gtk_constraint_expression_add_expression (z_row,
+                                                         e,
+-                                                        constraint->strength,
++                                                        -constraint->strength,
+                                                         self->objective,
+                                                         self);
+             }
+diff --git a/testsuite/gtk/constraint-layout.c b/testsuite/gtk/constraint-layout.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e45e10cd8b183be1b22fd8d3f8e184c43f6c7882
+--- /dev/null
++++ b/testsuite/gtk/constraint-layout.c
+@@ -0,0 +1,104 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <gtk/gtk.h>
++
++static GtkWidget *
++create_window (GtkLayoutManager **layout,
++               GtkWidget        **box)
++{
++  GtkWidget *window;
++
++  window = gtk_window_new ();
++  *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  *layout = gtk_constraint_layout_new ();
++  gtk_widget_set_layout_manager (*box, *layout);
++  gtk_window_set_child (GTK_WINDOW (window), *box);
++
++  return window;
++}
++
++static GtkConstraint *
++add_width_share (GtkLayoutManager *layout,
++                 GtkWidget        *child,
++                 double            share)
++{
++  GtkConstraint *constraint;
++
++  constraint = gtk_constraint_new (child,
++                                   GTK_CONSTRAINT_ATTRIBUTE_WIDTH,
++                                   GTK_CONSTRAINT_RELATION_EQ,
++                                   NULL,
++                                   GTK_CONSTRAINT_ATTRIBUTE_WIDTH,
++                                   share, 0,
++                                   GTK_CONSTRAINT_STRENGTH_REQUIRED);
++  gtk_constraint_layout_add_constraint (GTK_CONSTRAINT_LAYOUT (layout), constraint);
++
++  return constraint;
++}
++
++static int
++get_minimum_width (GtkWidget *widget)
++{
++  int minimum;
++
++  gtk_widget_measure (widget, GTK_ORIENTATION_HORIZONTAL, -1,
++                      &minimum, NULL, NULL, NULL);
++
++  return minimum;
++}
++
++static void
++test_shrink (void)
++{
++  GtkWidget *window, *box, *child;
++  GtkLayoutManager *layout;
++  GtkConstraint *constraint;
++
++  window = create_window (&layout, &box);
++  child = gtk_drawing_area_new ();
++  gtk_widget_set_size_request (child, 100, 100);
++  gtk_box_append (GTK_BOX (box), child);
++  constraint = add_width_share (layout, child, 0.5);
++
++  g_assert_cmpint (get_minimum_width (box), ==, 200);
++  gtk_widget_allocate (box, 900, 500, -1, NULL);
++
++  gtk_widget_queue_resize (child);
++  g_assert_cmpint (get_minimum_width (box), ==, 200);
++  gtk_widget_allocate (box, 900, 500, -1, NULL);
++
++  gtk_widget_set_size_request (child, 80, 100);
++  g_assert_cmpint (get_minimum_width (box), ==, 160);
++  gtk_widget_allocate (box, 900, 500, -1, NULL);
++
++  gtk_constraint_layout_remove_constraint (GTK_CONSTRAINT_LAYOUT (layout), constraint);
++  add_width_share (layout, child, 0.25);
++  g_assert_cmpint (get_minimum_width (box), ==, 320);
++  gtk_widget_allocate (box, 900, 500, -1, NULL);
++  g_assert_cmpint (gtk_widget_get_width (child), ==, 225);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/constraint-layout/shrink", test_shrink);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index ae5a6a8713efc0ea84cbc685ba33af82e7a30e1c..c25ecf2c9089db29557b7a26e5f4707f315ab6cc 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -36,6 +36,7 @@ tests = [
+   { 'name': 'calendar' },
+   { 'name': 'cellarea' },
+   { 'name': 'check-icon-names' },
++  { 'name': 'constraint-layout' },
+   { 'name': 'cssprovider' },
+   { 'name': 'defaultvalue' },
+   { 'name': 'directorylist' },

@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Emmanuele Bassi <ebassi@gnome.org>
+Date: Tue, 4 Aug 2026 10:40:14 +0100
+Subject: [PATCH] Remove extra unref of a constraint variable
+
+The ConstraintExpression acquires a reference on the variable, if
+needed; the double gtk_constraint_variable_unref() is leaving a dangling
+pointer into the constraint solver.
+
+Fixes: #8330
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10218>
+
+The test is Glitter's.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4118
+Packet: gtk-constraint-layout-weak-inequality
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8330
+Forwarded: not-needed
+Applied-Upstream: main, commit:e5d36443a3a8c7a788de3239bce48cbde6f6748b
+
+diff --git a/gtk/gtkconstraintsolver.c b/gtk/gtkconstraintsolver.c
+index 954fc71600439b22c9e48e4b7f1a05e4ce2df27b..94c17848ea410f70fb3540e59331fd0942f92fde 100644
+--- a/gtk/gtkconstraintsolver.c
++++ b/gtk/gtkconstraintsolver.c
+@@ -898,13 +898,13 @@ gtk_constraint_solver_new_expression (GtkConstraintSolver *self,
+ 
+           eminus = gtk_constraint_variable_new_slack ("em");
+           gtk_constraint_expression_set_variable (expr, eminus, 1.0);
+-          gtk_constraint_variable_unref (eminus);
+ 
+           z_row = g_hash_table_lookup (self->rows, self->objective);
+           gtk_constraint_expression_set_variable (z_row, eminus, constraint->strength);
+ 
+           gtk_constraint_solver_insert_error_variable (self, constraint, eminus);
+           gtk_constraint_solver_note_added_variable (self, eminus, self->objective);
++
+           gtk_constraint_variable_unref (eminus);
+         }
+     }
+diff --git a/testsuite/gtk/constraint-layout.c b/testsuite/gtk/constraint-layout.c
+index e45e10cd8b183be1b22fd8d3f8e184c43f6c7882..53f844272db50bee472e1e788c090c3f22d4b884 100644
+--- a/testsuite/gtk/constraint-layout.c
++++ b/testsuite/gtk/constraint-layout.c
+@@ -93,12 +93,38 @@ test_shrink (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_weak_inequality (void)
++{
++  GtkWidget *window, *box, *child;
++  GtkLayoutManager *layout;
++
++  window = create_window (&layout, &box);
++  child = gtk_drawing_area_new ();
++  gtk_widget_set_size_request (child, 100, 100);
++  gtk_box_append (GTK_BOX (box), child);
++  gtk_constraint_layout_add_constraint (GTK_CONSTRAINT_LAYOUT (layout),
++                                        gtk_constraint_new_constant (child,
++                                                                     GTK_CONSTRAINT_ATTRIBUTE_WIDTH,
++                                                                     GTK_CONSTRAINT_RELATION_LE,
++                                                                     200,
++                                                                     GTK_CONSTRAINT_STRENGTH_STRONG));
++  add_width_share (layout, child, 0.5);
++
++  g_assert_cmpint (get_minimum_width (box), ==, 200);
++  gtk_widget_allocate (box, 300, 300, -1, NULL);
++  g_assert_cmpint (gtk_widget_get_width (child), ==, 150);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+   gtk_test_init (&argc, &argv, NULL);
+ 
+   g_test_add_func ("/constraint-layout/shrink", test_shrink);
++  g_test_add_func ("/constraint-layout/weak-inequality", test_weak_inequality);
+ 
+   return g_test_run ();
+ }

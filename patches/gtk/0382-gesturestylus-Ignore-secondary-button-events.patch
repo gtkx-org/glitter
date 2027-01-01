@@ -1,0 +1,419 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosa Hase <github@smnx.addy.io>
+Date: Fri, 6 Nov 2026 17:00:42 +0100
+Subject: [PATCH] gesturestylus: Ignore secondary button events
+
+GtkGestureStylus implements GtkGestureSingle and should only react to
+the configured button (the tip, button 1, by default), not to barrel
+buttons. Secondary button press/release events on a stylus device were
+previously emitted as down/up signals.
+
+Move the stylus-only filtering into a filter_event override so that
+unrelated events do not reach the gesture at all, and gate the
+down/up signals on whether the gesture actually recognized the press.
+
+The filter only drops pointer, touch and proximity events, so that
+GDK_GRAB_BROKEN and GDK_TOUCH_CANCEL still reach the gesture and can
+cancel an ongoing interaction. Button filtering follows
+GtkGestureSingle:button, which preserves the default of ignoring barrel
+buttons while allowing a different button to be selected.
+
+Add a test that injects stylus motion and button events and checks that:
+
+  - hovering emits a proximity signal,
+  - barrel button press/release while hovering does not emit down/up,
+  - touching the surface with the tip emits down, motion and up, while
+    barrel buttons and their modifiers do not interrupt the sequence,
+  - a grab broken event cancels an active gesture,
+  - GtkGestureSingle:button is honoured for stylus buttons.
+
+Bug: #7798
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3474
+Packet: gtk-gesture-stylus-button
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/7798
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10661
+Applied-Upstream: no
+
+diff --git a/gtk/gtkgesturestylus.c b/gtk/gtkgesturestylus.c
+index c0f1b9560a5a1b8198c6068c9b9ed54b3db0e738..957e79174997d0d82aa54fb824a414bcda3715a1 100644
+--- a/gtk/gtkgesturestylus.c
++++ b/gtk/gtkgesturestylus.c
+@@ -90,28 +90,79 @@ static void gtk_gesture_stylus_set_property (GObject      *object,
+       }
+ }
+ 
++static gboolean
++gtk_gesture_stylus_filter_event (GtkEventController *controller,
++                                 GdkEvent           *event)
++{
++  GtkGestureStylusPrivate *priv;
++
++  priv = gtk_gesture_stylus_get_instance_private (GTK_GESTURE_STYLUS (controller));
++
++  switch ((guint) gdk_event_get_event_type (event))
++    {
++    case GDK_BUTTON_PRESS:
++    case GDK_BUTTON_RELEASE:
++      {
++        GdkDeviceTool *tool = gdk_event_get_device_tool (event);
++        guint button, configured_button;
++
++        if (priv->stylus_only && !tool)
++          return TRUE;
++
++        /* Follow GtkGestureSingle's button configuration. By default it
++         * is GDK_BUTTON_PRIMARY, which makes us ignore barrel buttons. */
++        button = gdk_button_event_get_button (event);
++        configured_button =
++          gtk_gesture_single_get_button (GTK_GESTURE_SINGLE (controller));
++
++        if (tool && configured_button != 0 && button != configured_button)
++          return TRUE;
++      }
++      break;
++    case GDK_MOTION_NOTIFY:
++    case GDK_TOUCH_BEGIN:
++    case GDK_TOUCH_UPDATE:
++    case GDK_TOUCH_END:
++    case GDK_PROXIMITY_IN:
++    case GDK_PROXIMITY_OUT:
++      if (priv->stylus_only && !gdk_event_get_device_tool (event))
++        return TRUE;
++      break;
++    default:
++      /* Let events like GDK_GRAB_BROKEN and GDK_TOUCH_CANCEL through, so
++       * that the gesture can still be cancelled/reset. */
++      break;
++    }
++
++  return GTK_EVENT_CONTROLLER_CLASS (gtk_gesture_stylus_parent_class)->filter_event (controller, event);
++}
++
+ static gboolean
+ gtk_gesture_stylus_handle_event (GtkEventController *controller,
+                                  GdkEvent           *event,
+                                  double              x,
+                                  double              y)
+ {
+-  GtkGestureStylusPrivate* priv;
+   GdkModifierType modifiers;
++  gboolean was_recognized;
+   guint n_signal;
+ 
+-  priv = gtk_gesture_stylus_get_instance_private (GTK_GESTURE_STYLUS (controller));
+-  GTK_EVENT_CONTROLLER_CLASS (gtk_gesture_stylus_parent_class)->handle_event (controller, event, x, y);
++  was_recognized = gtk_gesture_is_recognized (GTK_GESTURE (controller));
+ 
+-  if (priv->stylus_only && !gdk_event_get_device_tool (event))
+-    return FALSE;
++  GTK_EVENT_CONTROLLER_CLASS (gtk_gesture_stylus_parent_class)->handle_event (controller, event, x, y);
+ 
+   switch ((guint) gdk_event_get_event_type (event))
+     {
+     case GDK_BUTTON_PRESS:
++    case GDK_TOUCH_BEGIN:
++      if (!gtk_gesture_is_recognized (GTK_GESTURE (controller)))
++        return FALSE;
+       n_signal = DOWN;
+       break;
+     case GDK_BUTTON_RELEASE:
++    case GDK_TOUCH_END:
++      if (!was_recognized)
++        return FALSE;
+       n_signal = UP;
+       break;
+     case GDK_MOTION_NOTIFY:
+@@ -122,13 +173,9 @@ gtk_gesture_stylus_handle_event (GtkEventController *controller,
+       else
+         n_signal = PROXIMITY;
+       break;
+-    case GDK_TOUCH_BEGIN:
+-      n_signal = DOWN;
+-      break;
+-    case GDK_TOUCH_END:
+-      n_signal = UP;
+-      break;
+     case GDK_TOUCH_UPDATE:
++      if (!gtk_gesture_is_recognized (GTK_GESTURE (controller)))
++        return FALSE;
+       n_signal = MOTION;
+       break;
+     default:
+@@ -165,6 +212,7 @@ gtk_gesture_stylus_class_init (GtkGestureStylusClass *klass)
+   g_object_class_install_properties (object_class,  N_PROPERTIES, obj_properties);
+ 
+   event_controller_class = GTK_EVENT_CONTROLLER_CLASS (klass);
++  event_controller_class->filter_event = gtk_gesture_stylus_filter_event;
+   event_controller_class->handle_event = gtk_gesture_stylus_handle_event;
+ 
+   /**
+diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
+index 1d3eed3fefba55e2c83b0e891927c139f63108ec..4a03ce7738fc8e8e52ec3957396e33dfd902355a 100644
+--- a/testsuite/gtk/gestures.c
++++ b/testsuite/gtk/gestures.c
+@@ -2085,6 +2085,256 @@ test_pad_dial (void)
+   g_object_unref (group);
+ }
+ 
++static void
++stylus_event_cb (GtkGestureStylus *gesture,
++                 double            x,
++                 double            y,
++                 GString          *str,
++                 const char       *signal_name)
++{
++  if (str->len > 0)
++    g_string_append (str, ", ");
++  g_string_append_printf (str, "%s (%g, %g)", signal_name, x, y);
++}
++
++static void
++stylus_down_cb (GtkGestureStylus *gesture,
++                double            x,
++                double            y,
++                GString          *str)
++{
++  stylus_event_cb (gesture, x, y, str, "down");
++}
++
++static void
++stylus_up_cb (GtkGestureStylus *gesture,
++              double            x,
++              double            y,
++              GString          *str)
++{
++  stylus_event_cb (gesture, x, y, str, "up");
++}
++
++static void
++stylus_motion_cb (GtkGestureStylus *gesture,
++                  double            x,
++                  double            y,
++                  GString          *str)
++{
++  stylus_event_cb (gesture, x, y, str, "motion");
++}
++
++static void
++stylus_proximity_cb (GtkGestureStylus *gesture,
++                     double            x,
++                     double            y,
++                     GString          *str)
++{
++  stylus_event_cb (gesture, x, y, str, "proximity");
++}
++
++static void
++widget_to_surface_coords (GtkWidget *widget,
++                          double     x,
++                          double     y,
++                          double    *surface_x,
++                          double    *surface_y)
++{
++  GtkNative *native = gtk_widget_get_native (widget);
++  graphene_point_t p = GRAPHENE_POINT_INIT (x, y);
++  double tx, ty;
++  gboolean success;
++
++  success = gtk_widget_compute_point (widget, GTK_WIDGET (native), &p, &p);
++  g_assert_true (success);
++
++  gtk_native_get_surface_transform (native, &tx, &ty);
++  *surface_x = p.x + tx;
++  *surface_y = p.y + ty;
++}
++
++static void
++inject_stylus_motion (GtkWidget       *widget,
++                      GdkDeviceTool   *tool,
++                      double           x,
++                      double           y,
++                      GdkModifierType  state)
++{
++  GdkDisplay *display = gtk_widget_get_display (widget);
++  GdkSeat *seat = gdk_display_get_default_seat (display);
++  GdkDevice *device = gdk_seat_get_pointer (seat);
++  GdkSurface *surface = gtk_native_get_surface (gtk_widget_get_native (widget));
++  GdkMotionEvent *motion_event;
++  GdkEvent *ev;
++  double surface_x, surface_y;
++
++  widget_to_surface_coords (widget, x, y, &surface_x, &surface_y);
++
++  motion_event = (GdkMotionEvent *) g_type_create_instance (GDK_TYPE_MOTION_EVENT);
++  ev = (GdkEvent *) motion_event;
++
++  ev->event_type = GDK_MOTION_NOTIFY;
++  ev->surface = g_object_ref (surface);
++  ev->device = g_object_ref (device);
++  ev->time = GDK_CURRENT_TIME;
++
++  motion_event->tool = g_object_ref (tool);
++  motion_event->state = state;
++  motion_event->x = surface_x;
++  motion_event->y = surface_y;
++
++  inject_event (ev);
++  gdk_event_unref (ev);
++}
++
++static void
++inject_stylus_button (GtkWidget       *widget,
++                      GdkDeviceTool   *tool,
++                      GdkEventType     event_type,
++                      guint            button,
++                      double           x,
++                      double           y,
++                      GdkModifierType  state)
++{
++  GdkDisplay *display = gtk_widget_get_display (widget);
++  GdkSeat *seat = gdk_display_get_default_seat (display);
++  GdkDevice *device = gdk_seat_get_pointer (seat);
++  GdkSurface *surface = gtk_native_get_surface (gtk_widget_get_native (widget));
++  GdkButtonEvent *button_event;
++  GdkEvent *ev;
++  double surface_x, surface_y;
++
++  widget_to_surface_coords (widget, x, y, &surface_x, &surface_y);
++
++  button_event = (GdkButtonEvent *) g_type_create_instance (GDK_TYPE_BUTTON_EVENT);
++  ev = (GdkEvent *) button_event;
++
++  ev->event_type = event_type;
++  ev->surface = g_object_ref (surface);
++  ev->device = g_object_ref (device);
++  ev->time = GDK_CURRENT_TIME;
++
++  button_event->tool = g_object_ref (tool);
++  button_event->button = button;
++  button_event->state = state;
++  button_event->x = surface_x;
++  button_event->y = surface_y;
++
++  inject_event (ev);
++  gdk_event_unref (ev);
++}
++
++static void
++inject_stylus_grab_broken (GtkWidget *widget)
++{
++  GdkDisplay *display = gtk_widget_get_display (widget);
++  GdkSeat *seat = gdk_display_get_default_seat (display);
++  GdkDevice *device = gdk_seat_get_pointer (seat);
++  GdkSurface *surface = gtk_native_get_surface (gtk_widget_get_native (widget));
++  GdkGrabBrokenEvent *grab_broken_event;
++  GdkEvent *ev;
++
++  grab_broken_event = (GdkGrabBrokenEvent *) g_type_create_instance (GDK_TYPE_GRAB_BROKEN_EVENT);
++  ev = (GdkEvent *) grab_broken_event;
++
++  ev->event_type = GDK_GRAB_BROKEN;
++  ev->surface = g_object_ref (surface);
++  ev->device = g_object_ref (device);
++  ev->time = GDK_CURRENT_TIME;
++
++  grab_broken_event->grab_surface = NULL;
++  grab_broken_event->implicit = FALSE;
++  grab_broken_event->keyboard = FALSE;
++
++  inject_event (ev);
++  gdk_event_unref (ev);
++}
++
++static void
++test_stylus_buttons (void)
++{
++  GtkWidget *window;
++  GtkWidget *content;
++  GtkGesture *gesture;
++  GdkDisplay *display;
++  GdkDeviceTool *tool;
++  GString *str;
++
++  window = gtk_window_new ();
++  display = gtk_widget_get_display (window);
++  if (gdk_display_get_default_seat (display) == NULL)
++    {
++      gtk_window_destroy (GTK_WINDOW (window));
++      g_test_skip ("Display has no seat");
++      return;
++    }
++
++  content = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_window_set_child (GTK_WINDOW (window), content);
++  gtk_window_set_default_size (GTK_WINDOW (window), 200, 200);
++  show_toplevel (GTK_WINDOW (window));
++
++  str = g_string_new ("");
++  tool = g_object_new (GDK_TYPE_DEVICE_TOOL,
++                       "serial", (guint64) 1,
++                       "hardware-id", (guint64) 1,
++                       "tool-type", GDK_DEVICE_TOOL_TYPE_PEN,
++                       "axes", (GdkAxisFlags) 0,
++                       NULL);
++
++  gesture = gtk_gesture_stylus_new ();
++  g_signal_connect (gesture, "down", G_CALLBACK (stylus_down_cb), str);
++  g_signal_connect (gesture, "up", G_CALLBACK (stylus_up_cb), str);
++  g_signal_connect (gesture, "motion", G_CALLBACK (stylus_motion_cb), str);
++  g_signal_connect (gesture, "proximity", G_CALLBACK (stylus_proximity_cb), str);
++  gtk_widget_add_controller (content, GTK_EVENT_CONTROLLER (gesture));
++
++  /* Hover motion emits proximity */
++  inject_stylus_motion (content, tool, 10, 20, 0);
++  g_assert_cmpstr (str->str, ==, "proximity (10, 20)");
++  g_string_truncate (str, 0);
++
++  /* Barrel button press/release while hovering must not emit down/up */
++  inject_stylus_button (content, tool, GDK_BUTTON_PRESS, GDK_BUTTON_MIDDLE, 10, 20, 0);
++  inject_stylus_motion (content, tool, 15, 25, GDK_BUTTON2_MASK);
++  inject_stylus_button (content, tool, GDK_BUTTON_RELEASE, GDK_BUTTON_MIDDLE, 15, 25, GDK_BUTTON2_MASK);
++  g_assert_cmpstr (str->str, ==, "proximity (15, 25)");
++  g_string_truncate (str, 0);
++
++  /* Stylus tip touch down -> motion -> barrel button press/release -> motion -> tip up */
++  inject_stylus_button (content, tool, GDK_BUTTON_PRESS, GDK_BUTTON_PRIMARY, 20, 30, 0);
++  inject_stylus_motion (content, tool, 25, 35, GDK_BUTTON1_MASK);
++  inject_stylus_button (content, tool, GDK_BUTTON_PRESS, GDK_BUTTON_SECONDARY, 25, 35, GDK_BUTTON1_MASK);
++  inject_stylus_motion (content, tool, 30, 40, GDK_BUTTON1_MASK | GDK_BUTTON3_MASK);
++  inject_stylus_button (content, tool, GDK_BUTTON_RELEASE, GDK_BUTTON_SECONDARY, 30, 40, GDK_BUTTON1_MASK | GDK_BUTTON3_MASK);
++  inject_stylus_button (content, tool, GDK_BUTTON_RELEASE, GDK_BUTTON_PRIMARY, 30, 40, GDK_BUTTON1_MASK);
++  g_assert_cmpstr (str->str, ==,
++                   "down (20, 30), "
++                   "motion (25, 35), "
++                   "motion (30, 40), "
++                   "up (30, 40)");
++  g_assert_false (gtk_gesture_is_active (gesture));
++  g_string_truncate (str, 0);
++
++  /* A grab broken event must reset the active gesture */
++  inject_stylus_button (content, tool, GDK_BUTTON_PRESS, GDK_BUTTON_PRIMARY, 40, 50, 0);
++  g_assert_true (gtk_gesture_is_active (gesture));
++  inject_stylus_grab_broken (content);
++  g_assert_false (gtk_gesture_is_active (gesture));
++  g_string_truncate (str, 0);
++
++  /* GtkGestureSingle:button must be honoured for stylus buttons */
++  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (gesture), GDK_BUTTON_SECONDARY);
++  inject_stylus_button (content, tool, GDK_BUTTON_PRESS, GDK_BUTTON_SECONDARY, 50, 60, 0);
++  inject_stylus_button (content, tool, GDK_BUTTON_RELEASE, GDK_BUTTON_SECONDARY, 50, 60, GDK_BUTTON3_MASK);
++  g_assert_cmpstr (str->str, ==, "down (50, 60), up (50, 60)");
++  g_assert_false (gtk_gesture_is_active (gesture));
++
++  g_object_unref (tool);
++  g_string_free (str, TRUE);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -2113,6 +2363,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/gestures/drag/in-window-handle/slow", GINT_TO_POINTER (FALSE), test_drag_in_window_handle);
+   g_test_add_func ("/gestures/press-in-text-view", test_press_in_text_view);
+   g_test_add_func ("/gestures/pad/dial", test_pad_dial);
++  g_test_add_func ("/gestures/stylus/buttons", test_stylus_buttons);
+ #if 0
+   g_test_add_func ("/gestures/grabs/gestures-outside-grab", test_gestures_outside_grab);
+   g_test_add_func ("/gestures/grabs/gestures-inside-grab", test_gestures_inside_grab);
