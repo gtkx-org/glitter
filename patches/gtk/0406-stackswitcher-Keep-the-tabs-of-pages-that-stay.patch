@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:49:36 +0100
+Subject: [PATCH] stackswitcher: Keep the tabs of pages that stay
+
+The switcher created every tab anew when a page was added to the stack or
+removed from it, so the keyboard focus jumped from the user's tab to the first
+one.
+
+Create and remove only the tabs of the pages that change.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3597
+Packet: gtk-stack-switcher-tabs-recreated
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkstackswitcher.c b/gtk/gtkstackswitcher.c
+index 8cfce8a15a2da41e289d3f3997107b92cd32dd48..8f5d7331cf67a2ed61282a879c8eba777e67d972 100644
+--- a/gtk/gtkstackswitcher.c
++++ b/gtk/gtkstackswitcher.c
+@@ -319,7 +319,9 @@ populate_switcher (GtkStackSwitcher *self)
+ }
+ 
+ static void
+-clear_switcher (GtkStackSwitcher *self)
++remove_children (GtkStackSwitcher *self,
++                 guint             position,
++                 guint             n_children)
+ {
+   GHashTableIter iter;
+   GtkWidget *page;
+@@ -328,6 +330,17 @@ clear_switcher (GtkStackSwitcher *self)
+   g_hash_table_iter_init (&iter, self->buttons);
+   while (g_hash_table_iter_next (&iter, (gpointer *)&page, (gpointer *)&button))
+     {
++      guint index = GPOINTER_TO_UINT (g_object_get_data (G_OBJECT (button), "child-index"));
++
++      if (index < position)
++        continue;
++
++      if (index >= position + n_children)
++        {
++          g_object_set_data (G_OBJECT (button), "child-index", GUINT_TO_POINTER (index - n_children));
++          continue;
++        }
++
+       gtk_widget_unparent (button);
+       g_signal_handlers_disconnect_by_func (page, on_page_updated, self);
+       g_hash_table_iter_remove (&iter);
+@@ -341,8 +354,13 @@ items_changed_cb (GListModel       *model,
+                   guint             added,
+                   GtkStackSwitcher *switcher)
+ {
+-  clear_switcher (switcher);
+-  populate_switcher (switcher);
++  guint i;
++
++  remove_children (switcher, position, removed);
++
++  /* GtkStack only adds pages at the end */
++  for (i = position; i < position + added; i++)
++    add_child (i, switcher);
+ }
+ 
+ static void
+@@ -407,7 +425,7 @@ unset_stack (GtkStackSwitcher *switcher)
+   if (switcher->stack)
+     {
+       disconnect_stack_signals (switcher);
+-      clear_switcher (switcher);
++      remove_children (switcher, 0, g_hash_table_size (switcher->buttons));
+       g_clear_object (&switcher->stack);
+       g_clear_object (&switcher->pages);
+     }
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index c25ecf2c9089db29557b7a26e5f4707f315ab6cc..125802e4ad6021728e408815b87129a8f9e68d1e 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -88,6 +88,7 @@ tests = [
+   { 'name': 'sortlistmodel' },
+   { 'name': 'sortlistmodel-exhaustive' },
+   { 'name': 'spinbutton' },
++  { 'name': 'stackswitcher' },
+   { 'name': 'stringlist' },
+   { 'name': 'svg' },
+   { 'name': 'templates' },
+diff --git a/testsuite/gtk/stackswitcher.c b/testsuite/gtk/stackswitcher.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..35635331f9abb106aee77e749a818ff26f340fda
+--- /dev/null
++++ b/testsuite/gtk/stackswitcher.c
+@@ -0,0 +1,71 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++
++#include <gtk/gtk.h>
++
++static void
++test_keep_tabs (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  GtkStack *stack = GTK_STACK (gtk_stack_new ());
++  GtkWidget *switcher = gtk_stack_switcher_new ();
++  GtkWidget *first = gtk_label_new ("First page");
++  GtkWidget *third = gtk_label_new ("Third page");
++  GtkWidget *fourth = gtk_label_new ("Fourth page");
++  GtkWidget *tab;
++
++  gtk_stack_add_titled (stack, first, NULL, "First");
++  gtk_stack_add_titled (stack, gtk_label_new ("Second page"), NULL, "Second");
++  gtk_stack_add_titled (stack, third, NULL, "Third");
++  gtk_stack_switcher_set_stack (GTK_STACK_SWITCHER (switcher), stack);
++
++  gtk_box_append (GTK_BOX (box), switcher);
++  gtk_box_append (GTK_BOX (box), GTK_WIDGET (stack));
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++
++  tab = gtk_widget_get_last_child (switcher);
++  gtk_widget_grab_focus (tab);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == tab);
++
++  gtk_stack_add_titled (stack, fourth, NULL, "Fourth");
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == tab);
++  g_assert_true (gtk_widget_get_prev_sibling (gtk_widget_get_last_child (switcher)) == tab);
++
++  gtk_stack_remove (stack, first);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == tab);
++  g_assert_true (gtk_widget_get_next_sibling (gtk_widget_get_first_child (switcher)) == tab);
++
++  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (tab), TRUE);
++  g_assert_true (gtk_stack_get_visible_child (stack) == third);
++
++  gtk_stack_set_visible_child (stack, fourth);
++  g_assert_false (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (tab)));
++  g_assert_true (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (gtk_widget_get_next_sibling (tab))));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++int
++main (int argc, char *argv[])
++{
++  gtk_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/stackswitcher/keep-tabs", test_keep_tabs);
++
++  return g_test_run ();
++}

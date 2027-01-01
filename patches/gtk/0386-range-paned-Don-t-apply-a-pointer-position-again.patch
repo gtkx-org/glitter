@@ -1,0 +1,237 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:40:21 +0100
+Subject: [PATCH] range, paned: Don't apply a pointer position again
+
+GDK repeats the last motion after each layout. While the pointer rested
+with the button down, a scale or paned set its value again on every
+frame if the application had put back another one, so the handlers ran
+on every frame and the widget showed the value that was refused.
+
+Apply a position only when the pointer has moved along the widget.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3800
+Packet: gtk-range-paned-repeated-motion
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpaned.c b/gtk/gtkpaned.c
+index e4c97439fd2e74f896bdb6385e8f0a5b82e0b70c..0860f174dfcc75618c43699d63699e13eb702748 100644
+--- a/gtk/gtkpaned.c
++++ b/gtk/gtkpaned.c
+@@ -151,6 +151,7 @@ struct _GtkPaned
+ 
+   int           start_child_size;
+   int           drag_pos;
++  int           pointer_pos;
+   int           last_allocation;
+   int           max_position;
+   int           min_position;
+@@ -960,6 +961,8 @@ gesture_drag_begin_cb (GtkGestureDrag *gesture,
+       if (!gtk_paned_get_wide_handle (paned))
+         paned->drag_pos -= HANDLE_EXTRA_SIZE;
+ 
++      paned->pointer_pos = paned->orientation == GTK_ORIENTATION_HORIZONTAL ? start_x : start_y;
++
+       paned->panning = TRUE;
+ 
+       gtk_gesture_set_state (GTK_GESTURE (gesture),
+@@ -1573,6 +1576,13 @@ update_drag (GtkPaned *paned,
+   else
+     pos = ypos;
+ 
++  /* GDK repeats the last motion after each layout. Keep what the
++   * application did with the position since then
++   */
++  if (pos == paned->pointer_pos)
++    return;
++
++  paned->pointer_pos = pos;
+   pos -= paned->drag_pos;
+ 
+   if (is_rtl (paned))
+diff --git a/gtk/gtkrange.c b/gtk/gtkrange.c
+index e7de9ffb3a84e1b56beb83b11086f46c969ae871..beac05100b07f9d1d4fa77dceb0761707c135020 100644
+--- a/gtk/gtkrange.c
++++ b/gtk/gtkrange.c
+@@ -107,6 +107,7 @@ struct _GtkRangePrivate
+   int   round_digits;                /* Round off value to this many digits, -1 for no rounding */
+   int   slide_initial_slider_position;
+   int   slide_initial_coordinate_delta;
++  int   pointer_pos;                 /* Where the pointer was at the last drag event */
+ 
+   guint flippable              : 1;
+   guint inverted               : 1;
+@@ -182,8 +183,8 @@ static void gtk_range_click_gesture_pressed  (GtkGestureClick *gesture,
+                                                    double                y,
+                                                    GtkRange             *range);
+ static void gtk_range_drag_gesture_begin          (GtkGestureDrag       *gesture,
+-                                                   double                offset_x,
+-                                                   double                offset_y,
++                                                   double                start_x,
++                                                   double                start_y,
+                                                    GtkRange             *range);
+ static void gtk_range_drag_gesture_update         (GtkGestureDrag       *gesture,
+                                                    double                offset_x,
+@@ -2454,7 +2455,7 @@ gtk_range_drag_gesture_update (GtkGestureDrag *gesture,
+ 
+   if (priv->grab_location == priv->slider_widget)
+     {
+-      int mouse_x, mouse_y;
++      int mouse_x, mouse_y, pos;
+ 
+       gtk_gesture_drag_get_start_point (gesture, &start_x, &start_y);
+       mouse_x = start_x + offset_x;
+@@ -2462,6 +2463,15 @@ gtk_range_drag_gesture_update (GtkGestureDrag *gesture,
+       priv->in_drag = TRUE;
+       update_autoscroll_mode (range, mouse_x, mouse_y);
+ 
++      /* GDK repeats the last motion after each layout. Keep what the
++       * application did with the value since then
++       */
++      pos = priv->orientation == GTK_ORIENTATION_VERTICAL ? mouse_y : mouse_x;
++      if (pos == priv->pointer_pos)
++        return;
++
++      priv->pointer_pos = pos;
++
+       if (priv->autoscroll_mode == GTK_SCROLL_NONE)
+         update_slider_position (range, mouse_x, mouse_y);
+     }
+@@ -2469,12 +2479,14 @@ gtk_range_drag_gesture_update (GtkGestureDrag *gesture,
+ 
+ static void
+ gtk_range_drag_gesture_begin (GtkGestureDrag *gesture,
+-                              double          offset_x,
+-                              double          offset_y,
++                              double          start_x,
++                              double          start_y,
+                               GtkRange       *range)
+ {
+   GtkRangePrivate *priv = gtk_range_get_instance_private (range);
+ 
++  priv->pointer_pos = priv->orientation == GTK_ORIENTATION_VERTICAL ? start_y : start_x;
++
+   if (priv->grab_location == priv->slider_widget)
+     gtk_gesture_set_state (priv->drag_gesture, GTK_EVENT_SEQUENCE_CLAIMED);
+ }
+diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
+index 04f856e39823dd3d96ff901f55f2464a577b15dc..651ed7609478ec5f534ee84219c35369fc7f6065 100644
+--- a/testsuite/gtk/gestures.c
++++ b/testsuite/gtk/gestures.c
+@@ -2450,6 +2450,102 @@ test_stylus_second_touch (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++put_back_value (GtkAdjustment *adjustment,
++                guint         *n_changes)
++{
++  if (gtk_adjustment_get_value (adjustment) == 0)
++    return;
++
++  (*n_changes)++;
++  gtk_adjustment_set_value (adjustment, 0);
++}
++
++static void
++put_back_position (GtkPaned   *paned,
++                   GParamSpec *pspec,
++                   guint      *n_changes)
++{
++  if (gtk_paned_get_position (paned) == 100)
++    return;
++
++  (*n_changes)++;
++  gtk_paned_set_position (paned, 100);
++}
++
++/* GDK repeats the last motion after each layout. A widget that is being
++ * dragged does not apply it again when the application refused it.
++ */
++static void
++test_drag_repeated_motion (gconstpointer data)
++{
++  GtkOrientation orientation = GPOINTER_TO_INT (data) & 1;
++  gboolean is_paned = GPOINTER_TO_INT (data) & 2;
++  gboolean horizontal = orientation == GTK_ORIENTATION_HORIZONTAL;
++  GtkWidget *window, *widget;
++  graphene_rect_t bounds;
++  guint n_changes = 0;
++  double x, y;
++
++  if (is_paned)
++    {
++      widget = gtk_paned_new (orientation);
++      gtk_paned_set_start_child (GTK_PANED (widget), gtk_drawing_area_new ());
++      gtk_paned_set_end_child (GTK_PANED (widget), gtk_drawing_area_new ());
++      gtk_paned_set_position (GTK_PANED (widget), 100);
++    }
++  else
++    widget = gtk_scale_new_with_range (orientation, 0, 100, 1);
++
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 300, 300);
++  gtk_window_set_decorated (GTK_WINDOW (window), FALSE);
++  gtk_window_set_child (GTK_WINDOW (window), widget);
++  show_toplevel (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  if (is_paned)
++    {
++      g_signal_connect (widget, "notify::position", G_CALLBACK (put_back_position), &n_changes);
++      graphene_rect_init (&bounds, 0, 0, horizontal ? 200 : 300, horizontal ? 300 : 200);
++    }
++  else
++    {
++      GtkWidget *slider = gtk_widget_get_last_child (gtk_widget_get_first_child (widget));
++
++      g_signal_connect (gtk_range_get_adjustment (GTK_RANGE (widget)), "value-changed",
++                        G_CALLBACK (put_back_value), &n_changes);
++      g_assert_cmpstr (gtk_widget_get_css_name (slider), ==, "slider");
++      g_assert_true (gtk_widget_compute_bounds (slider, widget, &bounds));
++    }
++
++  widget_to_surface_coords (widget,
++                            bounds.origin.x + bounds.size.width / 2,
++                            bounds.origin.y + bounds.size.height / 2,
++                            &x, &y);
++  point_update (&mouse_state, window, x, y);
++  point_press (&mouse_state, window, 1);
++  point_update (&mouse_state, window, x, y);
++  g_assert_cmpuint (n_changes, ==, 0);
++
++  /* Each new position of the pointer is applied once */
++  for (guint i = 1; i <= 2; i++)
++    {
++      double offset = 20 * i;
++
++      for (guint j = 0; j < 3; j++)
++        {
++          point_update (&mouse_state, window, x + (horizontal ? offset : 0), y + (horizontal ? 0 : offset));
++          gtk_test_widget_wait_for_draw (window);
++        }
++
++      g_assert_cmpuint (n_changes, ==, i);
++    }
++
++  point_release (&mouse_state, 1);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -2476,6 +2572,10 @@ main (int argc, char *argv[])
+   g_test_add_func ("/gestures/drag/item-with-rubberband", test_drag_item_with_rubberband);
+   g_test_add_data_func ("/gestures/drag/in-window-handle/quick", GINT_TO_POINTER (TRUE), test_drag_in_window_handle);
+   g_test_add_data_func ("/gestures/drag/in-window-handle/slow", GINT_TO_POINTER (FALSE), test_drag_in_window_handle);
++  g_test_add_data_func ("/gestures/drag/repeated-motion/scale/horizontal", GINT_TO_POINTER (GTK_ORIENTATION_HORIZONTAL), test_drag_repeated_motion);
++  g_test_add_data_func ("/gestures/drag/repeated-motion/scale/vertical", GINT_TO_POINTER (GTK_ORIENTATION_VERTICAL), test_drag_repeated_motion);
++  g_test_add_data_func ("/gestures/drag/repeated-motion/paned/horizontal", GINT_TO_POINTER (2 | GTK_ORIENTATION_HORIZONTAL), test_drag_repeated_motion);
++  g_test_add_data_func ("/gestures/drag/repeated-motion/paned/vertical", GINT_TO_POINTER (2 | GTK_ORIENTATION_VERTICAL), test_drag_repeated_motion);
+   g_test_add_func ("/gestures/press-in-text-view", test_press_in_text_view);
+   g_test_add_func ("/gestures/pad/dial", test_pad_dial);
+   g_test_add_func ("/gestures/stylus/buttons", test_stylus_buttons);

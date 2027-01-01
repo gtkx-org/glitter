@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:38:55 +0100
+Subject: [PATCH] tab-view: Allow asking a closed page for its accessible
+ parent
+
+A page keeps its bin when it leaves the view, but the bin has no parent
+then. If the application still held the page, g_object_ref() was called with
+NULL and logged a critical whenever a screen reader read the page.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3866
+Packet: adw-tab-page-closed-parent
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab-view.c b/src/adw-tab-view.c
+index f3d07319b6494db042a34973c0dedacc7cb16555..43e416e39965167ffdc5c2da2aa9ac924076cede 100644
+--- a/src/adw-tab-view.c
++++ b/src/adw-tab-view.c
+@@ -894,6 +894,9 @@ adw_tab_page_accessible_get_accessible_parent (GtkAccessible *accessible)
+ 
+   parent = gtk_widget_get_parent (self->bin);
+ 
++  if (!parent)
++    return NULL;
++
+   return GTK_ACCESSIBLE (g_object_ref (parent));
+ }
+ 
+diff --git a/tests/test-tab-view.c b/tests/test-tab-view.c
+index 0692e2d725e3abc26c051eae63cb529995246a52..9aef6ea520da79dd8d751cdaba848277658379aa 100644
+--- a/tests/test-tab-view.c
++++ b/tests/test-tab-view.c
+@@ -1408,6 +1408,23 @@ test_adw_tab_view_pages_to_list_view (void)
+   g_assert_finalize_object (pages);
+ }
+ 
++static void
++test_adw_tab_view_closed_page_accessible_parent (void)
++{
++  AdwTabView *view = g_object_ref_sink (adw_tab_view_new ());
++  AdwTabPage *page = g_object_ref (adw_tab_view_append (view, gtk_button_new ()));
++  GtkAccessible *parent = gtk_accessible_get_accessible_parent (GTK_ACCESSIBLE (page));
++
++  g_assert_true (parent == GTK_ACCESSIBLE (view));
++  g_object_unref (parent);
++
++  adw_tab_view_close_page (view, page);
++  g_assert_null (gtk_accessible_get_accessible_parent (GTK_ACCESSIBLE (page)));
++
++  g_object_unref (page);
++  g_assert_finalize_object (view);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -1436,6 +1453,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/TabView/transfer", test_adw_tab_view_transfer);
+   g_test_add_func ("/Adwaita/TabView/pages", test_adw_tab_view_pages);
+   g_test_add_func ("/Adwaita/TabView/pages_to_list_view", test_adw_tab_view_pages_to_list_view);
++  g_test_add_func ("/Adwaita/TabView/closed_page_accessible_parent", test_adw_tab_view_closed_page_accessible_parent);
+   g_test_add_func ("/Adwaita/TabPage/title", test_adw_tab_page_title);
+   g_test_add_func ("/Adwaita/TabPage/tooltip", test_adw_tab_page_tooltip);
+   g_test_add_func ("/Adwaita/TabPage/keyword", test_adw_tab_page_keyword);

@@ -1,0 +1,265 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:36:53 +0100
+Subject: [PATCH] listbox: Skip rows that can't take the focus
+
+Tab, and the arrow keys from outside the list, only tried the next
+visible and sensitive row, and left the list when that row wasn't
+focusable. The focus never reached the rows behind it, and skipped the
+whole list when the row came first.
+
+Go on to the first row that takes the focus.
+
+Test included.
+
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/work_items/4977
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3771
+Packet: gtk-listbox-unfocusable-rows
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbox.c b/gtk/gtklistbox.c
+index 5df198e5468e35fd65c99552efb663f1b84a0960..3e97f6ec54e68a25dacb5204a03c14680e6d92e8 100644
+--- a/gtk/gtklistbox.c
++++ b/gtk/gtklistbox.c
+@@ -2034,6 +2034,50 @@ gtk_list_box_show (GtkWidget *widget)
+   GTK_WIDGET_CLASS (gtk_list_box_parent_class)->show (widget);
+ }
+ 
++static gboolean
++gtk_list_box_focus_row (GtkListBoxRow    *row,
++                        GtkDirectionType  direction)
++{
++  GtkWidget *header = ROW_PRIV (row)->header;
++
++  if (header &&
++      (direction == GTK_DIR_DOWN || direction == GTK_DIR_TAB_FORWARD) &&
++      gtk_widget_child_focus (header, direction))
++    return TRUE;
++
++  if (gtk_widget_child_focus (GTK_WIDGET (row), direction))
++    return TRUE;
++
++  return header &&
++         (direction == GTK_DIR_UP || direction == GTK_DIR_TAB_BACKWARD) &&
++         gtk_widget_child_focus (header, direction);
++}
++
++/* Focuses the first row from @row on that takes the focus */
++static gboolean
++gtk_list_box_focus_rows (GtkListBox       *box,
++                         GtkListBoxRow    *row,
++                         GtkDirectionType  direction)
++{
++  GSequenceIter *iter = ROW_PRIV (row)->iter;
++
++  while (iter != NULL && !g_sequence_iter_is_end (iter))
++    {
++      row = g_sequence_get (iter);
++
++      if (gtk_widget_get_sensitive (GTK_WIDGET (row)) &&
++          gtk_list_box_focus_row (row, direction))
++        return TRUE;
++
++      if (direction == GTK_DIR_UP || direction == GTK_DIR_TAB_BACKWARD)
++        iter = gtk_list_box_get_previous_visible (box, iter);
++      else
++        iter = gtk_list_box_get_next_visible (box, iter);
++    }
++
++  return FALSE;
++}
++
+ static gboolean
+ gtk_list_box_focus (GtkWidget        *widget,
+                     GtkDirectionType  direction)
+@@ -2112,24 +2156,14 @@ gtk_list_box_focus (GtkWidget        *widget,
+   else
+     {
+       /* No current focus row */
+-      switch (direction)
+-        {
+-        case GTK_DIR_UP:
+-        case GTK_DIR_TAB_BACKWARD:
+-          next_focus_row = box->selected_row;
+-          if (next_focus_row == NULL)
+-            next_focus_row = gtk_list_box_get_last_focusable (box);
+-          break;
+-        case GTK_DIR_DOWN:
+-        case GTK_DIR_TAB_FORWARD:
+-        case GTK_DIR_LEFT:
+-        case GTK_DIR_RIGHT:
+-        default:
+-          next_focus_row = box->selected_row;
+-          if (next_focus_row == NULL)
+-            next_focus_row = gtk_list_box_get_first_focusable (box);
+-          break;
+-        }
++      if (box->selected_row != NULL &&
++          gtk_list_box_focus_row (box->selected_row, direction))
++        return TRUE;
++
++      if (direction == GTK_DIR_UP || direction == GTK_DIR_TAB_BACKWARD)
++        next_focus_row = gtk_list_box_get_last_focusable (box);
++      else
++        next_focus_row = gtk_list_box_get_first_focusable (box);
+     }
+ 
+   if (next_focus_row == NULL)
+@@ -2143,17 +2177,7 @@ gtk_list_box_focus (GtkWidget        *widget,
+       return FALSE;
+     }
+ 
+-  if (direction == GTK_DIR_DOWN || direction == GTK_DIR_TAB_FORWARD)
+-    {
+-      header = ROW_PRIV (next_focus_row)->header;
+-      if (header && gtk_widget_child_focus (header, direction))
+-        return TRUE;
+-    }
+-
+-  if (gtk_widget_child_focus (GTK_WIDGET (next_focus_row), direction))
+-    return TRUE;
+-
+-  return FALSE;
++  return gtk_list_box_focus_rows (box, next_focus_row, direction);
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/focus-chain/listbox.down b/testsuite/gtk/focus-chain/listbox.down
+new file mode 100644
+index 0000000000000000000000000000000000000000..6276142216460390610107e903cffa67c79651ba
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/listbox.down
+@@ -0,0 +1,7 @@
++before
++row2
++button2
++button4
++row5
++after
++STOP
+diff --git a/testsuite/gtk/focus-chain/listbox.tab b/testsuite/gtk/focus-chain/listbox.tab
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7119aa2561a26d02793599709005e87b1d35ccb
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/listbox.tab
+@@ -0,0 +1,7 @@
++before
++row2
++button2
++button4
++row5
++after
++WRAP
+diff --git a/testsuite/gtk/focus-chain/listbox.tab-backward b/testsuite/gtk/focus-chain/listbox.tab-backward
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8b82fd2424a8e0376f54e49281351b119fc14e1
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/listbox.tab-backward
+@@ -0,0 +1,7 @@
++after
++row5
++button4
++button2
++row2
++before
++WRAP
+diff --git a/testsuite/gtk/focus-chain/listbox.ui b/testsuite/gtk/focus-chain/listbox.ui
+new file mode 100644
+index 0000000000000000000000000000000000000000..5cc59600fabf65fb5f34bec2e03da4fa2f90e98f
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/listbox.ui
+@@ -0,0 +1,79 @@
++<interface>
++  <object class="GtkWindow" id="window">
++    <property name="child">
++      <object class="GtkBox">
++        <property name="orientation">vertical</property>
++        <child>
++          <object class="GtkButton">
++            <property name="name">before</property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkListBox">
++            <property name="selection-mode">none</property>
++            <child>
++              <object class="GtkListBoxRow">
++                <property name="name">row1</property>
++                <property name="focusable">0</property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkListBoxRow">
++                <property name="name">row2</property>
++                <property name="child">
++                  <object class="GtkButton">
++                    <property name="name">button2</property>
++                  </object>
++                </property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkListBoxRow">
++                <property name="name">row3</property>
++                <property name="focusable">0</property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkListBoxRow">
++                <property name="name">row4</property>
++                <property name="focusable">0</property>
++                <property name="child">
++                  <object class="GtkButton">
++                    <property name="name">button4</property>
++                  </object>
++                </property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkListBoxRow">
++                <property name="name">row5</property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkListBoxRow">
++                <property name="name">row6</property>
++                <property name="focusable">0</property>
++              </object>
++            </child>
++          </object>
++        </child>
++        <child>
++          <object class="GtkListBox">
++            <property name="selection-mode">none</property>
++            <child>
++              <object class="GtkListBoxRow">
++                <property name="name">row7</property>
++                <property name="focusable">0</property>
++              </object>
++            </child>
++          </object>
++        </child>
++        <child>
++          <object class="GtkButton">
++            <property name="name">after</property>
++          </object>
++        </child>
++      </object>
++    </property>
++  </object>
++</interface>
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 6cd696eb16346cc7032fcce4eab7001c199272d1..b3609d13c54881f6561bafa2274a113548f3ba62 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -265,6 +265,9 @@ focus_chain_tests = [
+   [ 'basic', 'tab-backward' ],
+   [ 'basic', 'left' ],
+   [ 'basic', 'right' ],
++  [ 'listbox', 'tab' ],
++  [ 'listbox', 'tab-backward' ],
++  [ 'listbox', 'down' ],
+   [ 'listview-headers', 'tab' ],
+   [ 'listview-headers', 'tab-backward' ],
+   [ 'widget-factory', 'tab' ],

@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:50:34 +0100
+Subject: [PATCH] spin-row: Keep the row in the accessibility tree
+
+AdwSpinRow had the presentation role, which leaves out a widget and everything
+in it, so a screen reader couldn't find the row or its spin button when
+browsing the window.
+
+Keep the list item role of its parent class, as other rows with a control do.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3456
+Packet: adw-spin-row-presentation-role
+Bug: https://gitlab.gnome.org/GNOME/libadwaita/-/issues/1136
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-spin-row.c b/src/adw-spin-row.c
+index aa6c3d92ce7c12fc9fadeec4c9983b9ae0029bee..2a002e1f8a865ee517040f92fd407be04923ebdc 100644
+--- a/src/adw-spin-row.c
++++ b/src/adw-spin-row.c
+@@ -456,8 +456,6 @@ adw_spin_row_class_init (AdwSpinRowClass *klass)
+   gtk_widget_class_bind_template_callback (widget_class, spin_button_output_cb);
+   gtk_widget_class_bind_template_callback (widget_class, spin_button_wrapped_cb);
+   gtk_widget_class_bind_template_callback (widget_class, spin_button_notify_value_cb);
+-
+-  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_PRESENTATION);
+ }
+ 
+ static void
+diff --git a/tests/test-spin-row.c b/tests/test-spin-row.c
+index a997c27dd24bdd794af01f484eef90b7f1006080..d4e80f038d8a2481ae74fbaa6600610a046a777d 100644
+--- a/tests/test-spin-row.c
++++ b/tests/test-spin-row.c
+@@ -59,6 +59,16 @@ test_adw_spin_row_set_range (void)
+   g_assert_finalize_object (row);
+ }
+ 
++static void
++test_adw_spin_row_accessible_role (void)
++{
++  GtkWidget *row = g_object_ref_sink (adw_spin_row_new_with_range (0, 10, 1));
++
++  gtk_test_accessible_assert_role (row, GTK_ACCESSIBLE_ROLE_LIST_ITEM);
++
++  g_assert_finalize_object (row);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -69,6 +79,7 @@ main (int   argc,
+   g_test_add_func("/Adwaita/SpinRow/new_with_range", test_adw_spin_row_new_with_range);
+   g_test_add_func("/Adwaita/SpinRow/configure", test_adw_spin_row_configure);
+   g_test_add_func("/Adwaita/SpinRow/set_range", test_adw_spin_row_set_range);
++  g_test_add_func("/Adwaita/SpinRow/accessible_role", test_adw_spin_row_accessible_role);
+ 
+   return g_test_run();
+ }

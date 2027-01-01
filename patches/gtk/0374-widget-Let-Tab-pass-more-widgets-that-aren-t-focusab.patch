@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:39:29 +0100
+Subject: [PATCH] widget: Let Tab pass more widgets that aren't focusable
+
+Scales, expanders, scrolled windows and the tabs of a notebook reported
+that they took the focus even when they couldn't, as check buttons did.
+Tab and Shift+Tab stayed in front of such a widget when its focusable
+property is off, and never reached its content or the widgets behind it.
+
+Report whether the widget got the focus.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4121
+Packet: gtk-checkbutton-unfocusable
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkexpander.c b/gtk/gtkexpander.c
+index 40d9dec66844523b8b2c10be178899cb6a01198c..97da3a08829baa7c5be0687789b52562e7f32872 100644
+--- a/gtk/gtkexpander.c
++++ b/gtk/gtkexpander.c
+@@ -647,8 +647,7 @@ focus_in_site (GtkExpander      *expander,
+   switch (site)
+     {
+     case FOCUS_WIDGET:
+-      gtk_widget_grab_focus (GTK_WIDGET (expander));
+-      return TRUE;
++      return gtk_widget_grab_focus (GTK_WIDGET (expander));
+     case FOCUS_LABEL:
+       if (expander->label_widget)
+         return gtk_widget_child_focus (expander->label_widget, direction);
+diff --git a/gtk/gtknotebook.c b/gtk/gtknotebook.c
+index 239d65c30d37f5498d9a6edbaff16abf9a8fe03a..b4fe374cb043802cf79ab4a239df7b87eb847a4d 100644
+--- a/gtk/gtknotebook.c
++++ b/gtk/gtknotebook.c
+@@ -3627,9 +3627,9 @@ gtk_notebook_remove (GtkNotebook *notebook,
+ static gboolean
+ focus_tabs_in (GtkNotebook *notebook)
+ {
+-  if (notebook->show_tabs && gtk_notebook_has_current_page (notebook))
++  if (notebook->show_tabs && gtk_notebook_has_current_page (notebook) &&
++      gtk_widget_grab_focus (GTK_WIDGET (notebook)))
+     {
+-      gtk_widget_grab_focus (GTK_WIDGET (notebook));
+       gtk_notebook_set_focus_child (GTK_WIDGET (notebook), NULL);
+       gtk_notebook_switch_focus_tab (notebook,
+                                      g_list_find (notebook->children,
+diff --git a/gtk/gtkscrolledwindow.c b/gtk/gtkscrolledwindow.c
+index f1c92949963a70a409edf392cda9cbf5853fe2c0..33fb4a1d2d6e6ede6b5a68268a305968364e9c8d 100644
+--- a/gtk/gtkscrolledwindow.c
++++ b/gtk/gtkscrolledwindow.c
+@@ -3673,13 +3673,7 @@ gtk_scrolled_window_focus (GtkWidget        *widget,
+         return TRUE;
+     }
+ 
+-  if (!had_focus_child && gtk_widget_get_can_focus (widget))
+-    {
+-      gtk_widget_grab_focus (widget);
+-      return TRUE;
+-    }
+-  else
+-    return FALSE;
++  return !had_focus_child && gtk_widget_grab_focus (widget);
+ }
+ 
+ static void
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+index 747b87775bfdb6e3dd5b6332cdee8f8ede698c79..0892a946cc74b9cb528bc398437ae390db804631 100644
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -5403,12 +5403,10 @@ gboolean
+ gtk_widget_focus_self (GtkWidget         *widget,
+                        GtkDirectionType   direction)
+ {
+-  if (!gtk_widget_is_focus (widget))
+-    {
+-      gtk_widget_grab_focus (widget);
+-      return TRUE;
+-    }
+-  return FALSE;
++  if (gtk_widget_is_focus (widget))
++    return FALSE;
++
++  return gtk_widget_grab_focus (widget);
+ }
+ 
+ gboolean
+diff --git a/testsuite/gtk/focus-chain/unfocusable.tab b/testsuite/gtk/focus-chain/unfocusable.tab
+index 22722891b5333a0eab3ca90519729059d012c71a..198644ad2cb9e8c7909753acae62a63f66c1a31e 100644
+--- a/testsuite/gtk/focus-chain/unfocusable.tab
++++ b/testsuite/gtk/focus-chain/unfocusable.tab
+@@ -1,3 +1,4 @@
+ before
++page
+ after
+ WRAP
+diff --git a/testsuite/gtk/focus-chain/unfocusable.tab-backward b/testsuite/gtk/focus-chain/unfocusable.tab-backward
+index fec3e7648ec062f2d165951a7351bded0a90ad6a..7045098ae3cd111867bf4a4beda4dbf1b38cf91e 100644
+--- a/testsuite/gtk/focus-chain/unfocusable.tab-backward
++++ b/testsuite/gtk/focus-chain/unfocusable.tab-backward
+@@ -1,3 +1,4 @@
+ after
++page
+ before
+ WRAP
+diff --git a/testsuite/gtk/focus-chain/unfocusable.ui b/testsuite/gtk/focus-chain/unfocusable.ui
+index 1e1ea7e3ed036983cacb69bcd617a8d3dfce7565..0d4d96b8abefe1ef696745d8bf9f747ffff618a8 100644
+--- a/testsuite/gtk/focus-chain/unfocusable.ui
++++ b/testsuite/gtk/focus-chain/unfocusable.ui
+@@ -13,6 +13,31 @@
+             <property name="focusable">0</property>
+           </object>
+         </child>
++        <child>
++          <object class="GtkScale">
++            <property name="focusable">0</property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkExpander">
++            <property name="focusable">0</property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkScrolledWindow">
++            <property name="focusable">0</property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkNotebook">
++            <property name="focusable">0</property>
++            <child>
++              <object class="GtkButton">
++                <property name="name">page</property>
++              </object>
++            </child>
++          </object>
++        </child>
+         <child>
+           <object class="GtkButton">
+             <property name="name">after</property>

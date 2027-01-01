@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 04:22:38 +0100
+Subject: [PATCH] view-stack: Report the right sections of the pages
+
+The end of a section in the pages model was one page too far. A list with
+section headers showed the first page of a section under the header before, and
+the last section ended after the last page.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4130
+Packet: adw-view-stack-pages-sections
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-view-stack.c b/src/adw-view-stack.c
+index cece9aaa2461937a0787b9cae3af63dd79324cb5..a3546af9210c7cd883c95bf8b75040a51b3cbf34 100644
+--- a/src/adw-view-stack.c
++++ b/src/adw-view-stack.c
+@@ -632,8 +632,6 @@ adw_view_stack_pages_get_section (GtkSectionModel *model,
+     return;
+   }
+ 
+-  end = position + 1;
+-
+   for (start = position; start > 0; start--) {
+     AdwViewStackPage *page = g_ptr_array_index (self->stack->children, start);
+ 
+@@ -641,8 +639,8 @@ adw_view_stack_pages_get_section (GtkSectionModel *model,
+       break;
+   }
+ 
+-  for (end = position + 1; end <= n_items; end++) {
+-    AdwViewStackPage *page = g_ptr_array_index (self->stack->children, end - 1);
++  for (end = position + 1; end < n_items; end++) {
++    AdwViewStackPage *page = g_ptr_array_index (self->stack->children, end);
+ 
+     if (adw_view_stack_page_get_starts_section (page))
+       break;
+diff --git a/tests/test-view-stack.c b/tests/test-view-stack.c
+index 0b0036547c53b75f7adb84a373a1c86045c92897..83090ac5e01bb97cae7bc00617901ab4c1451be3 100644
+--- a/tests/test-view-stack.c
++++ b/tests/test-view-stack.c
+@@ -101,6 +101,46 @@ test_adw_view_stack_pages_without_stack (void)
+   g_assert_finalize_object (pages);
+ }
+ 
++static void
++assert_section (GtkSectionModel *pages,
++                guint            position,
++                guint            expected_start,
++                guint            expected_end)
++{
++  guint start, end;
++
++  gtk_section_model_get_section (pages, position, &start, &end);
++  g_assert_cmpuint (start, ==, expected_start);
++  g_assert_cmpuint (end, ==, expected_end);
++}
++
++static void
++test_adw_view_stack_sections (void)
++{
++  AdwViewStack *stack = g_object_ref_sink (ADW_VIEW_STACK (adw_view_stack_new ()));
++  GtkSectionModel *pages = GTK_SECTION_MODEL (adw_view_stack_get_pages (stack));
++  AdwViewStackPage *page;
++
++  adw_view_stack_add (stack, gtk_button_new ());
++  adw_view_stack_add (stack, gtk_button_new ());
++  page = adw_view_stack_add (stack, gtk_button_new ());
++  adw_view_stack_add (stack, gtk_button_new ());
++
++  assert_section (pages, 0, 0, 4);
++  assert_section (pages, 3, 0, 4);
++
++  adw_view_stack_page_set_starts_section (page, TRUE);
++
++  assert_section (pages, 0, 0, 2);
++  assert_section (pages, 1, 0, 2);
++  assert_section (pages, 2, 2, 4);
++  assert_section (pages, 3, 2, 4);
++  assert_section (pages, 4, 4, G_MAXUINT);
++
++  g_object_unref (pages);
++  g_assert_finalize_object (stack);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -113,6 +153,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/ViewStack/accessible_title", test_adw_view_stack_accessible_title);
+   g_test_add_func ("/Adwaita/ViewStack/dispose_pages", test_adw_view_stack_dispose_pages);
+   g_test_add_func ("/Adwaita/ViewStack/pages_without_stack", test_adw_view_stack_pages_without_stack);
++  g_test_add_func ("/Adwaita/ViewStack/sections", test_adw_view_stack_sections);
+ 
+   return g_test_run ();
+ }

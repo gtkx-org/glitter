@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:58:13 +0100
+Subject: [PATCH] split-button: Name the main button after itself
+
+The main button was always labeled and described by the AdwSplitButton. Without
+an accessible label there, GTK took the name from its content and found only the
+tooltip of the dropdown, so both buttons of an icon or a custom child had the
+same name.
+
+Relate the two only while the app sets a label or a description, and give the
+main button the tooltip of the AdwSplitButton, which names an icon.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3751
+Packet: adw-split-button-main-button-name
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-split-button.c b/src/adw-split-button.c
+index 4589e2f7ccabe97ebb3b92fa0d2f5d91186de911..5d3f946f925d9887206b735cb848ebc6603b48ef 100644
+--- a/src/adw-split-button.c
++++ b/src/adw-split-button.c
+@@ -519,10 +519,8 @@ adw_split_button_init (AdwSplitButton *self)
+   self->button = gtk_button_new ();
+   gtk_widget_set_parent (self->button, GTK_WIDGET (self));
+   gtk_widget_set_hexpand (self->button, TRUE);
+-  gtk_accessible_update_relation (GTK_ACCESSIBLE (self->button),
+-                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY, self, NULL,
+-                                  GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, self, NULL,
+-                                  -1);
++  g_object_bind_property (self, "tooltip-markup", self->button, "tooltip-markup", G_BINDING_DEFAULT);
++  adw_widget_forward_accessible_text (GTK_WIDGET (self), self->button);
+ 
+   self->separator = gtk_separator_new (GTK_ORIENTATION_VERTICAL);
+   gtk_widget_set_parent (self->separator, GTK_WIDGET (self));
+diff --git a/tests/test-split-button.c b/tests/test-split-button.c
+index 54f1efe633bf907254b808fe544d131e5ebfb540..975a36e84fd5c2736b13e8d4155a15ee5822be3f 100644
+--- a/tests/test-split-button.c
++++ b/tests/test-split-button.c
+@@ -312,6 +312,33 @@ test_adw_split_button_dispose (void)
+   g_assert_finalize_object (button);
+ }
+ 
++static void
++test_adw_split_button_accessible_text (void)
++{
++  GtkWidget *window = gtk_window_new ();
++  GtkWidget *split_button = adw_split_button_new ();
++  GtkWidget *button = gtk_widget_get_first_child (split_button);
++
++  gtk_widget_set_tooltip_text (split_button, "New <tab>");
++  gtk_window_set_child (GTK_WINDOW (window), split_button);
++  gtk_window_present (GTK_WINDOW (window));
++  g_assert_false (gtk_test_accessible_has_relation (GTK_ACCESSIBLE (button), GTK_ACCESSIBLE_RELATION_LABELLED_BY));
++  g_assert_cmpstr (gtk_widget_get_tooltip_text (button), ==, "New <tab>");
++
++  gtk_window_set_child (GTK_WINDOW (window), NULL);
++  split_button = adw_split_button_new ();
++  button = gtk_widget_get_first_child (split_button);
++  gtk_accessible_update_property (GTK_ACCESSIBLE (split_button),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "New tab",
++                                  GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, "Opens the start page",
++                                  -1);
++  gtk_window_set_child (GTK_WINDOW (window), split_button);
++  gtk_test_accessible_assert_relation (button, GTK_ACCESSIBLE_RELATION_LABELLED_BY, split_button, NULL);
++  gtk_test_accessible_assert_relation (button, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, split_button, NULL);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -328,6 +355,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/SplitButton/direction", test_adw_split_button_direction);
+   g_test_add_func ("/Adwaita/SplitButton/dropdown_tooltip", test_adw_split_button_dropdown_tooltip);
+   g_test_add_func ("/Adwaita/SplitButton/dispose", test_adw_split_button_dispose);
++  g_test_add_func ("/Adwaita/SplitButton/accessible_text", test_adw_split_button_accessible_text);
+ 
+   return g_test_run ();
+ }

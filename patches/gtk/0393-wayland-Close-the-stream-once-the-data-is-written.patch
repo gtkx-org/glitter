@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:50:06 +0100
+Subject: [PATCH] wayland: Close the stream once the data is written
+
+Another app that received data from the clipboard, the primary selection
+or a drag waited until the app that sent it dropped its last reference
+to the stream. An app written in JavaScript holds one until the next
+garbage collection, which can take seconds.
+
+Close the stream when the data is written, as is done on X11 and for a
+paste within one app.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3783
+Packet: gdk-wayland-close-data-stream
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/wayland/gdkclipboard-wayland.c b/gdk/wayland/gdkclipboard-wayland.c
+index 6084859e1aa73681ad0676fe4f60910f4bdee224..422f8859409c6be526a435d548ab321e457abd4d 100644
+--- a/gdk/wayland/gdkclipboard-wayland.c
++++ b/gdk/wayland/gdkclipboard-wayland.c
+@@ -87,6 +87,7 @@ gdk_wayland_clipboard_write_done (GObject      *clipboard,
+                                   GAsyncResult *result,
+                                   gpointer      user_data)
+ {
++  GOutputStream *stream = user_data;
+   GError *error = NULL;
+ 
+   if (!gdk_clipboard_write_finish (GDK_CLIPBOARD (clipboard), result, &error))
+@@ -95,6 +96,9 @@ gdk_wayland_clipboard_write_done (GObject      *clipboard,
+                          "%p: failed to write stream: %s", clipboard, error->message);
+       g_error_free (error);
+     }
++
++  g_output_stream_close_async (stream, G_PRIORITY_DEFAULT, NULL, NULL, NULL);
++  g_object_unref (stream);
+ }
+ 
+ static void
+@@ -125,8 +129,7 @@ gdk_wayland_clipboard_data_source_send (void                  *data,
+                              G_PRIORITY_DEFAULT,
+                              NULL,
+                              gdk_wayland_clipboard_write_done,
+-                             cb);
+-  g_object_unref (stream);
++                             stream);
+ }
+ 
+ static void
+diff --git a/gdk/wayland/gdkdrag-wayland.c b/gdk/wayland/gdkdrag-wayland.c
+index 01a176415de2f21ca55b039da43dea1c9a2f8dc7..c60a4b0be6798d87bd0c971aff8aac9926d33897 100644
+--- a/gdk/wayland/gdkdrag-wayland.c
++++ b/gdk/wayland/gdkdrag-wayland.c
+@@ -247,6 +247,7 @@ gdk_wayland_drag_write_done (GObject      *drag,
+                              GAsyncResult *result,
+                              gpointer      user_data)
+ {
++  GOutputStream *stream = user_data;
+   GError *error = NULL;
+ 
+   if (!gdk_drag_write_finish (GDK_DRAG (drag), result, &error))
+@@ -256,6 +257,9 @@ gdk_wayland_drag_write_done (GObject      *drag,
+ 
+       g_error_free (error);
+     }
++
++  g_output_stream_close_async (stream, G_PRIORITY_DEFAULT, NULL, NULL, NULL);
++  g_object_unref (stream);
+ }
+ 
+ static void
+@@ -286,8 +290,7 @@ data_source_send (void                  *data,
+                         G_PRIORITY_DEFAULT,
+                         NULL,
+                         gdk_wayland_drag_write_done,
+-                        drag);
+-  g_object_unref (stream);
++                        stream);
+ }
+ 
+ static void
+diff --git a/gdk/wayland/gdkprimary-wayland.c b/gdk/wayland/gdkprimary-wayland.c
+index 2f17245ea85682ad3ab8c5c21561cfc0dfb8bb13..5a1f5601161caf33bac0b2d9d729402771bbd666 100644
+--- a/gdk/wayland/gdkprimary-wayland.c
++++ b/gdk/wayland/gdkprimary-wayland.c
+@@ -202,6 +202,7 @@ gdk_wayland_primary_write_done (GObject      *clipboard,
+                                 GAsyncResult *result,
+                                 gpointer      user_data)
+ {
++  GOutputStream *stream = user_data;
+   GError *error = NULL;
+ 
+   if (!gdk_clipboard_write_finish (GDK_CLIPBOARD (clipboard), result, &error))
+@@ -211,6 +212,9 @@ gdk_wayland_primary_write_done (GObject      *clipboard,
+                          clipboard, error->message);
+       g_error_free (error);
+     }
++
++  g_output_stream_close_async (stream, G_PRIORITY_DEFAULT, NULL, NULL, NULL);
++  g_object_unref (stream);
+ }
+ 
+ static void
+@@ -241,8 +245,7 @@ gdk_wayland_primary_data_source_send (void                                   *da
+                              G_PRIORITY_DEFAULT,
+                              NULL,
+                              gdk_wayland_primary_write_done,
+-                             cb);
+-  g_object_unref (stream);
++                             stream);
+ }
+ 
+ static void

@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:43:28 +0100
+Subject: [PATCH] view: Redraw when the attributes of a mark category change
+
+gtk_source_view_set_mark_attributes() queued no draw, and the view did not
+notice a property set on attributes that it had. The gutter kept the old
+icon and the line its old color until something else drew them again. Test
+included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4065
+Packet: gtksourceview-mark-attributes-redraw
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourceview.c b/gtksourceview/gtksourceview.c
+index b0f6972678ad06008076b79015447a1e6dd1d5ea..e9ef96045154299bc0acae86f872696f86a62ab4 100644
+--- a/gtksourceview/gtksourceview.c
++++ b/gtksourceview/gtksourceview.c
+@@ -247,6 +247,7 @@ typedef struct
+ {
+ 	GtkSourceMarkAttributes *attributes;
+ 	gint priority;
++	gulong notify_handler;
+ } MarkCategory;
+ 
+ static guint signals[N_SIGNALS];
+@@ -318,7 +319,8 @@ static void           gtk_source_view_get_property         (GObject
+ static void           gtk_source_view_css_changed          (GtkWidget               *widget,
+                                                             GtkCssStyleChange       *change);
+ static void           gtk_source_view_update_style_scheme  (GtkSourceView           *view);
+-static MarkCategory  *mark_category_new                    (GtkSourceMarkAttributes *attributes,
++static MarkCategory  *mark_category_new                    (GtkSourceView           *view,
++                                                            GtkSourceMarkAttributes *attributes,
+                                                             gint                     priority);
+ static void           mark_category_free                   (MarkCategory            *category);
+ static void           gtk_source_view_snapshot_layer       (GtkTextView             *text_view,
+@@ -5364,13 +5366,18 @@ gtk_source_view_css_changed (GtkWidget         *widget,
+ }
+ 
+ static MarkCategory *
+-mark_category_new (GtkSourceMarkAttributes *attributes,
++mark_category_new (GtkSourceView           *view,
++                   GtkSourceMarkAttributes *attributes,
+                    gint                     priority)
+ {
+ 	MarkCategory* category = g_slice_new (MarkCategory);
+ 
+ 	category->attributes = g_object_ref (attributes);
+ 	category->priority = priority;
++	category->notify_handler = g_signal_connect_swapped (attributes,
++	                                                     "notify",
++	                                                     G_CALLBACK (gtk_source_view_queue_draw),
++	                                                     view);
+ 
+ 	return category;
+ }
+@@ -5380,6 +5387,7 @@ mark_category_free (MarkCategory *category)
+ {
+ 	if (category != NULL)
+ 	{
++		g_signal_handler_disconnect (category->attributes, category->notify_handler);
+ 		g_object_unref (category->attributes);
+ 		g_slice_free (MarkCategory, category);
+ 	}
+@@ -5521,10 +5529,12 @@ gtk_source_view_set_mark_attributes (GtkSourceView           *view,
+ 	g_return_if_fail (GTK_SOURCE_IS_MARK_ATTRIBUTES (attributes));
+ 	g_return_if_fail (priority >= 0);
+ 
+-	mark_category = mark_category_new (attributes, priority);
++	mark_category = mark_category_new (view, attributes, priority);
+ 	g_hash_table_replace (priv->mark_categories,
+ 	                      g_strdup (category),
+ 	                      mark_category);
++
++	gtk_source_view_queue_draw (view);
+ }
+ 
+ /**
+diff --git a/testsuite/test-view.c b/testsuite/test-view.c
+index f4461eb9bf6c4636bc31c288fd711a4837b3d74d..41b518620538eb90a51e6518c4ceff36031396a4 100644
+--- a/testsuite/test-view.c
++++ b/testsuite/test-view.c
+@@ -1102,6 +1102,78 @@ test_gutter_rows_with_spacing (gconstpointer data)
+ 	}
+ }
+ 
++static gboolean
++stop_cb (gpointer data)
++{
++	*(gboolean *)data = TRUE;
++
++	return G_SOURCE_REMOVE;
++}
++
++static gboolean
++is_redrawn (TestRenderer *renderer)
++{
++	gboolean done = FALSE;
++	guint timeout = g_timeout_add (300, stop_cb, &done);
++
++	renderer->drawn = 0;
++
++	while (!done && renderer->drawn == 0)
++	{
++		g_main_context_iteration (NULL, TRUE);
++	}
++
++	if (!done)
++	{
++		g_source_remove (timeout);
++	}
++
++	return renderer->drawn != 0;
++}
++
++static void
++test_mark_attributes_redraw (void)
++{
++	GtkWidget *window = gtk_window_new ();
++	GtkWidget *view = gtk_source_view_new ();
++	GtkSourceGutter *gutter = gtk_source_view_get_gutter (GTK_SOURCE_VIEW (view), GTK_TEXT_WINDOW_LEFT);
++	GtkSourceMarkAttributes *first = gtk_source_mark_attributes_new ();
++	GtkSourceMarkAttributes *second = gtk_source_mark_attributes_new ();
++	TestRenderer *renderer;
++	GdkRGBA red = { 1, 0, 0, 1 };
++
++	renderer = g_object_new (test_renderer_get_type (), "width-request", 20, NULL);
++	g_assert_true (gtk_source_gutter_insert (gutter, GTK_SOURCE_GUTTER_RENDERER (renderer), 0));
++
++	gtk_window_set_child (GTK_WINDOW (window), view);
++	gtk_window_present (GTK_WINDOW (window));
++	gtk_widget_queue_draw (GTK_WIDGET (renderer));
++	gtk_test_widget_wait_for_draw (GTK_WIDGET (renderer));
++
++	while (is_redrawn (renderer))
++	{
++	}
++
++	gtk_source_view_set_mark_attributes (GTK_SOURCE_VIEW (view), "category", first, 0);
++	g_assert_true (is_redrawn (renderer));
++
++	gtk_source_mark_attributes_set_icon_name (first, "media-record-symbolic");
++	g_assert_true (is_redrawn (renderer));
++
++	gtk_source_mark_attributes_set_background (first, &red);
++	g_assert_true (is_redrawn (renderer));
++
++	gtk_source_view_set_mark_attributes (GTK_SOURCE_VIEW (view), "category", second, 0);
++	g_assert_true (is_redrawn (renderer));
++
++	gtk_source_mark_attributes_set_background (first, NULL);
++	g_assert_false (is_redrawn (renderer));
++
++	gtk_window_destroy (GTK_WINDOW (window));
++	g_assert_finalize_object (first);
++	g_assert_finalize_object (second);
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -1135,6 +1207,7 @@ main (int argc, char **argv)
+ 	                      GINT_TO_POINTER (GTK_SOURCE_GUTTER_RENDERER_ALIGNMENT_MODE_LAST),
+ 	                      test_gutter_invisible_lines);
+ 
++	g_test_add_func ("/view/mark-attributes-redraw", test_mark_attributes_redraw);
+ 	g_test_add_func ("/view/line-mark-tooltip", test_line_mark_tooltip);
+ 	g_test_add_func ("/view/pixbuf-renderer-width", test_pixbuf_renderer_width);
+ 

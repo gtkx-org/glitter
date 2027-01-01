@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:35:56 +0100
+Subject: [PATCH] map-layer: Load the tiles again when the scale factor changes
+
+A tile is rendered for the scale factor that the layer has when it requests
+the tile. When the window went to a monitor with another scale, the layer
+kept its tiles and the ones in its cache, so a vector map was blurred.
+
+Drop the tiles and the cache, and request the visible tiles again.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3872
+Packet: libshumate-map-layer-scale-factor
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/shumate/shumate-map-layer.c b/shumate/shumate-map-layer.c
+index 2d342971be1bf8ba40e435d90102dcecb00bfb45..09ac5070d0ecc091aa6bf565444ef6acd56963e0 100644
+--- a/shumate/shumate-map-layer.c
++++ b/shumate/shumate-map-layer.c
+@@ -876,6 +876,26 @@ shumate_map_layer_class_init (ShumateMapLayerClass *klass)
+                   G_TYPE_ERROR);
+ }
+ 
++static void
++on_scale_factor_changed (ShumateMapLayer *self)
++{
++  GHashTableIter iter;
++  gpointer key, value;
++
++  /* The tiles on the map and in the cache were requested for the previous
++   * scale factor. */
++  shumate_memory_cache_clean (self->memcache);
++
++  g_hash_table_iter_init (&iter, self->tile_children);
++  while (g_hash_table_iter_next (&iter, &key, &value))
++    {
++      remove_tile (self, value, key);
++      g_hash_table_iter_remove (&iter);
++    }
++
++  queue_recompute_grid_in_idle (self);
++}
++
+ static void
+ shumate_map_layer_init (ShumateMapLayer *self)
+ {
+@@ -886,6 +906,8 @@ shumate_map_layer_init (ShumateMapLayer *self)
+     (GDestroyNotify)tile_child_free
+   );
+   self->memcache = shumate_memory_cache_new_full (100);
++
++  g_signal_connect (self, "notify::scale-factor", G_CALLBACK (on_scale_factor_changed), NULL);
+ }
+ 
+ ShumateMapLayer *
+diff --git a/tests/map.c b/tests/map.c
+index 7078900862b02530cd24a03ddb85be2d1fe201ba..2596daca46c1df9e7e90af7cd29e9cd547bbfd67 100644
+--- a/tests/map.c
++++ b/tests/map.c
+@@ -3,6 +3,10 @@
+ #include <gtk/gtk.h>
+ #include <shumate/shumate.h>
+ 
++#ifdef GDK_WINDOWING_X11
++#include <gdk/x11/gdkx.h>
++#endif
++
+ static void
+ emit_double_click (ShumateMap *map)
+ {
+@@ -94,6 +98,8 @@ G_DECLARE_FINAL_TYPE (TestMapSource, test_map_source, TEST, MAP_SOURCE, ShumateM
+ struct _TestMapSource
+ {
+   ShumateMapSource parent_instance;
++
++  double last_scale_factor;
+ };
+ 
+ G_DEFINE_TYPE (TestMapSource, test_map_source, SHUMATE_TYPE_MAP_SOURCE)
+@@ -107,6 +113,7 @@ test_map_source_fill_tile_async (ShumateMapSource    *self,
+ {
+   g_autoptr(GTask) task = g_task_new (self, cancellable, callback, user_data);
+ 
++  TEST_MAP_SOURCE (self)->last_scale_factor = shumate_tile_get_scale_factor (tile);
+   shumate_tile_set_state (tile, SHUMATE_STATE_DONE);
+   g_task_return_boolean (task, TRUE);
+ }
+@@ -186,6 +193,63 @@ test_map_layer_releases_source (void)
+   g_assert_null (source);
+ }
+ 
++#ifdef GDK_WINDOWING_X11
++static void
++test_map_layer_scale_factor (void)
++{
++  GdkDisplay *display = gdk_display_get_default ();
++  GtkWidget *window;
++  ShumateMap *map;
++  g_autoptr(TestMapSource) source = NULL;
++  ShumateMapLayer *layer;
++  gint64 start = g_get_monotonic_time ();
++  int n_loaded = 0;
++
++  if (!GDK_IS_X11_DISPLAY (display))
++    {
++      g_test_skip ("Only the X11 backend can change the scale factor");
++      return;
++    }
++
++  window = gtk_window_new ();
++  map = shumate_map_new ();
++  source = g_object_new (TEST_TYPE_MAP_SOURCE,
++                         "id", "test",
++                         "tile-size", 256,
++                         "max-zoom-level", 5,
++                         NULL);
++  layer = shumate_map_layer_new (SHUMATE_MAP_SOURCE (source), shumate_map_get_viewport (map));
++
++  shumate_viewport_set_reference_map_source (shumate_map_get_viewport (map), SHUMATE_MAP_SOURCE (source));
++  g_signal_connect (layer, "map-loaded", G_CALLBACK (on_map_loaded), &n_loaded);
++  shumate_map_add_layer (map, SHUMATE_LAYER (layer));
++  gtk_window_set_default_size (GTK_WINDOW (window), 300, 300);
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (map));
++  gtk_window_present (GTK_WINDOW (window));
++
++  while (n_loaded == 0 && g_get_monotonic_time () - start < 5 * G_USEC_PER_SEC)
++    g_main_context_iteration (NULL, FALSE);
++
++  g_assert_cmpint (n_loaded, ==, 1);
++  g_assert_cmpfloat (source->last_scale_factor, ==, 1);
++
++  /* Let the requests finish, so that the tiles are in the cache */
++  while (g_main_context_iteration (NULL, FALSE));
++
++  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++  gdk_x11_display_set_surface_scale (display, 2);
++  G_GNUC_END_IGNORE_DEPRECATIONS
++
++  while (n_loaded == 1 && g_get_monotonic_time () - start < 5 * G_USEC_PER_SEC)
++    g_main_context_iteration (NULL, FALSE);
++
++  g_assert_cmpint (n_loaded, ==, 2);
++  g_assert_cmpfloat (source->last_scale_factor, ==, 2);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++#endif
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -196,6 +260,9 @@ main (int argc, char *argv[])
+   g_test_add_func ("/map/zoom_on_double_click_switch", test_map_zoom_on_double_click_switch);
+   g_test_add_func ("/map/loaded", test_map_loaded);
+   g_test_add_func ("/map/layer-releases-source", test_map_layer_releases_source);
++#ifdef GDK_WINDOWING_X11
++  g_test_add_func ("/map/layer-scale-factor", test_map_layer_scale_factor);
++#endif
+ 
+   return g_test_run ();
+ }

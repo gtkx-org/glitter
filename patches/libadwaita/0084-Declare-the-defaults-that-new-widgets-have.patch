@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:43:28 +0100
+Subject: [PATCH] Declare the defaults that new widgets have
+
+AdwBanner:use-markup, AdwInlineViewSwitcher:can-shrink,
+AdwSqueezer:homogeneous and AdwSqueezer:switch-threshold-policy declared other
+defaults than a new widget has. Code that gives a property its declared
+default, such as a language binding, changed the widget instead.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3799
+Packet: adw-wrong-declared-defaults
+Bug: https://gitlab.gnome.org/GNOME/libadwaita/-/issues/902
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-banner.c b/src/adw-banner.c
+index 13ee3e9119673b3a9337d0a3ff12aea268c050ae..9c8a20f27048947288496ee54ed630a78cfa9653 100644
+--- a/src/adw-banner.c
++++ b/src/adw-banner.c
+@@ -421,7 +421,7 @@ adw_banner_class_init (AdwBannerClass *klass)
+    */
+   props[PROP_USE_MARKUP] =
+     g_param_spec_boolean ("use-markup", NULL, NULL,
+-                          TRUE,
++                          FALSE,
+                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
+ 
+   /**
+diff --git a/src/adw-inline-view-switcher.c b/src/adw-inline-view-switcher.c
+index 506f7cabe0d689cfbdc2793ca3683b9f37f6ee21..56040059e16b70dc6d6fd74e81df024c3d6f54d8 100644
+--- a/src/adw-inline-view-switcher.c
++++ b/src/adw-inline-view-switcher.c
+@@ -682,7 +682,7 @@ adw_inline_view_switcher_class_init (AdwInlineViewSwitcherClass *klass)
+    */
+   props[PROP_CAN_SHRINK] =
+     g_param_spec_boolean ("can-shrink", NULL, NULL,
+-                          FALSE,
++                          TRUE,
+                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
+ 
+   g_object_class_override_property (object_class,
+diff --git a/src/adw-squeezer.c b/src/adw-squeezer.c
+index 92e7df8104603b8f7ecc77d8b72daf49915025b2..e6f7648713aabe2fc1adb522774abc969b4df2bb 100644
+--- a/src/adw-squeezer.c
++++ b/src/adw-squeezer.c
+@@ -1054,7 +1054,7 @@ adw_squeezer_class_init (AdwSqueezerClass *klass)
+    */
+   props[PROP_HOMOGENEOUS] =
+     g_param_spec_boolean ("homogeneous", NULL, NULL,
+-                          FALSE,
++                          TRUE,
+                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_DEPRECATED);
+ 
+   /**
+@@ -1076,7 +1076,7 @@ adw_squeezer_class_init (AdwSqueezerClass *klass)
+   props[PROP_SWITCH_THRESHOLD_POLICY] =
+     g_param_spec_enum ("switch-threshold-policy", NULL, NULL,
+                        ADW_TYPE_FOLD_THRESHOLD_POLICY,
+-                       ADW_FOLD_THRESHOLD_POLICY_NATURAL,
++                       ADW_FOLD_THRESHOLD_POLICY_MINIMUM,
+                        G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_DEPRECATED);
+ 
+   /**
+diff --git a/tests/test-banner.c b/tests/test-banner.c
+index 5488906e5653c6dc839eef64ea77dc0d066c8294..4584769e2a808bfaa0df45d4e403a34f8f473f9a 100644
+--- a/tests/test-banner.c
++++ b/tests/test-banner.c
+@@ -96,6 +96,20 @@ test_adw_banner_button_style (void)
+   g_assert_finalize_object (banner);
+ }
+ 
++static void
++test_adw_banner_defaults (void)
++{
++  GObject *object = g_object_ref_sink (G_OBJECT (adw_banner_new ("")));
++  GParamSpec *pspec = g_object_class_find_property (G_OBJECT_GET_CLASS (object), "use-markup");
++  GValue value = G_VALUE_INIT;
++
++  g_object_get_property (object, "use-markup", &value);
++  g_assert_true (g_param_value_defaults (pspec, &value));
++
++  g_value_unset (&value);
++  g_assert_finalize_object (object);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -107,6 +121,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/Banner/title", test_adw_banner_title);
+   g_test_add_func ("/Adwaita/Banner/button_label", test_adw_banner_button_label);
+   g_test_add_func ("/Adwaita/Banner/button_style", test_adw_banner_button_style);
++  g_test_add_func ("/Adwaita/Banner/defaults", test_adw_banner_defaults);
+ 
+   return g_test_run ();
+ }
+diff --git a/tests/test-inline-view-switcher.c b/tests/test-inline-view-switcher.c
+index 1f084d4d84c842775b23f65858a0c134c6d2f842..ea39cba754dc6b21de922ac1903589584af57308 100644
+--- a/tests/test-inline-view-switcher.c
++++ b/tests/test-inline-view-switcher.c
+@@ -140,6 +140,20 @@ test_adw_inline_view_switcher_can_shrink (void)
+   g_assert_finalize_object (switcher);
+ }
+ 
++static void
++test_adw_inline_view_switcher_defaults (void)
++{
++  GObject *object = g_object_ref_sink (G_OBJECT (adw_inline_view_switcher_new ()));
++  GParamSpec *pspec = g_object_class_find_property (G_OBJECT_GET_CLASS (object), "can-shrink");
++  GValue value = G_VALUE_INIT;
++
++  g_object_get_property (object, "can-shrink", &value);
++  g_assert_true (g_param_value_defaults (pspec, &value));
++
++  g_value_unset (&value);
++  g_assert_finalize_object (object);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -151,6 +165,7 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/InlineViewSwitcher/display_mode", test_adw_inline_view_switcher_display_mode);
+   g_test_add_func ("/Adwaita/InlineViewSwitcher/homogeneous", test_adw_inline_view_switcher_homogeneous);
+   g_test_add_func ("/Adwaita/InlineViewSwitcher/can_shrink", test_adw_inline_view_switcher_can_shrink);
++  g_test_add_func ("/Adwaita/InlineViewSwitcher/defaults", test_adw_inline_view_switcher_defaults);
+ 
+   return g_test_run ();
+ }
+diff --git a/tests/test-squeezer.c b/tests/test-squeezer.c
+index d1153dc894926bf8b9dedcbf0dd077d3ab59b1c6..060840c4f90c067f627b563606b73e537532119c 100644
+--- a/tests/test-squeezer.c
++++ b/tests/test-squeezer.c
+@@ -164,6 +164,23 @@ test_adw_squeezer_page_enabled (void)
+   g_assert_finalize_object (squeezer);
+ }
+ 
++static void
++test_adw_squeezer_defaults (void)
++{
++  AdwSqueezer *squeezer = g_object_ref_sink (ADW_SQUEEZER (adw_squeezer_new ()));
++  GObjectClass *klass = G_OBJECT_GET_CLASS (squeezer);
++  GParamSpec *pspec;
++
++  pspec = g_object_class_find_property (klass, "homogeneous");
++  g_assert_cmpint (adw_squeezer_get_homogeneous (squeezer), ==,
++                   G_PARAM_SPEC_BOOLEAN (pspec)->default_value);
++
++  pspec = g_object_class_find_property (klass, "switch-threshold-policy");
++  g_assert_cmpint (adw_squeezer_get_switch_threshold_policy (squeezer), ==,
++                   G_PARAM_SPEC_ENUM (pspec)->default_value);
++
++  g_assert_finalize_object (squeezer);
++}
+ 
+ int
+ main (int   argc,
+@@ -180,6 +197,7 @@ main (int   argc,
+   g_test_add_func("/Adwaita/ViewSwitcher/show_hide_child", test_adw_squeezer_show_hide_child);
+   g_test_add_func("/Adwaita/ViewSwitcher/interpolate_size", test_adw_squeezer_interpolate_size);
+   g_test_add_func("/Adwaita/ViewSwitcher/page_enabled", test_adw_squeezer_page_enabled);
++  g_test_add_func("/Adwaita/ViewSwitcher/defaults", test_adw_squeezer_defaults);
+ 
+   return g_test_run();
+ }

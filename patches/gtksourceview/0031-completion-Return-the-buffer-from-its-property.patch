@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:55:05 +0100
+Subject: [PATCH] completion: Return the buffer from its property
+
+The property was declared as a GtkTextView, and get_property() did not
+handle it, so reading it logged a warning and gave nothing. Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4119
+Packet: gtksourceview-completion-buffer
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourcecompletion.c b/gtksourceview/gtksourcecompletion.c
+index 77ffd7e1b054a181fa389f5cdcf396de0b06c768..953fac320bc444cd7b6881316ccf601ed6ead527 100644
+--- a/gtksourceview/gtksourcecompletion.c
++++ b/gtksourceview/gtksourcecompletion.c
+@@ -1043,6 +1043,10 @@ gtk_source_completion_get_property (GObject    *object,
+ 
+ 	switch (prop_id)
+ 	{
++	case PROP_BUFFER:
++		g_value_set_object (value, gtk_source_completion_get_buffer (self));
++		break;
++
+ 	case PROP_PAGE_SIZE:
+ 		g_value_set_uint (value, gtk_source_completion_get_page_size (self));
+ 		break;
+@@ -1134,7 +1138,7 @@ gtk_source_completion_class_init (GtkSourceCompletionClass *klass)
+ 		g_param_spec_object ("buffer",
+ 		                     "Buffer",
+ 		                     "The buffer for the view",
+-		                     GTK_TYPE_TEXT_VIEW,
++		                     GTK_SOURCE_TYPE_BUFFER,
+ 		                     G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+ 
+ 	/**
+diff --git a/testsuite/test-completion.c b/testsuite/test-completion.c
+index f4ad39189568a9a11c3ce888336c523448935763..bd4c30dea930cefbdf218b9ebda3a0f711bc609e 100644
+--- a/testsuite/test-completion.c
++++ b/testsuite/test-completion.c
+@@ -184,6 +184,20 @@ test_signals (void)
+ 	gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++static void
++test_buffer (void)
++{
++	GtkWidget *view = g_object_ref_sink (gtk_source_view_new ());
++	GtkSourceCompletion *completion = gtk_source_view_get_completion (GTK_SOURCE_VIEW (view));
++	GtkSourceBuffer *buffer = NULL;
++
++	g_object_get (completion, "buffer", &buffer, NULL);
++	g_assert_true (GTK_TEXT_BUFFER (buffer) == gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)));
++
++	g_object_unref (buffer);
++	g_object_unref (view);
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -192,6 +206,7 @@ main (int argc, char **argv)
+ 	gtk_test_init (&argc, &argv);
+ 	gtk_source_init ();
+ 	g_test_add_func ("/Completion/signals", test_signals);
++	g_test_add_func ("/Completion/buffer", test_buffer);
+ 	ret = g_test_run ();
+ 	gtk_source_finalize ();
+ 

@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:47:44 +0100
+Subject: [PATCH] assistant: Leave the margin around popups to the view
+
+The hover popup had a margin of 20 pixels for its shadow, and GTK leaves
+only the shadow of the contents of a popover out of its input region. The
+popup opens right above the hovered word, so a click on that word did
+nothing, and moving to the next word did not replace the popup.
+
+Draw the box and its shadow on the contents and drop the margin. The
+popups of completion and snippets had the same problem. Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3669
+Packet: gtksourceview-hover-margin
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/GtkSourceView.css b/gtksourceview/GtkSourceView.css
+index 938b684662a22402e12daefe523b3b70427f1e79..2d1bdc4f122199ffe00710f1cacd5386ab213c57 100644
+--- a/gtksourceview/GtkSourceView.css
++++ b/gtksourceview/GtkSourceView.css
+@@ -2,35 +2,33 @@
+ @define-color shadow_color rgba(0,0,0,0.09);
+ 
+ GtkSourceAssistant {
+-  background-color: @theme_bg_color;
+-  border-radius: 11px;
++  background: none;
+   font: initial;
+-  margin: 20px;
++}
++
++GtkSourceAssistant > contents {
++  border-radius: 11px;
+   box-shadow: 0 3px 14px 7px @shadow_color,
+-              0 0 0 1px alpha(@shadow_color, 1),
+-              0 0 20px 20px transparent;
++              0 0 0 1px alpha(@shadow_color, 1);
+   outline: 1px solid alpha(@shadow_color, 0.1);
+   outline-offset: -1px;
+   background: @theme_bg_color;
+ }
+ 
+-GtkSourceAssistant.completion.above-line {
+-  margin-top: 10px;
+-  margin-bottom: 1px;
++/* The transparent shadow gives the list the same size above and below the line */
++GtkSourceAssistant.completion.above-line > contents {
+   box-shadow: 0 -2px 6px 3px @shadow_color,
+-              0 0 0 1px alpha(@shadow_color, 1);
++              0 0 0 1px alpha(@shadow_color, 1),
++              0 0 6px 5px transparent;
+ }
+ 
+-GtkSourceAssistant.completion {
++GtkSourceAssistant.completion > contents {
+   background-color: @theme_base_color;
+   border: none;
+   min-width: 150px;
+   box-shadow: 0 2px 6px 3px @shadow_color,
+-              0 0 0 1px alpha(@shadow_color, 1);
+-  margin-top: 1px;
+-  margin-bottom: 10px;
+-  margin-left: 10px;
+-  margin-right: 10px;
++              0 0 0 1px alpha(@shadow_color, 1),
++              0 0 6px 5px transparent;
+ }
+ GtkSourceAssistant.completion scrollbar.vertical slider {
+   min-height: 10px;
+@@ -116,7 +114,7 @@ GtkSourceAssistant.completion box.details button.flat {
+   padding: 3px 6px;
+ }
+ 
+-GtkSourceAssistant.completion-info {
++GtkSourceAssistant.completion-info > contents {
+   padding: 6px;
+ }
+ 
+@@ -133,7 +131,7 @@ GtkSourceAssistant.informative image {
+   background-color: @borders;
+ }
+ 
+-GtkSourceAssistant.informative.warning {
++GtkSourceAssistant.informative.warning > contents {
+   background-color: @warning_color;
+   color: @theme_selected_fg_color;
+   border-color: shade(@warning_color, 0.8);
+@@ -144,7 +142,7 @@ GtkSourceAssistant.informative.warning image {
+   background-color: shade(@warning_color, 0.8);
+ }
+ 
+-GtkSourceAssistant.informative.error {
++GtkSourceAssistant.informative.error > contents {
+   background-color: @error_color;
+   color: @theme_selected_fg_color;
+   border-color: shade(@error_color, 0.8);
+@@ -155,7 +153,7 @@ GtkSourceAssistant.informative.error image {
+   background-color: shade(@error_color, 0.8);
+ }
+ 
+-GtkSourceAssistant.informative.other {
++GtkSourceAssistant.informative.other > contents {
+   background-color: @success_color;
+   color: @theme_selected_fg_color;
+   border-color: shade(@success_color, 0.8);
+@@ -166,7 +164,7 @@ GtkSourceAssistant.informative.other image {
+   background-color: shade(@success_color, 0.8);
+ }
+ 
+-GtkSourceAssistant.informative.question {
++GtkSourceAssistant.informative.question > contents {
+   background-color: @theme_bg_color;
+   color: @theme_fg_color;
+   border-color: @borders;
+diff --git a/testsuite/test-hover.c b/testsuite/test-hover.c
+index d7725a41999f37397c8906cb5aabb1185fef786a..a4258de7b560da64c5739225998296d6a50b70c1 100644
+--- a/testsuite/test-hover.c
++++ b/testsuite/test-hover.c
+@@ -21,7 +21,9 @@
+ 
+ #include <gtksourceview/gtksource.h>
+ 
++#include <gtksourceview/gtksourcehoverassistant-private.h>
+ #include <gtksourceview/gtksourcehovercontext-private.h>
++#include <gtksourceview/gtksourceview-private.h>
+ 
+ typedef struct
+ {
+@@ -179,6 +181,36 @@ test_nothing_to_show_async (void)
+ 	test_nothing_to_show (test_async_provider_get_type ());
+ }
+ 
++static void
++test_popup_margin (void)
++{
++	GtkWidget *window = gtk_window_new ();
++	GtkWidget *view = gtk_source_view_new ();
++	GtkSourceAssistant *assistant = _gtk_source_hover_assistant_new ();
++	double x, y;
++
++	gtk_window_set_child (GTK_WINDOW (window), view);
++	_gtk_source_view_add_assistant (GTK_SOURCE_VIEW (view), assistant);
++	gtk_window_present (GTK_WINDOW (window));
++	gtk_widget_queue_draw (view);
++	gtk_test_widget_wait_for_draw (view);
++
++	gtk_popover_popup (GTK_POPOVER (assistant));
++	while (!gtk_widget_get_mapped (GTK_WIDGET (assistant)))
++	{
++		g_main_context_iteration (NULL, TRUE);
++	}
++
++	/* A margin around the popover takes the pointer. GTK leaves only the
++	 * shadow of its contents out of the input region.
++	 */
++	gtk_native_get_surface_transform (GTK_NATIVE (assistant), &x, &y);
++	g_assert_cmpfloat (x, ==, 0);
++	g_assert_cmpfloat (y, ==, 0);
++
++	gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc,
+       char *argv[])
+@@ -190,6 +222,7 @@ main (int argc,
+ 	g_test_init (&argc, &argv, NULL);
+ 	g_test_add_func ("/GtkSourceView/hover/nothing-to-show/sync", test_nothing_to_show_sync);
+ 	g_test_add_func ("/GtkSourceView/hover/nothing-to-show/async", test_nothing_to_show_async);
++	g_test_add_func ("/GtkSourceView/hover/popup-margin", test_popup_margin);
+ 	ret = g_test_run ();
+ 	gtk_source_finalize ();
+ 	return ret;

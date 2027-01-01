@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:37:18 +0100
+Subject: [PATCH] print: Mark the missing values of a printer nullable
+
+A printer can have no description, state message, location or default
+page size, and its getters then return NULL. The error that
+GtkPrintJobCompleteFunc receives is NULL when the job was sent. Mark
+them nullable, so that introspection consumers know it.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3641
+Packet: gtk-printer-nullable
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/print/gtkprinter.c b/gtk/print/gtkprinter.c
+index ea48ac7b44caa901091e41f7baa02768ffb9ce25..3ead37939a2bf5dc303668a6f6a407a41fdec6f9 100644
+--- a/gtk/print/gtkprinter.c
++++ b/gtk/print/gtkprinter.c
+@@ -469,7 +469,7 @@ gtk_printer_get_name (GtkPrinter *printer)
+  *
+  * Gets the description of the printer.
+  *
+- * Returns: the description of @printer
++ * Returns: (nullable): the description of @printer
+  */
+ const char *
+ gtk_printer_get_description (GtkPrinter *printer)
+@@ -505,7 +505,7 @@ gtk_printer_set_description (GtkPrinter  *printer,
+  * Returns the state message describing the current state
+  * of the printer.
+  *
+- * Returns: the state message of @printer
++ * Returns: (nullable): the state message of @printer
+  */
+ const char *
+ gtk_printer_get_state_message (GtkPrinter *printer)
+@@ -541,7 +541,7 @@ gtk_printer_set_state_message (GtkPrinter  *printer,
+  *
+  * Returns a description of the location of the printer.
+  *
+- * Returns: the location of @printer
++ * Returns: (nullable): the location of @printer
+  */
+ const char *
+ gtk_printer_get_location (GtkPrinter *printer)
+@@ -1009,7 +1009,7 @@ gtk_printer_list_papers (GtkPrinter *printer)
+  *
+  * Returns default page size of @printer.
+  *
+- * Returns: (transfer full): a newly allocated `GtkPageSetup` with default page size
++ * Returns: (transfer full) (nullable): a newly allocated `GtkPageSetup` with default page size
+  *   of the printer.
+  */
+ GtkPageSetup *
+diff --git a/gtk/print/gtkprintjob.h b/gtk/print/gtkprintjob.h
+index f15342497a71b34326761c65f457723697918cd6..ea026abfd56244d159cd8d05328971af5045cfeb 100644
+--- a/gtk/print/gtkprintjob.h
++++ b/gtk/print/gtkprintjob.h
+@@ -38,7 +38,7 @@ typedef struct _GtkPrintJob          GtkPrintJob;
+  * GtkPrintJobCompleteFunc:
+  * @print_job: the `GtkPrintJob`
+  * @user_data: user data that has been passed to gtk_print_job_send()
+- * @error: a `GError` that contains error information if the sending
++ * @error: (nullable): a `GError` that contains error information if the sending
+  *   of the print job failed, otherwise %NULL
+  *
+  * The type of callback that is passed to gtk_print_job_send().

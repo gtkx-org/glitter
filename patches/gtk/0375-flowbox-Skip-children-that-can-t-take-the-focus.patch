@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:41:06 +0100
+Subject: [PATCH] flowbox: Skip children that can't take the focus
+
+A flow box tried only the next visible and sensitive child, and reported
+that it took the focus even when that child couldn't. Tab stayed in
+front of a flow box whose first child isn't focusable and has no
+focusable content, and never reached the children and widgets behind it.
+
+Go on to the first child that takes the focus, as list boxes do, and
+leave the flow box if there is none.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4122
+Packet: gtk-listbox-unfocusable-rows
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkflowbox.c b/gtk/gtkflowbox.c
+index 0ec98e52b2e30b8d45a6d40b47f994c75e147701..315c674f32dc0a5aa8a6fa5e8a783f2408a45fb2 100644
+--- a/gtk/gtkflowbox.c
++++ b/gtk/gtkflowbox.c
+@@ -3194,54 +3194,67 @@ gtk_flow_box_remove_all (GtkFlowBox *box)
+ 
+ /* Keynav {{{2 */
+ 
++static GSequenceIter *
++gtk_flow_box_get_adjacent_focusable (GtkFlowBox       *box,
++                                     GSequenceIter    *iter,
++                                     GtkDirectionType  direction)
++{
++  switch (direction)
++    {
++    case GTK_DIR_LEFT:
++    case GTK_DIR_TAB_BACKWARD:
++      return gtk_flow_box_get_previous_focusable (box, iter);
++    case GTK_DIR_RIGHT:
++    case GTK_DIR_TAB_FORWARD:
++      return gtk_flow_box_get_next_focusable (box, iter);
++    case GTK_DIR_UP:
++      return gtk_flow_box_get_above_focusable (box, iter);
++    case GTK_DIR_DOWN:
++      return gtk_flow_box_get_below_focusable (box, iter);
++    default:
++      g_assert_not_reached ();
++    }
++}
++
+ static gboolean
+ gtk_flow_box_focus (GtkWidget        *widget,
+                     GtkDirectionType  direction)
+ {
+   GtkFlowBox *box = GTK_FLOW_BOX (widget);
++  GtkFlowBoxChild *selected_child = BOX_PRIV (box)->selected_child;
+   GtkWidget *focus_child;
+   GSequenceIter *iter;
+-  GtkFlowBoxChild *next_focus_child;
++  GtkDirectionType step;
+ 
+   focus_child = gtk_widget_get_focus_child (widget);
+-  next_focus_child = NULL;
+ 
+   if (focus_child != NULL)
+     {
+       if (gtk_widget_child_focus (focus_child, direction))
+         return TRUE;
+ 
+-      iter = CHILD_PRIV (focus_child)->iter;
+-
+-      if (direction == GTK_DIR_LEFT || direction == GTK_DIR_TAB_BACKWARD)
+-        iter = gtk_flow_box_get_previous_focusable (box, iter);
+-      else if (direction == GTK_DIR_RIGHT || direction == GTK_DIR_TAB_FORWARD)
+-        iter = gtk_flow_box_get_next_focusable (box, iter);
+-      else if (direction == GTK_DIR_UP)
+-        iter = gtk_flow_box_get_above_focusable (box, iter);
+-      else if (direction == GTK_DIR_DOWN)
+-        iter = gtk_flow_box_get_below_focusable (box, iter);
+-
+-      if (iter != NULL)
+-        next_focus_child = g_sequence_get (iter);
++      step = direction;
++      iter = gtk_flow_box_get_adjacent_focusable (box, CHILD_PRIV (focus_child)->iter, step);
+     }
+   else
+     {
+-      if (BOX_PRIV (box)->selected_child)
+-        next_focus_child = BOX_PRIV (box)->selected_child;
++      if (selected_child != NULL &&
++          gtk_widget_child_focus (GTK_WIDGET (selected_child), direction))
++        return TRUE;
++
++      if (direction == GTK_DIR_UP || direction == GTK_DIR_TAB_BACKWARD)
++        {
++          step = GTK_DIR_TAB_BACKWARD;
++          iter = gtk_flow_box_get_last_focusable (box);
++        }
+       else
+         {
+-          if (direction == GTK_DIR_UP || direction == GTK_DIR_TAB_BACKWARD)
+-            iter = gtk_flow_box_get_last_focusable (box);
+-          else
+-            iter = gtk_flow_box_get_first_focusable (box);
+-
+-          if (iter != NULL)
+-            next_focus_child = g_sequence_get (iter);
++          step = GTK_DIR_TAB_FORWARD;
++          iter = gtk_flow_box_get_first_focusable (box);
+         }
+     }
+ 
+-  if (next_focus_child == NULL)
++  if (iter == NULL)
+     {
+       if (direction == GTK_DIR_UP || direction == GTK_DIR_DOWN ||
+           direction == GTK_DIR_LEFT || direction == GTK_DIR_RIGHT)
+@@ -3253,10 +3266,16 @@ gtk_flow_box_focus (GtkWidget        *widget,
+       return FALSE;
+     }
+ 
+-  if (gtk_widget_child_focus (GTK_WIDGET (next_focus_child), direction))
+-    return TRUE;
++  /* Go on to the first child that takes the focus */
++  while (iter != NULL)
++    {
++      if (gtk_widget_child_focus (g_sequence_get (iter), direction))
++        return TRUE;
+ 
+-  return TRUE;
++      iter = gtk_flow_box_get_adjacent_focusable (box, iter, step);
++    }
++
++  return FALSE;
+ }
+ 
+ static void
+diff --git a/testsuite/gtk/focus-chain/flowbox.tab b/testsuite/gtk/focus-chain/flowbox.tab
+new file mode 100644
+index 0000000000000000000000000000000000000000..698b853dc99fec26e55d458e6eba035a9571f3f4
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/flowbox.tab
+@@ -0,0 +1,5 @@
++before
++child2
++button4
++after
++WRAP
+diff --git a/testsuite/gtk/focus-chain/flowbox.tab-backward b/testsuite/gtk/focus-chain/flowbox.tab-backward
+new file mode 100644
+index 0000000000000000000000000000000000000000..5765f4e69aaa0b945091caa27ff426edf1ffeaec
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/flowbox.tab-backward
+@@ -0,0 +1,5 @@
++after
++button4
++child2
++before
++WRAP
+diff --git a/testsuite/gtk/focus-chain/flowbox.ui b/testsuite/gtk/focus-chain/flowbox.ui
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b43b39d69a7dd00f43221f15fbb7a99a5b7e6bb
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/flowbox.ui
+@@ -0,0 +1,58 @@
++<interface>
++  <object class="GtkWindow" id="window">
++    <property name="child">
++      <object class="GtkBox">
++        <property name="orientation">vertical</property>
++        <child>
++          <object class="GtkButton">
++            <property name="name">before</property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkFlowBox">
++            <property name="selection-mode">none</property>
++            <child>
++              <object class="GtkFlowBoxChild">
++                <property name="name">child1</property>
++                <property name="focusable">0</property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkFlowBoxChild">
++                <property name="name">child2</property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkFlowBoxChild">
++                <property name="name">child3</property>
++                <property name="focusable">0</property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkFlowBoxChild">
++                <property name="name">child4</property>
++                <property name="focusable">0</property>
++                <property name="child">
++                  <object class="GtkButton">
++                    <property name="name">button4</property>
++                  </object>
++                </property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkFlowBoxChild">
++                <property name="name">child5</property>
++                <property name="focusable">0</property>
++              </object>
++            </child>
++          </object>
++        </child>
++        <child>
++          <object class="GtkButton">
++            <property name="name">after</property>
++          </object>
++        </child>
++      </object>
++    </property>
++  </object>
++</interface>
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index d32ad26f7736d5b3f94dd7961b43c1e9e38ad9df..9ee45f1ec84a1eadcf42f06220d5e50887d3b896 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -265,6 +265,8 @@ focus_chain_tests = [
+   [ 'basic', 'tab-backward' ],
+   [ 'basic', 'left' ],
+   [ 'basic', 'right' ],
++  [ 'flowbox', 'tab' ],
++  [ 'flowbox', 'tab-backward' ],
+   [ 'listbox', 'tab' ],
+   [ 'listbox', 'tab-backward' ],
+   [ 'listbox', 'down' ],

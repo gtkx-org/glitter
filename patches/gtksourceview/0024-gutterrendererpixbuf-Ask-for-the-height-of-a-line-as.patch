@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:41:16 +0100
+Subject: [PATCH] gutterrendererpixbuf: Ask for the height of a line as the
+ width
+
+The renderer asked for no width, so without a size request its icon never
+showed, and each frame logged criticals about a surface without a size.
+Ask for the height of a line of text, as the renderer of line marks does.
+A width that the application requests still applies, also a smaller one.
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3616
+Packet: gtksourceview-pixbuf-renderer-width
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtksourceview/gtksourcegutterrenderer-private.h b/gtksourceview/gtksourcegutterrenderer-private.h
+index f6c4c99e98945f0ceb8f3c6198f98b118db58361..14011cdeb9e173ae60809ede9e6ea40f0efcd097 100644
+--- a/gtksourceview/gtksourcegutterrenderer-private.h
++++ b/gtksourceview/gtksourcegutterrenderer-private.h
+@@ -37,5 +37,7 @@ void _gtk_source_gutter_renderer_snapshot   (GtkSourceGutterRenderer *renderer,
+                                              GtkSourceGutterLines    *lines);
+ G_GNUC_INTERNAL
+ void _gtk_source_gutter_renderer_end        (GtkSourceGutterRenderer *renderer);
++G_GNUC_INTERNAL
++int  _gtk_source_gutter_renderer_measure_line_height (GtkSourceGutterRenderer *renderer);
+ 
+ G_END_DECLS
+diff --git a/gtksourceview/gtksourcegutterrenderer.c b/gtksourceview/gtksourcegutterrenderer.c
+index fade510daeeaa082b01722ad58de11f5920535c8..6e2d82c0a05ed7bdefba6451cf6495f60bf4b8d9 100644
+--- a/gtksourceview/gtksourcegutterrenderer.c
++++ b/gtksourceview/gtksourcegutterrenderer.c
+@@ -1010,3 +1010,20 @@ _gtk_source_gutter_renderer_end (GtkSourceGutterRenderer *renderer)
+ 	GTK_SOURCE_GUTTER_RENDERER_GET_CLASS (renderer)->end (renderer);
+ 	g_clear_object (&priv->lines);
+ }
++
++int
++_gtk_source_gutter_renderer_measure_line_height (GtkSourceGutterRenderer *renderer)
++{
++	GtkSourceGutterRendererPrivate *priv = gtk_source_gutter_renderer_get_instance_private (renderer);
++	PangoLayout *layout;
++	int height;
++
++	g_return_val_if_fail (GTK_SOURCE_IS_GUTTER_RENDERER (renderer), 0);
++	g_return_val_if_fail (priv->view != NULL, 0);
++
++	layout = gtk_widget_create_pango_layout (GTK_WIDGET (priv->view), "QWERTY");
++	pango_layout_get_pixel_size (layout, NULL, &height);
++	g_object_unref (layout);
++
++	return height - 2;
++}
+diff --git a/gtksourceview/gtksourcegutterrenderermarks.c b/gtksourceview/gtksourcegutterrenderermarks.c
+index 46b3cdfe69009f80862aa06135cea0f7d4010da8..a4a9b9714835cdb125e24616c4bfb208dd89d536 100644
+--- a/gtksourceview/gtksourcegutterrenderermarks.c
++++ b/gtksourceview/gtksourcegutterrenderermarks.c
+@@ -19,6 +19,7 @@
+ 
+ #include "config.h"
+ 
++#include "gtksourcegutterrenderer-private.h"
+ #include "gtksourcegutterrenderermarks-private.h"
+ #include "gtksourceview.h"
+ #include "gtksourcebuffer.h"
+@@ -78,23 +79,6 @@ sort_marks_by_priority (gconstpointer m1,
+ 	}
+ }
+ 
+-static int
+-measure_line_height (GtkSourceView *view)
+-{
+-	PangoLayout *layout;
+-	gint height = 12;
+-
+-	layout = gtk_widget_create_pango_layout (GTK_WIDGET (view), "QWERTY");
+-
+-	if (layout)
+-	{
+-		pango_layout_get_pixel_size (layout, NULL, &height);
+-		g_object_unref (layout);
+-	}
+-
+-	return height - 2;
+-}
+-
+ static void
+ composite_marks (GtkSourceView                 *view,
+                  GtkSourceGutterRendererPixbuf *renderer,
+@@ -153,7 +137,7 @@ gutter_renderer_query_data (GtkSourceGutterRenderer *renderer,
+ 
+ 	if (marks != NULL)
+ 	{
+-		gint size = measure_line_height (view);
++		gint size = _gtk_source_gutter_renderer_measure_line_height (renderer);
+ 		composite_marks (view, GTK_SOURCE_GUTTER_RENDERER_PIXBUF (renderer), marks, size);
+ 		g_object_set (G_OBJECT (renderer),
+ 		              "xpad", 2,
+@@ -345,7 +329,7 @@ gutter_renderer_change_view (GtkSourceGutterRenderer *renderer,
+ 	if (view != NULL)
+ 	{
+ 		gtk_widget_set_size_request (GTK_WIDGET (renderer), 
+-		                             measure_line_height (view),
++		                             _gtk_source_gutter_renderer_measure_line_height (renderer),
+ 		                             -1);
+ 	}
+ 
+diff --git a/gtksourceview/gtksourcegutterrendererpixbuf.c b/gtksourceview/gtksourcegutterrendererpixbuf.c
+index dadb2d34b87048cd1e5c969c0fcf69d752dbb46d..4100086d0fde36a5f539612dfa827dd93c85198b 100644
+--- a/gtksourceview/gtksourcegutterrendererpixbuf.c
++++ b/gtksourceview/gtksourcegutterrendererpixbuf.c
+@@ -19,6 +19,7 @@
+ 
+ #include "config.h"
+ 
++#include "gtksourcegutterrenderer-private.h"
+ #include "gtksourcegutterrendererpixbuf.h"
+ #include "gtksourcepixbufhelper-private.h"
+ 
+@@ -122,6 +123,33 @@ gutter_renderer_pixbuf_snapshot_line (GtkSourceGutterRenderer      *renderer,
+ 	gtk_snapshot_restore (snapshot);
+ }
+ 
++static void
++gtk_source_gutter_renderer_pixbuf_measure (GtkWidget      *widget,
++                                           GtkOrientation  orientation,
++                                           int             for_size,
++                                           int            *minimum,
++                                           int            *natural,
++                                           int            *minimum_baseline,
++                                           int            *natural_baseline)
++{
++	GtkSourceGutterRenderer *renderer = GTK_SOURCE_GUTTER_RENDERER (widget);
++	int width_request;
++
++	*minimum = 0;
++	*natural = 0;
++	*minimum_baseline = -1;
++	*natural_baseline = -1;
++
++	gtk_widget_get_size_request (widget, &width_request, NULL);
++
++	if (orientation == GTK_ORIENTATION_HORIZONTAL &&
++	    width_request == -1 &&
++	    gtk_source_gutter_renderer_get_view (renderer) != NULL)
++	{
++		*minimum = *natural = _gtk_source_gutter_renderer_measure_line_height (renderer);
++	}
++}
++
+ static void
+ gtk_source_gutter_renderer_pixbuf_finalize (GObject *object)
+ {
+@@ -233,12 +261,15 @@ static void
+ gtk_source_gutter_renderer_pixbuf_class_init (GtkSourceGutterRendererPixbufClass *klass)
+ {
+ 	GObjectClass *object_class = G_OBJECT_CLASS (klass);
++	GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
+ 	GtkSourceGutterRendererClass *renderer_class = GTK_SOURCE_GUTTER_RENDERER_CLASS (klass);
+ 
+ 	object_class->finalize = gtk_source_gutter_renderer_pixbuf_finalize;
+ 	object_class->get_property = gtk_source_gutter_renderer_pixbuf_get_property;
+ 	object_class->set_property = gtk_source_gutter_renderer_pixbuf_set_property;
+ 
++	widget_class->measure = gtk_source_gutter_renderer_pixbuf_measure;
++
+ 	renderer_class->snapshot_line = gutter_renderer_pixbuf_snapshot_line;
+ 
+ 	g_object_class_install_property (object_class,
+diff --git a/testsuite/test-view.c b/testsuite/test-view.c
+index 3654a7feffc735616ce553d1501d020d3370af8e..ecfbf772137b21110ecb7c39b799a3725421ef31 100644
+--- a/testsuite/test-view.c
++++ b/testsuite/test-view.c
+@@ -788,6 +788,32 @@ test_freed_after_drawing_gutter (gconstpointer data)
+ 	}
+ }
+ 
++static void
++test_pixbuf_renderer_width (void)
++{
++	GtkWidget *window = gtk_window_new ();
++	GtkWidget *view = gtk_source_view_new ();
++	GtkSourceGutter *gutter = gtk_source_view_get_gutter (GTK_SOURCE_VIEW (view), GTK_TEXT_WINDOW_LEFT);
++	GtkSourceGutterRenderer *renderer = gtk_source_gutter_renderer_pixbuf_new ();
++
++	gtk_source_gutter_renderer_pixbuf_set_icon_name (GTK_SOURCE_GUTTER_RENDERER_PIXBUF (renderer),
++	                                                 "media-playback-start-symbolic");
++	gtk_source_view_set_show_line_numbers (GTK_SOURCE_VIEW (view), TRUE);
++	g_assert_true (gtk_source_gutter_insert (gutter, renderer, 1));
++
++	gtk_window_set_child (GTK_WINDOW (window), view);
++	gtk_window_present (GTK_WINDOW (window));
++	gtk_widget_queue_draw (GTK_WIDGET (renderer));
++	gtk_test_widget_wait_for_draw (GTK_WIDGET (renderer));
++	g_assert_cmpint (gtk_widget_get_width (GTK_WIDGET (renderer)), >, 0);
++
++	gtk_widget_set_size_request (GTK_WIDGET (renderer), 5, -1);
++	gtk_test_widget_wait_for_draw (GTK_WIDGET (renderer));
++	g_assert_cmpint (gtk_widget_get_width (GTK_WIDGET (renderer)), ==, 5);
++
++	gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -804,6 +830,8 @@ main (int argc, char **argv)
+ 
+ 	g_test_add_func ("/view/keys-in-child-widget", test_keys_in_child_widget);
+ 
++	g_test_add_func ("/view/pixbuf-renderer-width", test_pixbuf_renderer_width);
++
+ 	g_test_add_data_func ("/view/freed-after-drawing-gutter/line-numbers", "show-line-numbers", test_freed_after_drawing_gutter);
+ 	g_test_add_data_func ("/view/freed-after-drawing-gutter/line-marks", "show-line-marks", test_freed_after_drawing_gutter);
+ 	g_test_add_data_func ("/view/freed-after-drawing-gutter/renderer", NULL, test_freed_after_drawing_gutter);

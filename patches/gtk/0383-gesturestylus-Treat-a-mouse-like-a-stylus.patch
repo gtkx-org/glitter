@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:33:56 +0100
+Subject: [PATCH] gesturestylus: Treat a mouse like a stylus
+
+GtkGestureStylus filters the buttons of a stylus that don't match its
+button property. With a mouse, a press of another button still reached
+the gesture and ended the stroke without an up signal. The same happened
+to a stylus when the gesture listens to any button. Motion was told
+apart by the primary button, so a gesture for another button never
+emitted the motion signal.
+
+Ignore other buttons for every device, also while a button is down, and
+emit motion while the gesture is active.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3474
+Packet: gtk-gesture-stylus-button
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkgesturestylus.c b/gtk/gtkgesturestylus.c
+index 957e79174997d0d82aa54fb824a414bcda3715a1..78051bd3c7aac235d8d3ea16c1918185fe8e8d16 100644
+--- a/gtk/gtkgesturestylus.c
++++ b/gtk/gtkgesturestylus.c
+@@ -103,19 +103,18 @@ gtk_gesture_stylus_filter_event (GtkEventController *controller,
+     case GDK_BUTTON_PRESS:
+     case GDK_BUTTON_RELEASE:
+       {
+-        GdkDeviceTool *tool = gdk_event_get_device_tool (event);
+-        guint button, configured_button;
++        GtkGestureSingle *single = GTK_GESTURE_SINGLE (controller);
++        guint button;
+ 
+-        if (priv->stylus_only && !tool)
++        if (priv->stylus_only && !gdk_event_get_device_tool (event))
+           return TRUE;
+ 
+-        /* Follow GtkGestureSingle's button configuration. By default it
+-         * is GDK_BUTTON_PRIMARY, which makes us ignore barrel buttons. */
+-        button = gdk_button_event_get_button (event);
+-        configured_button =
+-          gtk_gesture_single_get_button (GTK_GESTURE_SINGLE (controller));
++        /* While a button is down, the others don't end the interaction */
++        button = gtk_gesture_single_get_current_button (single);
++        if (button == 0)
++          button = gtk_gesture_single_get_button (single);
+ 
+-        if (tool && configured_button != 0 && button != configured_button)
++        if (button != 0 && gdk_button_event_get_button (event) != button)
+           return TRUE;
+       }
+       break;
+@@ -143,7 +142,6 @@ gtk_gesture_stylus_handle_event (GtkEventController *controller,
+                                  double              x,
+                                  double              y)
+ {
+-  GdkModifierType modifiers;
+   gboolean was_recognized;
+   guint n_signal;
+ 
+@@ -166,9 +164,7 @@ gtk_gesture_stylus_handle_event (GtkEventController *controller,
+       n_signal = UP;
+       break;
+     case GDK_MOTION_NOTIFY:
+-      modifiers = gdk_event_get_modifier_state (event);
+-
+-      if (modifiers & GDK_BUTTON1_MASK)
++      if (gtk_gesture_is_recognized (GTK_GESTURE (controller)))
+         n_signal = MOTION;
+       else
+         n_signal = PROXIMITY;
+diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
+index 4a03ce7738fc8e8e52ec3957396e33dfd902355a..ab4431263f96984971516854b01aca9666dcbb3b 100644
+--- a/testsuite/gtk/gestures.c
++++ b/testsuite/gtk/gestures.c
+@@ -2335,6 +2335,67 @@ test_stylus_buttons (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++/* A mouse starts a stroke with the button of the gesture only, and
++ * the other buttons don't end it.
++ */
++static void
++test_stylus_mouse (gconstpointer data)
++{
++  guint button = GPOINTER_TO_UINT (data);
++  guint first = button != 0 ? button : GDK_BUTTON_PRIMARY;
++  guint other = first == GDK_BUTTON_PRIMARY ? GDK_BUTTON_SECONDARY : GDK_BUTTON_PRIMARY;
++  GtkWidget *window, *content;
++  GtkGesture *gesture;
++  GString *str = g_string_new ("");
++  double x, y;
++
++  content = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), content);
++  gtk_window_set_default_size (GTK_WINDOW (window), 200, 200);
++  show_toplevel (GTK_WINDOW (window));
++  widget_to_surface_coords (content, 0, 0, &x, &y);
++
++  gesture = gtk_gesture_stylus_new ();
++  gtk_gesture_stylus_set_stylus_only (GTK_GESTURE_STYLUS (gesture), FALSE);
++  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (gesture), button);
++  g_signal_connect (gesture, "down", G_CALLBACK (stylus_down_cb), str);
++  g_signal_connect (gesture, "up", G_CALLBACK (stylus_up_cb), str);
++  g_signal_connect (gesture, "motion", G_CALLBACK (stylus_motion_cb), str);
++  g_signal_connect (gesture, "proximity", G_CALLBACK (stylus_proximity_cb), str);
++  gtk_widget_add_controller (content, GTK_EVENT_CONTROLLER (gesture));
++
++  point_update (&mouse_state, content, x + 10, y + 10);
++  g_assert_cmpstr (str->str, ==, "proximity (10, 10)");
++  g_string_truncate (str, 0);
++
++  if (button != 0)
++    {
++      point_press (&mouse_state, content, other);
++      point_release (&mouse_state, other);
++      g_assert_cmpstr (str->str, ==, "");
++    }
++
++  point_press (&mouse_state, content, first);
++  point_update (&mouse_state, content, x + 30, y + 30);
++  point_press (&mouse_state, content, other);
++  point_update (&mouse_state, content, x + 40, y + 40);
++  point_release (&mouse_state, other);
++  point_update (&mouse_state, content, x + 50, y + 50);
++  point_release (&mouse_state, first);
++  point_update (&mouse_state, content, x + 60, y + 60);
++  g_assert_cmpstr (str->str, ==,
++                   "down (10, 10), "
++                   "motion (30, 30), "
++                   "motion (40, 40), "
++                   "motion (50, 50), "
++                   "up (50, 50), "
++                   "proximity (60, 60)");
++
++  g_string_free (str, TRUE);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -2364,6 +2425,9 @@ main (int argc, char *argv[])
+   g_test_add_func ("/gestures/press-in-text-view", test_press_in_text_view);
+   g_test_add_func ("/gestures/pad/dial", test_pad_dial);
+   g_test_add_func ("/gestures/stylus/buttons", test_stylus_buttons);
++  g_test_add_data_func ("/gestures/stylus/mouse/any-button", GUINT_TO_POINTER (0), test_stylus_mouse);
++  g_test_add_data_func ("/gestures/stylus/mouse/primary", GUINT_TO_POINTER (GDK_BUTTON_PRIMARY), test_stylus_mouse);
++  g_test_add_data_func ("/gestures/stylus/mouse/secondary", GUINT_TO_POINTER (GDK_BUTTON_SECONDARY), test_stylus_mouse);
+ #if 0
+   g_test_add_func ("/gestures/grabs/gestures-outside-grab", test_gestures_outside_grab);
+   g_test_add_func ("/gestures/grabs/gestures-inside-grab", test_gestures_inside_grab);

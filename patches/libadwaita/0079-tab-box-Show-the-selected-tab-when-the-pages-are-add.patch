@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:38:01 +0100
+Subject: [PATCH] tab-box: Show the selected tab when the pages are added later
+
+A bar that got its view before the view had pages opened at its last tabs.
+It scrolled to each page that was attached, and didn't scroll to the selected
+one, because a new tab has no width yet.
+
+While the bar has no size, stay at the selected tab. In a bar that has a
+size, scroll to a new tab when it's selected and the bar is on its way to
+another new tab.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3678
+Packet: adw-tab-bar-selected-tab-out-of-view
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-tab-box.c b/src/adw-tab-box.c
+index fd0b191f8816c7a4da34c7fe9a71be546daf4219..706c27c73a9909d740d9859fbdfecd6a8580a650 100644
+--- a/src/adw-tab-box.c
++++ b/src/adw-tab-box.c
+@@ -991,7 +991,8 @@ scroll_to_tab_full (AdwTabBox *self,
+ 
+   pos = get_tab_start (self, pos, tab_width);
+ 
+-  if (pos - SPACING < value)
++  /* A bar without tabs doesn't set the page size */
++  if (pos - SPACING < value || page_size <= 0)
+     animate_scroll (self, info, -padding, duration);
+   else if (pos + tab_width + SPACING > value + page_size)
+     animate_scroll (self, info, tab_width + padding - page_size, duration);
+@@ -1759,7 +1760,13 @@ select_page (AdwTabBox  *self,
+   gtk_widget_set_focus_child (GTK_WIDGET (self),
+                               self->selected_tab->container);
+ 
+-  if (self->selected_tab->width >= 0)
++  /* A new tab has been scrolled to when it was attached, unless the bar had no
++   * size then or is on its way to another new tab */
++  if (self->selected_tab->width >= 0 ||
++      self->allocated_width == 0 ||
++      (self->scroll_animation_tab &&
++       self->scroll_animation_tab != self->selected_tab &&
++       self->scroll_animation_tab->width < 0))
+     scroll_to_tab (self, self->selected_tab, FOCUS_ANIMATION_DURATION);
+ }
+ 
+@@ -1950,6 +1957,9 @@ page_attached_cb (AdwTabBox  *self,
+ 
+   if (page == adw_tab_view_get_selected_page (self->view)) {
+     adw_tab_box_select_page (self, page);
++  } else if (self->allocated_width == 0 && self->selected_tab) {
++    /* Without a size, every tab is out of view. Stay at the selected one */
++    scroll_to_tab (self, self->selected_tab, OPEN_ANIMATION_DURATION);
+   } else {
+     int pos = -1;
+ 
+diff --git a/tests/test-tab-bar.c b/tests/test-tab-bar.c
+index fdb279c054e305c540615f9c3f83ec7740e908e6..02e164ec8272b557b7e051b727f0f5b1bb3fb3a1 100644
+--- a/tests/test-tab-bar.c
++++ b/tests/test-tab-bar.c
+@@ -380,6 +380,98 @@ test_adw_tab_bar_selected_visible (gconstpointer data)
+   gtk_widget_set_default_direction (saved_direction);
+ }
+ 
++static gboolean
++is_tab_visible (GtkWidget *box,
++                int        index)
++{
++  GtkWidget *child = gtk_widget_get_first_child (box);
++  graphene_rect_t bounds;
++  int i;
++
++  /* The separators are children as well */
++  for (i = 0; child; child = gtk_widget_get_next_sibling (child)) {
++    if (!g_strcmp0 (gtk_widget_get_css_name (child), "tabboxchild") && i++ == index)
++      break;
++  }
++
++  g_assert_true (gtk_widget_compute_bounds (child, box, &bounds));
++
++  return bounds.origin.x >= 0 &&
++         bounds.origin.x + bounds.size.width <= gtk_widget_get_width (box);
++}
++
++static void
++test_adw_tab_bar_selected_visible_later (gconstpointer data)
++{
++  GtkTextDirection saved_direction = gtk_widget_get_default_direction ();
++  const int selected[] = { 0, 10, 19 };
++  int i, j;
++
++  gtk_widget_set_default_direction (GPOINTER_TO_INT (data));
++
++  for (i = 0; i < G_N_ELEMENTS (selected); i++) {
++    AdwTabBar *bar = adw_tab_bar_new ();
++    AdwTabView *view = g_object_ref_sink (adw_tab_view_new ());
++    GtkWidget *window = gtk_window_new ();
++
++    adw_tab_bar_set_view (bar, view);
++
++    for (j = 0; j < 20; j++)
++      adw_tab_view_append (view, gtk_button_new ());
++
++    adw_tab_view_set_selected_page (view, adw_tab_view_get_nth_page (view, selected[i]));
++
++    gtk_window_set_default_size (GTK_WINDOW (window), 400, 100);
++    gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (bar));
++    gtk_window_present (GTK_WINDOW (window));
++
++    for (j = 0; j < 60; j++)
++      gtk_test_widget_wait_for_draw (window);
++
++    g_assert_true (is_tab_visible (find_tab_box (window), selected[i]));
++
++    gtk_window_destroy (GTK_WINDOW (window));
++    g_object_unref (view);
++  }
++
++  gtk_widget_set_default_direction (saved_direction);
++}
++
++static void
++test_adw_tab_bar_selected_visible_in_window (gconstpointer data)
++{
++  GtkTextDirection saved_direction = gtk_widget_get_default_direction ();
++  AdwTabView *view = g_object_ref_sink (adw_tab_view_new ());
++  GtkWidget *window = gtk_window_new ();
++  AdwTabBar *bar;
++  int i;
++
++  gtk_widget_set_default_direction (GPOINTER_TO_INT (data));
++
++  bar = adw_tab_bar_new ();
++  adw_tab_bar_set_view (bar, view);
++  adw_tab_bar_set_autohide (bar, FALSE);
++
++  gtk_window_set_default_size (GTK_WINDOW (window), 400, 100);
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (bar));
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  for (i = 0; i < 20; i++)
++    adw_tab_view_append (view, gtk_button_new ());
++
++  adw_tab_view_set_selected_page (view, adw_tab_view_get_nth_page (view, 10));
++
++  for (i = 0; i < 60; i++)
++    gtk_test_widget_wait_for_draw (window);
++
++  g_assert_true (is_tab_visible (find_tab_box (window), 10));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_unref (view);
++  gtk_widget_set_default_direction (saved_direction);
++}
++
+ static void
+ test_adw_tab_bar_scroll (gconstpointer data)
+ {
+@@ -423,6 +515,10 @@ main (int   argc,
+   g_test_add_func ("/Adwaita/TabBar/keep_tabs", test_adw_tab_bar_keep_tabs);
+   g_test_add_data_func ("/Adwaita/TabBar/selected_visible/ltr", GINT_TO_POINTER (GTK_TEXT_DIR_LTR), test_adw_tab_bar_selected_visible);
+   g_test_add_data_func ("/Adwaita/TabBar/selected_visible/rtl", GINT_TO_POINTER (GTK_TEXT_DIR_RTL), test_adw_tab_bar_selected_visible);
++  g_test_add_data_func ("/Adwaita/TabBar/selected_visible_later/ltr", GINT_TO_POINTER (GTK_TEXT_DIR_LTR), test_adw_tab_bar_selected_visible_later);
++  g_test_add_data_func ("/Adwaita/TabBar/selected_visible_later/rtl", GINT_TO_POINTER (GTK_TEXT_DIR_RTL), test_adw_tab_bar_selected_visible_later);
++  g_test_add_data_func ("/Adwaita/TabBar/selected_visible_in_window/ltr", GINT_TO_POINTER (GTK_TEXT_DIR_LTR), test_adw_tab_bar_selected_visible_in_window);
++  g_test_add_data_func ("/Adwaita/TabBar/selected_visible_in_window/rtl", GINT_TO_POINTER (GTK_TEXT_DIR_RTL), test_adw_tab_bar_selected_visible_in_window);
+   g_test_add_data_func ("/Adwaita/TabBar/scroll/ltr", GINT_TO_POINTER (GTK_TEXT_DIR_LTR), test_adw_tab_bar_scroll);
+   g_test_add_data_func ("/Adwaita/TabBar/scroll/rtl", GINT_TO_POINTER (GTK_TEXT_DIR_RTL), test_adw_tab_bar_scroll);
+ 

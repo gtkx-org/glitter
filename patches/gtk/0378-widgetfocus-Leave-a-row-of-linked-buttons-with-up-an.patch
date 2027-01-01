@@ -1,0 +1,316 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:43:56 +0100
+Subject: [PATCH] widgetfocus: Leave a row of linked buttons with up and down
+
+The up and down keys looked for the next widget among all that overlap
+the focus horizontally and don't end before it. The button beside the
+focus in a linked row ends at the same height, and overlaps the focus by
+a pixel with the stylesheet of libadwaita. The keys went back and forth
+between two buttons of the row, and never reached the widgets above and
+below it. In a menu with a row of buttons, they never reached the items
+behind the row. The left and right keys stopped at every button of a
+linked column in the same way.
+
+Leave out a widget that ends where the focus ends, unless it starts
+further on. A widget over the end of another one, such as a toolbar at
+the bottom of an overlay, can still be reached.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3879
+Packet: gtk-linked-row-arrow-keys
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwidgetfocus.c b/gtk/gtkwidgetfocus.c
+index 4dc8f28fd58517883b177954a7835c21eefb454c..3a6a160cde2bae4ed8b04d01bf289c0e6f0c061d 100644
+--- a/gtk/gtkwidgetfocus.c
++++ b/gtk/gtkwidgetfocus.c
+@@ -206,6 +206,45 @@ axis_compare (gconstpointer a,
+     return (start1 < start2) ? -1 : 1;
+ }
+ 
++/* Whether a widget is further on in @direction than the old focus.
++ * One that ends at the same place without starting further on is beside
++ * the old focus. The focus would go back and forth between the two if
++ * they overlap.
++ */
++static gboolean
++is_further_on (const graphene_rect_t *bounds,
++               const graphene_rect_t *old_bounds,
++               GtkDirectionType       direction)
++{
++  const float x1 = bounds->origin.x;
++  const float y1 = bounds->origin.y;
++  const float x2 = x1 + bounds->size.width;
++  const float y2 = y1 + bounds->size.height;
++  const float old_x1 = old_bounds->origin.x;
++  const float old_y1 = old_bounds->origin.y;
++  const float old_x2 = old_x1 + old_bounds->size.width;
++  const float old_y2 = old_y1 + old_bounds->size.height;
++
++  if (graphene_rect_equal (bounds, old_bounds))
++    return TRUE;
++
++  switch (direction)
++    {
++    case GTK_DIR_UP:
++      return y1 < old_y1 || (y1 == old_y1 && y2 < old_y2);
++    case GTK_DIR_DOWN:
++      return y2 > old_y2 || (y2 == old_y2 && y1 > old_y1);
++    case GTK_DIR_LEFT:
++      return x1 < old_x1 || (x1 == old_x1 && x2 < old_x2);
++    case GTK_DIR_RIGHT:
++      return x2 > old_x2 || (x2 == old_x2 && x1 > old_x1);
++    case GTK_DIR_TAB_FORWARD:
++    case GTK_DIR_TAB_BACKWARD:
++    default:
++      g_assert_not_reached ();
++    }
++}
++
+ static void
+ focus_sort_left_right (GtkWidget        *widget,
+                        GtkDirectionType  direction,
+@@ -225,7 +264,6 @@ focus_sort_left_right (GtkWidget        *widget,
+     {
+       float compare_y1;
+       float compare_y2;
+-      float compare_x;
+       int i;
+ 
+       /* Delete widgets from list that don't match minimum criteria */
+@@ -233,11 +271,6 @@ focus_sort_left_right (GtkWidget        *widget,
+       compare_y1 = old_bounds.origin.y;
+       compare_y2 = old_bounds.origin.y + old_bounds.size.height;
+ 
+-      if (direction == GTK_DIR_LEFT)
+-        compare_x = old_bounds.origin.x;
+-      else
+-        compare_x = old_bounds.origin.x + old_bounds.size.width;
+-
+       for (i = 0; i < focus_order->len; i ++)
+         {
+           GtkWidget *child = g_ptr_array_index (focus_order, i);
+@@ -252,8 +285,7 @@ focus_sort_left_right (GtkWidget        *widget,
+                   const float child_y2 = child_bounds.origin.y + child_bounds.size.height;
+ 
+                   if ((child_y2 <= compare_y1 || child_y1 >= compare_y2) /* No vertical overlap */ ||
+-                      (direction == GTK_DIR_RIGHT && child_bounds.origin.x + child_bounds.size.width < compare_x) || /* Not to left */
+-                      (direction == GTK_DIR_LEFT && child_bounds.origin.x > compare_x)) /* Not to right */
++                      !is_further_on (&child_bounds, &old_bounds, direction))
+                     {
+                       g_ptr_array_remove_index (focus_order, i);
+                       i --;
+@@ -327,7 +359,6 @@ focus_sort_up_down (GtkWidget        *widget,
+     {
+       float compare_x1;
+       float compare_x2;
+-      float compare_y;
+       int i;
+ 
+       /* Delete widgets from list that don't match minimum criteria */
+@@ -335,11 +366,6 @@ focus_sort_up_down (GtkWidget        *widget,
+       compare_x1 = old_bounds.origin.x;
+       compare_x2 = old_bounds.origin.x + old_bounds.size.width;
+ 
+-      if (direction == GTK_DIR_UP)
+-        compare_y = old_bounds.origin.y;
+-      else
+-        compare_y = old_bounds.origin.y + old_bounds.size.height;
+-
+       for (i = 0; i < focus_order->len; i ++)
+         {
+           GtkWidget *child = g_ptr_array_index (focus_order, i);
+@@ -354,8 +380,7 @@ focus_sort_up_down (GtkWidget        *widget,
+                   const float child_x2 = child_bounds.origin.x + child_bounds.size.width;
+ 
+                   if ((child_x2 <= compare_x1 || child_x1 >= compare_x2) /* No horizontal overlap */ ||
+-                      (direction == GTK_DIR_DOWN && child_bounds.origin.y + child_bounds.size.height < compare_y) || /* Not below */
+-                      (direction == GTK_DIR_UP && child_bounds.origin.y > compare_y)) /* Not above */
++                      !is_further_on (&child_bounds, &old_bounds, direction))
+                     {
+                       g_ptr_array_remove_index (focus_order, i);
+                       i --;
+diff --git a/testsuite/gtk/focus-chain/overlap-vertical.left b/testsuite/gtk/focus-chain/overlap-vertical.left
+new file mode 100644
+index 0000000000000000000000000000000000000000..9af80ac72cd9d5d96054a02aaa8713bb3062711a
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/overlap-vertical.left
+@@ -0,0 +1,5 @@
++end
++after
++bottom
++before
++STOP
+diff --git a/testsuite/gtk/focus-chain/overlap-vertical.right b/testsuite/gtk/focus-chain/overlap-vertical.right
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fe6ebdc355b6e24767e7931ebf84d3fc76b0d14
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/overlap-vertical.right
+@@ -0,0 +1,5 @@
++before
++top
++after
++end
++STOP
+diff --git a/testsuite/gtk/focus-chain/overlap-vertical.ui b/testsuite/gtk/focus-chain/overlap-vertical.ui
+new file mode 100644
+index 0000000000000000000000000000000000000000..65929547d64d8bec38ba2dd869a1668c80c89545
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/overlap-vertical.ui
+@@ -0,0 +1,55 @@
++<interface>
++  <object class="GtkWindow" id="window">
++    <property name="child">
++      <object class="GtkFixed">
++        <child>
++          <object class="GtkButton">
++            <property name="name">before</property>
++            <property name="width-request">50</property>
++            <property name="height-request">200</property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkButton">
++            <property name="name">top</property>
++            <property name="width-request">50</property>
++            <property name="height-request">101</property>
++            <layout>
++              <property name="transform">translate(60, 0)</property>
++            </layout>
++          </object>
++        </child>
++        <child>
++          <object class="GtkButton">
++            <property name="name">bottom</property>
++            <property name="width-request">50</property>
++            <property name="height-request">100</property>
++            <layout>
++              <property name="transform">translate(60, 100)</property>
++            </layout>
++          </object>
++        </child>
++        <child>
++          <object class="GtkButton">
++            <property name="name">after</property>
++            <property name="width-request">120</property>
++            <property name="height-request">200</property>
++            <layout>
++              <property name="transform">translate(120, 0)</property>
++            </layout>
++          </object>
++        </child>
++        <child>
++          <object class="GtkButton">
++            <property name="name">end</property>
++            <property name="width-request">50</property>
++            <property name="height-request">200</property>
++            <layout>
++              <property name="transform">translate(190, 0)</property>
++            </layout>
++          </object>
++        </child>
++      </object>
++    </property>
++  </object>
++</interface>
+diff --git a/testsuite/gtk/focus-chain/overlap.down b/testsuite/gtk/focus-chain/overlap.down
+new file mode 100644
+index 0000000000000000000000000000000000000000..972feffe2d454a1e463121e896ee6eec9b20b87b
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/overlap.down
+@@ -0,0 +1,5 @@
++above
++left
++below
++bottom
++STOP
+diff --git a/testsuite/gtk/focus-chain/overlap.ui b/testsuite/gtk/focus-chain/overlap.ui
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca0482d9241711427f46120e28829a2bcdd874da
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/overlap.ui
+@@ -0,0 +1,55 @@
++<interface>
++  <object class="GtkWindow" id="window">
++    <property name="child">
++      <object class="GtkFixed">
++        <child>
++          <object class="GtkButton">
++            <property name="name">above</property>
++            <property name="width-request">200</property>
++            <property name="height-request">50</property>
++          </object>
++        </child>
++        <child>
++          <object class="GtkButton">
++            <property name="name">left</property>
++            <property name="width-request">101</property>
++            <property name="height-request">50</property>
++            <layout>
++              <property name="transform">translate(0, 60)</property>
++            </layout>
++          </object>
++        </child>
++        <child>
++          <object class="GtkButton">
++            <property name="name">right</property>
++            <property name="width-request">100</property>
++            <property name="height-request">50</property>
++            <layout>
++              <property name="transform">translate(100, 60)</property>
++            </layout>
++          </object>
++        </child>
++        <child>
++          <object class="GtkButton">
++            <property name="name">below</property>
++            <property name="width-request">200</property>
++            <property name="height-request">120</property>
++            <layout>
++              <property name="transform">translate(0, 120)</property>
++            </layout>
++          </object>
++        </child>
++        <child>
++          <object class="GtkButton">
++            <property name="name">bottom</property>
++            <property name="width-request">200</property>
++            <property name="height-request">50</property>
++            <layout>
++              <property name="transform">translate(0, 190)</property>
++            </layout>
++          </object>
++        </child>
++      </object>
++    </property>
++  </object>
++</interface>
+diff --git a/testsuite/gtk/focus-chain/overlap.up b/testsuite/gtk/focus-chain/overlap.up
+new file mode 100644
+index 0000000000000000000000000000000000000000..8bf20e3df05d9902804e79c851b906bc213ab9a4
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/overlap.up
+@@ -0,0 +1,5 @@
++bottom
++below
++right
++above
++STOP
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 9ee45f1ec84a1eadcf42f06220d5e50887d3b896..d3749630e85aa144e0093e8ae7879e7356bbf744 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -272,6 +272,10 @@ focus_chain_tests = [
+   [ 'listbox', 'down' ],
+   [ 'listview-headers', 'tab' ],
+   [ 'listview-headers', 'tab-backward' ],
++  [ 'overlap', 'down' ],
++  [ 'overlap', 'up' ],
++  [ 'overlap-vertical', 'left' ],
++  [ 'overlap-vertical', 'right' ],
+   [ 'radio-group', 'down' ],
+   [ 'radio-group', 'up' ],
+   [ 'unfocusable', 'tab' ],

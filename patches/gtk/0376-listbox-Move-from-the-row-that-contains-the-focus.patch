@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:41:54 +0100
+Subject: [PATCH] listbox: Move from the row that contains the focus
+
+The arrow and page keys started from the row that was clicked or had
+the focus last. After a click on a button, a check button or an entry in
+another row, or Shift+Tab into one, Down could move the focus up, and
+the keys did nothing when no row had had the focus yet.
+
+Make the row that the focus enters the cursor row, also when a widget in
+the row gets the focus.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3691
+Packet: gtk-listbox-cursor-row
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbox.c b/gtk/gtklistbox.c
+index 3e97f6ec54e68a25dacb5204a03c14680e6d92e8..039a95ffc22519e5e7584b53f17538be0bf40e67 100644
+--- a/gtk/gtklistbox.c
++++ b/gtk/gtklistbox.c
+@@ -279,6 +279,8 @@ static void                 gtk_list_box_update_cursor                (GtkListBo
+ static void                 gtk_list_box_show                         (GtkWidget           *widget);
+ static gboolean             gtk_list_box_focus                        (GtkWidget           *widget,
+                                                                        GtkDirectionType     direction);
++static void                 gtk_list_box_set_focus_child              (GtkWidget           *widget,
++                                                                       GtkWidget           *child);
+ static GSequenceIter*       gtk_list_box_get_previous_visible         (GtkListBox          *box,
+                                                                        GSequenceIter       *iter);
+ static GtkListBoxRow       *gtk_list_box_get_first_focusable          (GtkListBox          *box);
+@@ -511,6 +513,7 @@ gtk_list_box_class_init (GtkListBoxClass *klass)
+ 
+   widget_class->show = gtk_list_box_show;
+   widget_class->focus = gtk_list_box_focus;
++  widget_class->set_focus_child = gtk_list_box_set_focus_child;
+   widget_class->grab_focus = gtk_widget_grab_focus_self;
+   widget_class->compute_expand = gtk_list_box_compute_expand;
+   widget_class->get_request_mode = gtk_list_box_get_request_mode;
+@@ -2180,6 +2183,17 @@ gtk_list_box_focus (GtkWidget        *widget,
+   return gtk_list_box_focus_rows (box, next_focus_row, direction);
+ }
+ 
++/* The keys start from the row that has the focus or contains it */
++static void
++gtk_list_box_set_focus_child (GtkWidget *widget,
++                              GtkWidget *child)
++{
++  GTK_WIDGET_CLASS (gtk_list_box_parent_class)->set_focus_child (widget, child);
++
++  if (GTK_IS_LIST_BOX_ROW (child))
++    GTK_LIST_BOX (widget)->cursor_row = GTK_LIST_BOX_ROW (child);
++}
++
+ static void
+ list_box_add_visible_rows (GtkListBox *box,
+                            int         n)
+@@ -3907,12 +3921,15 @@ gtk_list_box_row_grab_focus (GtkWidget *widget)
+ {
+   GtkListBoxRow *row = GTK_LIST_BOX_ROW (widget);
+   GtkListBox *box = gtk_list_box_row_get_box (row);
++  GtkListBoxRow *cursor_row;
+ 
+   g_return_val_if_fail (box != NULL, FALSE);
+ 
++  cursor_row = box->cursor_row;
++
+   if (gtk_widget_grab_focus_self (widget))
+     {
+-      if (box->cursor_row != row)
++      if (cursor_row != row)
+         gtk_list_box_update_cursor (box, row, FALSE);
+ 
+       return TRUE;
+diff --git a/testsuite/gtk/listbox.c b/testsuite/gtk/listbox.c
+index 1b12bfb92aeae6c85432bf08affb9c50695b23fe..d0d6a82cc6162af7f61580af62abc5af0c96b082 100644
+--- a/testsuite/gtk/listbox.c
++++ b/testsuite/gtk/listbox.c
+@@ -468,6 +468,38 @@ test_focus_widget_removed (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++/* The keys start from the row that contains the focus widget */
++static void
++test_move_cursor_from_child (void)
++{
++  GtkWidget *window, *list, *buttons[4];
++  GtkListBoxRow *row;
++
++  list = gtk_list_box_new ();
++  gtk_list_box_set_selection_mode (GTK_LIST_BOX (list), GTK_SELECTION_NONE);
++  for (int i = 0; i < G_N_ELEMENTS (buttons); i++)
++    {
++      buttons[i] = gtk_button_new ();
++      gtk_list_box_append (GTK_LIST_BOX (list), buttons[i]);
++    }
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), list);
++  gtk_window_present (GTK_WINDOW (window));
++
++  gtk_widget_grab_focus (buttons[1]);
++  g_signal_emit_by_name (list, "move-cursor", GTK_MOVEMENT_DISPLAY_LINES, 1, FALSE, FALSE);
++  row = gtk_list_box_get_row_at_index (GTK_LIST_BOX (list), 2);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == GTK_WIDGET (row));
++
++  gtk_widget_grab_focus (buttons[1]);
++  g_signal_emit_by_name (list, "move-cursor", GTK_MOVEMENT_DISPLAY_LINES, -1, FALSE, FALSE);
++  row = gtk_list_box_get_row_at_index (GTK_LIST_BOX (list), 0);
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == GTK_WIDGET (row));
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -479,6 +511,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listbox/filter", test_filter);
+   g_test_add_func ("/listbox/header", test_header);
+   g_test_add_func ("/listbox/focus-widget-removed", test_focus_widget_removed);
++  g_test_add_func ("/listbox/move-cursor-from-child", test_move_cursor_from_child);
+ 
+   return g_test_run ();
+ }

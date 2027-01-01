@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:56:36 +0100
+Subject: [PATCH] shortcut-row: Describe the row by its keys
+
+A screen reader read only the title of a shortcut in AdwShortcutsDialog, since
+nothing related the keys beside it to the row that takes the focus.
+
+Describe the row by the label with the keys, which names itself after the
+translated names of the keys, also for a range or a sequence.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3657
+Packet: adw-shortcut-row-without-keys
+Forwarded: https://gitlab.gnome.org/GNOME/libadwaita/-/merge_requests/1617
+Applied-Upstream: no
+
+diff --git a/src/adw-shortcut-row.c b/src/adw-shortcut-row.c
+index 139d79bdde2a659cf9a961b804bb00fbae21fe96..96565a749aa19bb5c7b02095bd5d8f2d2f693e30 100644
+--- a/src/adw-shortcut-row.c
++++ b/src/adw-shortcut-row.c
+@@ -257,6 +257,10 @@ adw_shortcut_row_init (AdwShortcutRow *self)
+   adw_shortcut_label_set_disabled_text (ADW_SHORTCUT_LABEL (self->accel_label), _("No Shortcut"));
+   adw_shortcut_label_set_wrap (ADW_SHORTCUT_LABEL (self->accel_label), TRUE);
+   adw_wrap_box_append (ADW_WRAP_BOX (box), self->accel_label);
++
++  gtk_accessible_update_relation (GTK_ACCESSIBLE (self),
++                                  GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, self->accel_label, NULL,
++                                  -1);
+ }
+ 
+ GtkWidget *
+diff --git a/tests/test-shortcuts-section.c b/tests/test-shortcuts-section.c
+index 4411fc15f207e5fa6c922f5865160904999b6364..8c5ff7801ccdaa4142864f7646c05e1ccc0f9b29 100644
+--- a/tests/test-shortcuts-section.c
++++ b/tests/test-shortcuts-section.c
+@@ -16,6 +16,40 @@ test_adw_shortcuts_section_dispose_twice (void)
+   g_assert_finalize_object (section);
+ }
+ 
++static GtkWidget *
++find_descendant (GtkWidget *widget,
++                 GType      type)
++{
++  GtkWidget *child;
++
++  for (child = gtk_widget_get_first_child (widget); child; child = gtk_widget_get_next_sibling (child)) {
++    GtkWidget *descendant = G_TYPE_CHECK_INSTANCE_TYPE (child, type) ? child : find_descendant (child, type);
++
++    if (descendant)
++      return descendant;
++  }
++
++  return NULL;
++}
++
++static void
++test_adw_shortcuts_section_describe_rows (void)
++{
++  AdwDialog *dialog = g_object_ref_sink (adw_shortcuts_dialog_new ());
++  AdwShortcutsSection *section = adw_shortcuts_section_new ("Section");
++  GtkWidget *label;
++
++  adw_shortcuts_section_add (section, adw_shortcuts_item_new ("Next page", "<Alt>Right"));
++  adw_shortcuts_dialog_add (ADW_SHORTCUTS_DIALOG (dialog), section);
++
++  label = find_descendant (adw_dialog_get_child (dialog), ADW_TYPE_SHORTCUT_LABEL);
++  g_assert_nonnull (label);
++  gtk_test_accessible_assert_relation (gtk_widget_get_ancestor (label, GTK_TYPE_LIST_BOX_ROW),
++                                       GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, label, NULL);
++
++  g_assert_finalize_object (dialog);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -24,6 +58,7 @@ main (int   argc,
+   adw_init ();
+ 
+   g_test_add_func ("/Adwaita/ShortcutsSection/dispose_twice", test_adw_shortcuts_section_dispose_twice);
++  g_test_add_func ("/Adwaita/ShortcutsSection/describe_rows", test_adw_shortcuts_section_describe_rows);
+ 
+   return g_test_run ();
+ }

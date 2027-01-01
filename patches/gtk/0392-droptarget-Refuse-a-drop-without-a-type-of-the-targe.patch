@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:47:34 +0100
+Subject: [PATCH] droptarget: Refuse a drop without a type of the target
+
+An accept handler can accept content that has none of the types of the
+target. When such content from the same app was dropped, the target read
+a value of no type, which never ended. The source got no drag-end until
+the next drag began, and the target ignored that one.
+
+Finish the drop without an action, as happens to content from another
+app.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3748
+Packet: gtk-drop-target-unlisted-type
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkdroptarget.c b/gtk/gtkdroptarget.c
+index 3c7889e0cbecf6e5b13a97ff6d4a0ca82725afe8..acaea607de0c3b565e7611e9b8489b550e9bf389 100644
+--- a/gtk/gtkdroptarget.c
++++ b/gtk/gtkdroptarget.c
+@@ -325,6 +325,16 @@ gtk_drop_target_load (GtkDropTarget *self)
+ 
+   type = gdk_content_formats_match_gtype (self->formats, gdk_drop_get_formats (self->drop));
+ 
++  /* A GtkDropTarget::accept handler can accept content that has none
++   * of the types
++   */
++  if (type == G_TYPE_INVALID)
++    {
++      if (self->dropping)
++        gtk_drop_target_end_drop (self);
++      return FALSE;
++    }
++
+   if (gtk_drop_target_load_local (self, type))
+     return TRUE;
+ 
+diff --git a/testsuite/gtk/dnd.c b/testsuite/gtk/dnd.c
+index 84a698074119f47c73e9427cf7eb0c1d73194428..0826f7bc94a9c3f346dcc310db2fe27d6ab39644 100644
+--- a/testsuite/gtk/dnd.c
++++ b/testsuite/gtk/dnd.c
+@@ -51,10 +51,15 @@ test_drop_status (GdkDrop       *drop,
+ {
+ }
+ 
++static guint n_finished;
++static GdkDragAction finished_action;
++
+ static void
+ test_drop_finish (GdkDrop       *drop,
+                   GdkDragAction  action)
+ {
++  n_finished++;
++  finished_action = action;
+ }
+ 
+ static void
+@@ -275,6 +280,92 @@ test_remove_view_while_dropping (gconstpointer data)
+   remove_view_while_reading (GPOINTER_TO_SIZE (data), TRUE);
+ }
+ 
++static gboolean
++accept_anything (GtkDropTarget *target,
++                 GdkDrop       *drop)
++{
++  return TRUE;
++}
++
++static gboolean
++count_drop (GtkDropTarget *target,
++            const GValue  *value,
++            double         x,
++            double         y,
++            guint         *n_dropped)
++{
++  (*n_dropped)++;
++
++  return TRUE;
++}
++
++/* A drop of a type that the target does not list is refused, and the next one arrives */
++static void
++test_drop_unlisted_type (gconstpointer data)
++{
++  gboolean preload = GPOINTER_TO_INT (data);
++  GtkWidget *widget = gtk_label_new ("Drop here");
++  GtkWidget *window = show_widget (widget);
++  GdkSurface *surface = gtk_native_get_surface (GTK_NATIVE (window));
++  GtkDropTarget *target = gtk_drop_target_new (G_TYPE_STRING, GDK_ACTION_COPY);
++  guint n_dropped = 0;
++  double x, y;
++
++  gtk_drop_target_set_preload (target, preload);
++  g_signal_connect (target, "accept", G_CALLBACK (accept_anything), NULL);
++  g_signal_connect (target, "drop", G_CALLBACK (count_drop), &n_dropped);
++  gtk_widget_add_controller (widget, GTK_EVENT_CONTROLLER (target));
++  get_surface_point (widget, 20, 20, &x, &y);
++
++  for (guint i = 0; i < 2; i++)
++    {
++      GdkContentProvider *content;
++      GdkContentFormats *formats;
++      GdkDrag *drag;
++      GdkDrop *drop;
++
++      if (i == 0)
++        content = gdk_content_provider_new_typed (GDK_TYPE_RGBA, &(GdkRGBA) { 1, 0, 0, 1 });
++      else
++        content = gdk_content_provider_new_typed (G_TYPE_STRING, "text");
++      formats = gdk_content_provider_ref_formats (content);
++      drag = g_object_new (test_drag_get_type (),
++                           "surface", surface,
++                           "device", get_pointer (widget),
++                           "content", content,
++                           "actions", GDK_ACTION_COPY,
++                           NULL);
++      drop = g_object_new (test_drop_get_type (),
++                           "surface", surface,
++                           "device", get_pointer (widget),
++                           "drag", drag,
++                           "formats", formats,
++                           "actions", GDK_ACTION_COPY,
++                           NULL);
++
++      n_finished = 0;
++      gdk_drop_emit_enter_event (drop, TRUE, x, y, GDK_CURRENT_TIME);
++      gdk_drop_emit_motion_event (drop, TRUE, x, y, GDK_CURRENT_TIME);
++      g_assert_true (gtk_drop_target_get_current_drop (target) == drop);
++      gdk_drop_emit_drop_event (drop, TRUE, x, y, GDK_CURRENT_TIME);
++      while (g_main_context_iteration (NULL, FALSE));
++
++      g_assert_cmpuint (n_finished, ==, 1);
++      g_assert_cmpuint (finished_action, ==, i == 0 ? 0 : GDK_ACTION_COPY);
++      g_assert_cmpuint (n_dropped, ==, i);
++      g_assert_null (gtk_drop_target_get_current_drop (target));
++
++      gdk_drop_emit_leave_event (drop, TRUE, GDK_CURRENT_TIME);
++
++      g_object_unref (drop);
++      g_object_unref (drag);
++      gdk_content_formats_unref (formats);
++      g_object_unref (content);
++    }
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static GdkDrag *current_drag;
+ static GdkDrag * (* surface_drag_begin) (GdkSurface         *surface,
+                                          GdkDevice          *device,
+@@ -384,6 +475,8 @@ main (int argc, char *argv[])
+                         GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_remove_widget_while_dragging);
+   g_test_add_data_func ("/dnd/remove-widget-while-dragging/textview",
+                         GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_remove_widget_while_dragging);
++  g_test_add_data_func ("/dnd/drop-unlisted-type", GINT_TO_POINTER (FALSE), test_drop_unlisted_type);
++  g_test_add_data_func ("/dnd/drop-unlisted-type/preload", GINT_TO_POINTER (TRUE), test_drop_unlisted_type);
+   g_test_add_func ("/dnd/row-content-keeps-model", test_row_content_keeps_model);
+ 
+   return g_test_run ();

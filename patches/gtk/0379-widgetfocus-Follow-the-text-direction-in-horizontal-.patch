@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:45:32 +0100
+Subject: [PATCH] widgetfocus: Follow the text direction in horizontal boxes
+
+Tab went through the children of a horizontal box from left to right in
+right-to-left layouts too, against the reading order, so the last button
+of a row came first. A popover with such a row took its focus before the
+children had an allocation, and started on the first button the first
+time it was opened and on the last one after that.
+
+Sort from right to left in right-to-left layouts, as the other layouts
+do. Keep the order of children without an allocation.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3724
+Packet: gtk-box-rtl-tab-order
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwidgetfocus.c b/gtk/gtkwidgetfocus.c
+index 3a6a160cde2bae4ed8b04d01bf289c0e6f0c061d..40e26d8c7b0b5677cb5dfdf620552a783c0b24ab 100644
+--- a/gtk/gtkwidgetfocus.c
++++ b/gtk/gtkwidgetfocus.c
+@@ -468,10 +468,16 @@ gtk_widget_focus_sort (GtkWidget        *widget,
+             GtkOrientation orientation = gtk_orientable_get_orientation (GTK_ORIENTABLE (layout));
+             if (orientation == GTK_ORIENTATION_HORIZONTAL)
+               {
+-                if (direction == GTK_DIR_TAB_FORWARD)
+-                  focus_sort_left_right (widget, GTK_DIR_RIGHT, focus_order);
+-                else
+-                  focus_sort_left_right (widget, GTK_DIR_LEFT, focus_order);
++                gboolean to_right = direction == GTK_DIR_TAB_FORWARD;
++
++                if (_gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL)
++                  {
++                    /* Children that have no allocation yet compare equal */
++                    reverse_ptr_array (focus_order);
++                    to_right = !to_right;
++                  }
++
++                focus_sort_left_right (widget, to_right ? GTK_DIR_RIGHT : GTK_DIR_LEFT, focus_order);
+               }
+             else
+               {
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index d3749630e85aa144e0093e8ae7879e7356bbf744..d7dd787b2519c24ea7f1e9307691aac7b106d8fa 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -315,6 +315,22 @@ foreach test : focus_chain_tests
+   )
+ endforeach
+ 
++# Tab follows the order of the children in both text directions
++rtl_env = test_env
++rtl_env.set('GTK_DEBUG', 'invert-text-dir')
++
++foreach direction : [ 'tab', 'tab-backward' ]
++  test('basic rtl ' + direction, focus_chain,
++    args: [
++      join_paths(meson.current_source_dir(), 'focus-chain', 'basic.ui'),
++      join_paths(meson.current_source_dir(), 'focus-chain', 'basic.' + direction),
++    ],
++    is_parallel: false,
++    env: rtl_env,
++    suite: [ 'gtk', 'focus' ],
++  )
++endforeach
++
+ # Test that po/POTFILES.in and po/POTFILES.skip are up-to-date
+ 
+ make_pot = find_program ('make-pot', dirs: meson.project_source_root())
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 0b5f07aca7376cfc5a76f373793078ccb38629ff..816e73d98aa5574c3bb444001658bcfe8507cd88 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -1631,6 +1631,42 @@ static const FocusedEntryTest focused_entry_model_refilled = { refill_model, "Ne
+ static const FocusedEntryTest focused_entry_removed = { remove_focused, "Fourth" };
+ static const FocusedEntryTest focused_entry_removed_last = { remove_focused_last, "New third" };
+ 
++static void
++test_first_focus_rtl (void)
++{
++  GtkWidget *window, *button, *box, *first, *popover;
++
++  first = gtk_button_new ();
++  box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_widget_set_direction (box, GTK_TEXT_DIR_RTL);
++  gtk_box_append (GTK_BOX (box), first);
++  gtk_box_append (GTK_BOX (box), gtk_button_new ());
++
++  button = gtk_button_new ();
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), button);
++  gtk_window_present (GTK_WINDOW (window));
++  while (gtk_widget_get_width (button) == 0)
++    g_main_context_iteration (NULL, TRUE);
++
++  popover = gtk_popover_new ();
++  gtk_popover_set_child (GTK_POPOVER (popover), box);
++  gtk_widget_set_parent (popover, button);
++
++  /* The buttons have no allocation yet the first time */
++  for (int i = 0; i < 2; i++)
++    {
++      gtk_popover_popup (GTK_POPOVER (popover));
++      g_assert_true (gtk_root_get_focus (GTK_ROOT (window)) == first);
++      while (gtk_widget_get_width (first) == 0)
++        g_main_context_iteration (NULL, TRUE);
++      gtk_popover_popdown (GTK_POPOVER (popover));
++    }
++
++  gtk_widget_unparent (popover);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1701,6 +1737,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/popover/menu/only-item/down", GINT_TO_POINTER (GTK_DIR_DOWN), test_only_item);
+   g_test_add_data_func ("/popover/menu/only-item/tab", GINT_TO_POINTER (GTK_DIR_TAB_FORWARD), test_only_item);
+   g_test_add_func ("/popover/only-child", test_only_child);
++  g_test_add_func ("/popover/first-focus-rtl", test_first_focus_rtl);
+ 
+   return g_test_run ();
+ }

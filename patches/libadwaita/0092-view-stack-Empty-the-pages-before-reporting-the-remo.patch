@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 04:09:45 +0100
+Subject: [PATCH] view-stack: Empty the pages before reporting the removal in
+ dispose
+
+A stack that is disposed removes its pages first and reports the removal
+afterwards, as the tab view and the navigation view do. The pages model is
+empty when it emits items-changed.
+
+Test included.
+
+Packet: adw-view-stack-pages-removed-in-dispose
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/adw-view-stack.c b/src/adw-view-stack.c
+index 7c1ffb858586a5f19f91bc76e4ab3f142e8044b3..26a562fb6c5f9a985f4e5e45bee6fe5d5660593e 100644
+--- a/src/adw-view-stack.c
++++ b/src/adw-view-stack.c
+@@ -1482,16 +1482,16 @@ adw_view_stack_dispose (GObject *object)
+ {
+   AdwViewStack *self = ADW_VIEW_STACK (object);
+   GtkWidget *child;
++  guint n_pages = self->children->len;
++
++  while ((child = gtk_widget_get_first_child (GTK_WIDGET (self))))
++    stack_remove (self, child, TRUE);
+ 
+   if (self->pages) {
+-    g_list_model_items_changed (G_LIST_MODEL (self->pages), 0,
+-                                self->children->len, 0);
++    g_list_model_items_changed (G_LIST_MODEL (self->pages), 0, n_pages, 0);
+     g_object_notify_by_pspec (G_OBJECT (self->pages), pages_props[PAGES_PROP_N_ITEMS]);
+   }
+ 
+-  while ((child = gtk_widget_get_first_child (GTK_WIDGET (self))))
+-    stack_remove (self, child, TRUE);
+-
+   G_OBJECT_CLASS (adw_view_stack_parent_class)->dispose (object);
+ }
+ 
+diff --git a/tests/test-view-stack.c b/tests/test-view-stack.c
+index 702965e4fff6983eb0012cf5c2806946a704673a..20f0b3516661fa43688c4e9aa4b8bfad60f4fe52 100644
+--- a/tests/test-view-stack.c
++++ b/tests/test-view-stack.c
+@@ -46,6 +46,35 @@ test_adw_view_stack_accessible_title (void)
+   g_assert_finalize_object (stack);
+ }
+ 
++static void
++pages_changed_cb (GListModel *pages,
++                  guint       position,
++                  guint       removed,
++                  guint       added,
++                  guint      *n_removed)
++{
++  g_assert_cmpuint (g_list_model_get_n_items (pages), ==, 0);
++  *n_removed += removed;
++}
++
++static void
++test_adw_view_stack_dispose_pages (void)
++{
++  AdwViewStack *stack = g_object_ref_sink (ADW_VIEW_STACK (adw_view_stack_new ()));
++  GtkSelectionModel *pages = adw_view_stack_get_pages (stack);
++  guint n_removed = 0;
++
++  adw_view_stack_add (stack, gtk_button_new ());
++  adw_view_stack_add (stack, gtk_button_new ());
++
++  g_signal_connect (pages, "items-changed", G_CALLBACK (pages_changed_cb), &n_removed);
++
++  g_assert_finalize_object (stack);
++  g_assert_cmpuint (n_removed, ==, 2);
++
++  g_assert_finalize_object (pages);
++}
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -56,6 +85,7 @@ main (int   argc,
+   g_test_add_data_func ("/Adwaita/ViewStack/remove_previous", GINT_TO_POINTER (FALSE), test_adw_view_stack_remove_previous);
+   g_test_add_data_func ("/Adwaita/ViewStack/remove_previous_transition", GINT_TO_POINTER (TRUE), test_adw_view_stack_remove_previous);
+   g_test_add_func ("/Adwaita/ViewStack/accessible_title", test_adw_view_stack_accessible_title);
++  g_test_add_func ("/Adwaita/ViewStack/dispose_pages", test_adw_view_stack_dispose_pages);
+ 
+   return g_test_run ();
+ }

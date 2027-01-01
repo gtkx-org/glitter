@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "g.willems" <g.willems.dev@laposte.net>
+Date: Thu, 28 May 2026 21:03:42 +0200
+Subject: [PATCH] gutterlines: use a weak reference to the view
+
+The gutter keeps the lines of its last frame, and they held a reference
+to the view. A view that had drawn line numbers, line marks or another
+renderer was never freed, and neither was its buffer.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3561
+Forwarded: not-needed
+Applied-Upstream: 5.21.0, commit:9cb5802f4b0b3c9c71386b9d2900bd80934e12e9
+
+diff --git a/gtksourceview/gtksourcegutterlines.c b/gtksourceview/gtksourcegutterlines.c
+index 39eaf0f2db5a5e753c5e90282b0bf014fef61c2f..a2c56c9e0b445d854f02d6a616bc244aff01dffa 100644
+--- a/gtksourceview/gtksourcegutterlines.c
++++ b/gtksourceview/gtksourcegutterlines.c
+@@ -70,7 +70,7 @@ gtk_source_gutter_lines_finalize (GObject *object)
+ 	GtkSourceGutterLines *lines = (GtkSourceGutterLines *)object;
+ 
+ 	g_clear_pointer (&lines->lines, g_array_unref);
+-	g_clear_object (&lines->view);
++	g_clear_weak_pointer (&lines->view);
+ 
+ 	G_OBJECT_CLASS (gtk_source_gutter_lines_parent_class)->finalize (object);
+ }
+@@ -148,7 +148,7 @@ _gtk_source_gutter_lines_new (GtkTextView       *text_view,
+ 	g_return_val_if_fail (begin != end, NULL);
+ 
+ 	lines = g_object_new (GTK_SOURCE_TYPE_GUTTER_LINES, NULL);
+-	lines->view = g_object_ref (text_view);
++	g_set_weak_pointer (&lines->view, text_view);
+ 	lines->first = gtk_text_iter_get_line (begin);
+ 	lines->last = gtk_text_iter_get_line (end);
+ 	lines->lines = g_array_sized_new (FALSE,

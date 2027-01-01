@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:40:22 +0100
+Subject: [PATCH] theme: Draw the focus outline of tree expanders
+
+The documentation of GtkTreeExpander tells apps to make the rows of a
+tree unfocusable, so that the expander has the focus. The theme had no
+rule for an expander with the focus, so the focused row of a tree had no
+outline.
+
+Draw it, with the color for selected rows where the row is selected. In
+a navigation sidebar the row draws the outline already.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3780
+Packet: gtk-treeexpander-focus-outline
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/theme/Default/_common.scss b/gtk/theme/Default/_common.scss
+index c39aaadc735e0622f227fa8b641a6f3be2868868..da86e1d02edf1e2f44e21878dc815f6a43f42d78 100644
+--- a/gtk/theme/Default/_common.scss
++++ b/gtk/theme/Default/_common.scss
+@@ -3376,7 +3376,19 @@ columnview {
+ }
+ 
+ treeexpander {
++  @include focus-ring();
++
+   border-spacing: 4px;
++
++  row:selected &:focus:focus-visible {
++    outline-color: $alt_focus_border_color;
++  }
++
++  // the row draws the outline in a sidebar
++  .navigation-sidebar > row &:focus:focus-visible {
++    outline-style: none;
++  }
++
+   indent {
+     -gtk-icon-size: 8px;
+   }
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index ae7709defa4e011b48d7ab9c761632df3ae754d2..a7893f474b4e2cc6b87d92229399d9b7441a6ba6 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -1569,6 +1569,93 @@ test_column_order_removed_row (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static GListModel *
++no_children (gpointer item,
++             gpointer data)
++{
++  return NULL;
++}
++
++static void
++bind_tree_item (GtkSignalListItemFactory *factory,
++                GtkListItem              *item)
++{
++  GtkTreeExpander *expander;
++  GtkTreeListRow *row;
++  GtkStringObject *object;
++
++  row = gtk_list_item_get_item (item);
++  object = gtk_tree_list_row_get_item (row);
++  expander = GTK_TREE_EXPANDER (gtk_tree_expander_new ());
++  gtk_tree_expander_set_list_row (expander, row);
++  gtk_tree_expander_set_child (expander, gtk_label_new (gtk_string_object_get_string (object)));
++  gtk_list_item_set_child (item, GTK_WIDGET (expander));
++  gtk_list_item_set_focusable (item, FALSE);
++  g_object_unref (object);
++}
++
++static GBytes *
++draw_widget (GtkWidget *widget,
++             gboolean   focus_visible)
++{
++  GtkWidget *window;
++  GdkPaintable *paintable;
++  GtkSnapshot *snapshot;
++  GskRenderNode *node;
++  GBytes *bytes;
++
++  window = GTK_WIDGET (gtk_widget_get_root (widget));
++  gtk_window_set_focus_visible (GTK_WINDOW (window), focus_visible);
++  gtk_widget_queue_draw (widget);
++  gtk_test_widget_wait_for_draw (window);
++
++  paintable = gtk_widget_paintable_new (widget);
++  snapshot = gtk_snapshot_new ();
++  gdk_paintable_snapshot (paintable, snapshot,
++                          gtk_widget_get_width (widget),
++                          gtk_widget_get_height (widget));
++  node = gtk_snapshot_free_to_node (snapshot);
++  bytes = gsk_render_node_serialize (node);
++  gsk_render_node_unref (node);
++  g_object_unref (paintable);
++
++  return bytes;
++}
++
++static void
++test_tree_focus_outline (void)
++{
++  GtkWidget *window, *view;
++  GtkTreeListModel *model;
++  GtkListItemFactory *factory;
++  GBytes *plain, *outlined;
++
++  g_object_set (gtk_settings_get_default (), "gtk-enable-animations", FALSE, NULL);
++
++  model = gtk_tree_list_model_new (G_LIST_MODEL (gtk_string_list_new ((const char *[]) { "one", "two", NULL })),
++                                   FALSE, FALSE, no_children, NULL, NULL);
++  factory = gtk_signal_list_item_factory_new ();
++  g_signal_connect (factory, "bind", G_CALLBACK (bind_tree_item), NULL);
++  view = gtk_list_view_new (GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (model))), factory);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  gtk_window_present (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (view), 1, GTK_LIST_SCROLL_FOCUS, NULL);
++  g_assert_true (GTK_IS_TREE_EXPANDER (gtk_window_get_focus (GTK_WINDOW (window))));
++
++  plain = draw_widget (view, FALSE);
++  outlined = draw_widget (view, TRUE);
++  g_assert_false (g_bytes_equal (plain, outlined));
++
++  g_bytes_unref (plain);
++  g_bytes_unref (outlined);
++  gtk_window_destroy (GTK_WINDOW (window));
++  g_object_set (gtk_settings_get_default (), "gtk-enable-animations", TRUE, NULL);
++}
++
+ static void
+ add_tests (const char *name,
+            GType       type)
+@@ -1625,6 +1712,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/gridview/focus/selected/arrow", GSIZE_TO_POINTER (GTK_TYPE_GRID_VIEW), test_selected_arrow);
+ 
+   g_test_add_func ("/listview/focus/unfocusable/out-of-view", test_unfocusable_out_of_view);
++  g_test_add_func ("/listview/focus/tree-outline", test_tree_focus_outline);
+   g_test_add_func ("/gridview/focus/unfocusable/columns", test_unfocusable_columns);
+   g_test_add_func ("/gridview/focus/last-row", test_last_row);
+ 

@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:40:22 +0100
+Subject: [PATCH] stylesheet: Draw the focus outline of tree expanders
+
+The documentation of GtkTreeExpander tells apps to make the rows of a
+tree unfocusable, so that the expander has the focus. The stylesheet had
+no rule for an expander with the focus, so the focused row of a tree had
+no outline.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3780
+Packet: adw-treeexpander-focus-outline
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/src/stylesheet/widgets/_column-view.scss b/src/stylesheet/widgets/_column-view.scss
+index ba386bf9f9b2fdba04a0dc90e3b7f9379e123796..3f679942e48e32ec90607f0f7b74faf7a3c19747 100644
+--- a/src/stylesheet/widgets/_column-view.scss
++++ b/src/stylesheet/widgets/_column-view.scss
+@@ -126,5 +126,7 @@ columnview row:not(:selected) cell editablelabel.editing:focus-within {
+ }
+ 
+ treeexpander {
++  @include focus-ring();
++
+   border-spacing: 4px;
+ }

@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:47:34 +0100
+Subject: [PATCH] wayland: Don't report a held Super or Meta as consumed
+
+gdk_display_translate_key() reported Super and Meta as consumed for
+every key. They are virtual modifiers, and the function that removes
+the consumed modifiers from a mask returns only real ones, so the
+virtual ones in the mask passed for consumed. An input method context
+copies the result into the key events that it builds, and these lost
+the modifier when they were matched.
+
+Get the consumed modifiers as it is done for the keys that the
+compositor sends.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3514
+Packet: gdk-wayland-translate-consumed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gdk/wayland/gdkkeymap-wayland.c b/gdk/wayland/gdkkeymap-wayland.c
+index 07ecb50f82674203e0a68160bfae1ecb4112a3ca..f75ec2b9bc2ecc8000fd9dfcdcd94bc67a455674 100644
+--- a/gdk/wayland/gdkkeymap-wayland.c
++++ b/gdk/wayland/gdkkeymap-wayland.c
+@@ -338,7 +338,7 @@ gdk_wayland_keymap_translate_keyboard_state (GdkKeymap       *keymap,
+   layout = xkb_state_key_get_layout (xkb_state, hardware_keycode);
+   level = xkb_state_key_get_level (xkb_state, hardware_keycode, layout);
+   sym = xkb_state_key_get_one_sym (xkb_state, hardware_keycode);
+-  consumed = modifiers & ~xkb_state_mod_mask_remove_consumed (xkb_state, hardware_keycode, modifiers);
++  consumed = modifiers & xkb_state_key_get_consumed_mods2 (xkb_state, hardware_keycode, XKB_CONSUMED_MODE_GTK);
+ 
+   xkb_state_unref (xkb_state);
+ 
+diff --git a/testsuite/gdk/keysyms.c b/testsuite/gdk/keysyms.c
+index 91e5cdc307bbbf5bfb0bbe00c83c7567843e774a..c51c7ac94d6556ff18725e520341bd0c55c9dfbd 100644
+--- a/testsuite/gdk/keysyms.c
++++ b/testsuite/gdk/keysyms.c
+@@ -132,6 +132,47 @@ test_key_unicode (void)
+     }
+ }
+ 
++/* Only the modifiers that choose the symbol of the key are consumed */
++static void
++test_key_consumed_modifiers (void)
++{
++  GdkDisplay *display = gdk_display_get_default ();
++  GdkModifierType modifiers[] = {
++    GDK_CONTROL_MASK,
++    GDK_ALT_MASK,
++    GDK_SUPER_MASK,
++    GDK_HYPER_MASK,
++    GDK_META_MASK,
++    GDK_SUPER_MASK | GDK_ALT_MASK,
++  };
++  GdkKeymapKey *keys;
++  int n_keys;
++
++  if (!gdk_display_map_keyval (display, GDK_KEY_l, &keys, &n_keys))
++    {
++      g_test_skip ("No key for l");
++      return;
++    }
++
++  for (guint i = 0; i < G_N_ELEMENTS (modifiers); i++)
++    {
++      guint keyval;
++      GdkModifierType consumed;
++
++      g_assert_true (gdk_display_translate_key (display, keys[0].keycode, modifiers[i], keys[0].group,
++                                                &keyval, NULL, NULL, &consumed));
++      g_assert_cmpuint (keyval, ==, GDK_KEY_l);
++      g_assert_cmphex (consumed & modifiers[i], ==, 0);
++
++      g_assert_true (gdk_display_translate_key (display, keys[0].keycode, modifiers[i] | GDK_SHIFT_MASK, keys[0].group,
++                                                &keyval, NULL, NULL, &consumed));
++      g_assert_cmpuint (keyval, ==, GDK_KEY_L);
++      g_assert_cmphex (consumed & (modifiers[i] | GDK_SHIFT_MASK), ==, GDK_SHIFT_MASK);
++    }
++
++  g_free (keys);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -145,6 +186,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/keysyms/xf86", test_keysyms_xf86);
+   g_test_add_func ("/keys/case", test_key_case);
+   g_test_add_func ("/keys/unicode", test_key_unicode);
++  g_test_add_func ("/keys/consumed-modifiers", test_key_consumed_modifiers);
+ 
+   return g_test_run ();
+ }

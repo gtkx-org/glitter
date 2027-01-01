@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:46:55 +0100
+Subject: [PATCH] widgetfocus: Stay in the row with left and right
+
+Among widgets in one column, the left and right keys looked for the one
+nearest to the focus, but compared its vertical position with the
+horizontal position of the focus. Right from any button of a column went
+to the same button of the next column, whichever row the focus was in.
+
+Compare with the vertical position of the focus. When nothing has the
+focus, right still starts at the top and left at the bottom.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4124
+Packet: gtk-columns-arrow-keys
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkwidgetfocus.c b/gtk/gtkwidgetfocus.c
+index 40e26d8c7b0b5677cb5dfdf620552a783c0b24ab..21ca4b58436da360027f81a37c9172c1b133d19c 100644
+--- a/gtk/gtkwidgetfocus.c
++++ b/gtk/gtkwidgetfocus.c
+@@ -194,8 +194,9 @@ axis_compare (gconstpointer a,
+       get_axis_info (&bounds1, 1 - compare->axis, &start1, &end1);
+       get_axis_info (&bounds2, 1 - compare->axis, &start2, &end2);
+ 
+-      int x1 = abs (start1 + (end1 / 2) - compare->x);
+-      int x2 = abs (start2 + (end2 / 2) - compare->x);
++      int old = compare->axis == HORIZONTAL ? compare->y : compare->x;
++      int x1 = abs (start1 + (end1 / 2) - old);
++      int x2 = abs (start2 + (end2 / 2) - old);
+ 
+       if (compare->reverse)
+         return (x1 < x2) ? 1 : ((x1 == x2) ? 0 : -1);
+@@ -320,10 +321,7 @@ focus_sort_left_right (GtkWidget        *widget,
+         }
+       else
+         {
+-          if (!GTK_IS_NATIVE (widget))
+-            compare_info.y = bounds.origin.y + bounds.size.height;
+-          else
+-            compare_info.y = bounds.size.height / 2.0f;
++          compare_info.y = (direction == GTK_DIR_RIGHT) ? 0 : bounds.size.height;
+         }
+ 
+       if (!GTK_IS_NATIVE (widget))
+diff --git a/testsuite/gtk/focus-chain/columns.left b/testsuite/gtk/focus-chain/columns.left
+new file mode 100644
+index 0000000000000000000000000000000000000000..f19eeaa395f4c5ee245ad4c302faa25fbdafc684
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/columns.left
+@@ -0,0 +1,4 @@
++c3
++b3
++a3
++STOP
+diff --git a/testsuite/gtk/focus-chain/columns.right b/testsuite/gtk/focus-chain/columns.right
+new file mode 100644
+index 0000000000000000000000000000000000000000..549594c4d18b2adc03e0f8d0a85d9fc26d72e11f
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/columns.right
+@@ -0,0 +1,4 @@
++a1
++b1
++c1
++STOP
+diff --git a/testsuite/gtk/focus-chain/columns.ui b/testsuite/gtk/focus-chain/columns.ui
+new file mode 100644
+index 0000000000000000000000000000000000000000..1e7beafbdf6c0b2d7242da72f5e4a964de7a839e
+--- /dev/null
++++ b/testsuite/gtk/focus-chain/columns.ui
+@@ -0,0 +1,68 @@
++<interface>
++  <object class="GtkWindow" id="window">
++    <property name="child">
++      <object class="GtkBox">
++        <child>
++          <object class="GtkBox">
++            <property name="orientation">vertical</property>
++            <child>
++              <object class="GtkButton">
++                <property name="name">a1</property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkButton">
++                <property name="name">a2</property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkButton">
++                <property name="name">a3</property>
++              </object>
++            </child>
++          </object>
++        </child>
++        <child>
++          <object class="GtkBox">
++            <property name="orientation">vertical</property>
++            <child>
++              <object class="GtkButton">
++                <property name="name">b1</property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkButton">
++                <property name="name">b2</property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkButton">
++                <property name="name">b3</property>
++              </object>
++            </child>
++          </object>
++        </child>
++        <child>
++          <object class="GtkBox">
++            <property name="orientation">vertical</property>
++            <child>
++              <object class="GtkButton">
++                <property name="name">c1</property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkButton">
++                <property name="name">c2</property>
++              </object>
++            </child>
++            <child>
++              <object class="GtkButton">
++                <property name="name">c3</property>
++              </object>
++            </child>
++          </object>
++        </child>
++      </object>
++    </property>
++  </object>
++</interface>
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index d7dd787b2519c24ea7f1e9307691aac7b106d8fa..6fc3efb2599b7b7ef84e4ec52ffc1f6b7e175518 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -265,6 +265,8 @@ focus_chain_tests = [
+   [ 'basic', 'tab-backward' ],
+   [ 'basic', 'left' ],
+   [ 'basic', 'right' ],
++  [ 'columns', 'left' ],
++  [ 'columns', 'right' ],
+   [ 'flowbox', 'tab' ],
+   [ 'flowbox', 'tab-backward' ],
+   [ 'listbox', 'tab' ],
