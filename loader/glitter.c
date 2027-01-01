@@ -18,6 +18,7 @@ typedef struct
   const char *libraries[6];
 } Group;
 
+#define ALWAYS INT_MAX
 #define GROUP(name, minimum, ...) { #name, minimum, { __VA_ARGS__ } },
 
 static const Group groups[] = {
@@ -29,6 +30,7 @@ static const Group libshumate_groups[] = {
 };
 
 #undef GROUP
+#undef ALWAYS
 
 /* Libraries that have an archive of their own, with the groups that only they need. An application that needs one
  * unpacks it over the main archive. */

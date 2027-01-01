@@ -59,7 +59,7 @@ for bind_now in 1 ""; do
 
   twice=$(sed 's|.*/||; s|\.so.*||' <<< "$libraries" | sort | uniq -d)
   [ -z "$twice" ] || { echo "loaded twice: ${twice//$'\n'/ }"; exit 1; }
-  for library in libgtk-4 libadwaita-1; do
+  for library in libgtk-4 libadwaita-1 libcairo; do
     grep -q "/glitter/.*lib/$library\.so" <<< "$libraries" || { echo "$library is not Glitter's"; exit 1; }
   done
   gstreamer=$(sed -n 's|.*/libgstreamer-1\.0\.so\.0\.\([0-9]*\)\..*|\1|p' <<< "$libraries")

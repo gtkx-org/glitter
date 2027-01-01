@@ -21,10 +21,10 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/src/cairo-ft-font.c b/src/cairo-ft-font.c
-index b5d08ee1b393f7e14f95aa2cbc020ec745b50b5d..eba917d1c552e3865902dddd056c71d579c5d492 100644
+index b9bdf81cfcc650330116065588cb0bb199679ffc..bd095094b0dcd5b6de057b5cab2b6168f1720b74 100644
 --- a/src/cairo-ft-font.c
 +++ b/src/cairo-ft-font.c
-@@ -3606,6 +3606,8 @@ _cairo_ft_is_synthetic (void	        *abstract_font,
+@@ -3617,6 +3617,8 @@ _cairo_ft_is_synthetic (void	        *abstract_font,
      if (!face)
  	return _cairo_error (CAIRO_STATUS_NO_MEMORY);
  
@@ -34,10 +34,10 @@ index b5d08ee1b393f7e14f95aa2cbc020ec745b50b5d..eba917d1c552e3865902dddd056c71d5
  	FT_MM_Var *mm_var = NULL;
  	FT_Fixed *coords = NULL;
 diff --git a/test/meson.build b/test/meson.build
-index 786ac2a849f737cff6932719e29fd38b42069f61..8d41620f08b4d0a971dcde5803c904baf8ea32fe 100644
+index 0a70494c8b43791989aec97893b7d7d393cff797..b7ab70ab37c52837f0861cc778fbe93892de88d6 100644
 --- a/test/meson.build
 +++ b/test/meson.build
-@@ -434,6 +434,10 @@ test_ft_font_sources = [
+@@ -437,6 +437,10 @@ test_ft_font_sources = [
    'ft-variable-font.c',
  ]
  
@@ -48,7 +48,7 @@ index 786ac2a849f737cff6932719e29fd38b42069f61..8d41620f08b4d0a971dcde5803c904ba
  test_ft_svg_font_sources = [
    'ft-svg-color-font.c',
  ]
-@@ -550,6 +554,9 @@ endif
+@@ -553,6 +557,9 @@ endif
  
  if feature_conf.get('CAIRO_HAS_FT_FONT', 0) == 1 and feature_conf.get('CAIRO_HAS_FC_FONT', 0) == 1
    test_sources += test_ft_font_sources

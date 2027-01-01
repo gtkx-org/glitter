@@ -20,7 +20,7 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/src/cairo-ft-font.c b/src/cairo-ft-font.c
-index eba917d1c552e3865902dddd056c71d579c5d492..ce6646f35e747839a630d1be060e3748c01f485a 100644
+index bd095094b0dcd5b6de057b5cab2b6168f1720b74..91693e824a6b472aff1a2d42a5f7b469a5a2a13f 100644
 --- a/src/cairo-ft-font.c
 +++ b/src/cairo-ft-font.c
 @@ -41,6 +41,7 @@
@@ -31,7 +31,7 @@ index eba917d1c552e3865902dddd056c71d579c5d492..ce6646f35e747839a630d1be060e3748
  #include "cairo-error-private.h"
  #include "cairo-image-surface-private.h"
  #include "cairo-ft-private.h"
-@@ -3211,7 +3212,7 @@ _cairo_ft_scaled_glyph_init_metrics (cairo_ft_scaled_font_t  *scaled_font,
+@@ -3222,7 +3223,7 @@ _cairo_ft_scaled_glyph_init_metrics (cairo_ft_scaled_font_t  *scaled_font,
  				     const cairo_color_t     *foreground_color)
  {
      cairo_int_status_t status = CAIRO_INT_STATUS_SUCCESS;
@@ -40,7 +40,7 @@ index eba917d1c552e3865902dddd056c71d579c5d492..ce6646f35e747839a630d1be060e3748
      cairo_ft_glyph_private_t *glyph_priv;
  
      cairo_bool_t hint_metrics = scaled_font->base.options.hint_metrics != CAIRO_HINT_METRICS_OFF;
-@@ -3277,6 +3278,12 @@ _cairo_ft_scaled_glyph_init_metrics (cairo_ft_scaled_font_t  *scaled_font,
+@@ -3288,6 +3289,12 @@ _cairo_ft_scaled_glyph_init_metrics (cairo_ft_scaled_font_t  *scaled_font,
  
      /* If hinting is off, load the glyph with font size set the the em size. */
      if (!hint_metrics) {
@@ -53,7 +53,7 @@ index eba917d1c552e3865902dddd056c71d579c5d492..ce6646f35e747839a630d1be060e3748
  	status = _cairo_ft_scaled_glyph_load_glyph (scaled_font,
  						    scaled_glyph,
  						    face,
-@@ -3333,9 +3340,29 @@ _cairo_ft_scaled_glyph_init_metrics (cairo_ft_scaled_font_t  *scaled_font,
+@@ -3344,9 +3351,29 @@ _cairo_ft_scaled_glyph_init_metrics (cairo_ft_scaled_font_t  *scaled_font,
  	    return status;
      }
  
@@ -282,10 +282,10 @@ index 0000000000000000000000000000000000000000..c00d263ff6c27b99ccb33947866c85fb
 +	    0, 0,
 +	    preamble, NULL)
 diff --git a/test/meson.build b/test/meson.build
-index 7c14b54ee9ca9737cc28b8b2d122d9ca3ac65aba..ad8e0d6f1982bf145b4b14068d7d8a1115d0a101 100644
+index 4d21b0e3b1742a366440624a09f12e926353d3ae..7c68c2230a1c5845cd93fde38d151e3413f68d19 100644
 --- a/test/meson.build
 +++ b/test/meson.build
-@@ -425,6 +425,7 @@ test_pthread_sources = [
+@@ -428,6 +428,7 @@ test_pthread_sources = [
  test_ft_font_sources = [
    'font-variations.c',
    'bitmap-font.c',
