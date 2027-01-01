@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 12:31:32 +0100
+Subject: [PATCH] gpu: Size glyphs in the cache with hinted metrics
+
+The image of a glyph in the cache had the size of the glyph without
+hinting, and cairo clips what it draws to that size. Hinted glyphs can
+be a row taller, and embedded bitmaps can be larger than the outline.
+GL and Vulkan then cut off the top row of text at some sizes, and parts
+of the bitmaps.
+
+Load the font with hinted metrics, so that cairo returns the size of
+what it draws. Boxes for missing glyphs keep their size.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4198
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4199
+Packet: gtk-glyph-hinted-size
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/work_items/8395
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gpu/gskgpucachedglyph.c b/gsk/gpu/gskgpucachedglyph.c
+index dda02476909789e5f9709b1431988b1bef44f525..da1cd4f51f298470506f509a5aff0759369f0d5d 100644
+--- a/gsk/gpu/gskgpucachedglyph.c
++++ b/gsk/gpu/gskgpucachedglyph.c
+@@ -172,6 +172,7 @@ gsk_gpu_cached_glyph_lookup (GskGpuCache            *self,
+   gsize atlas_x, atlas_y, padding;
+   float subpixel_x, subpixel_y;
+   PangoFont *scaled_font;
++  cairo_hint_metrics_t hint_metrics;
+ 
+   cache = g_hash_table_lookup (priv->glyph_cache, &lookup);
+   if (cache)
+@@ -183,7 +184,16 @@ gsk_gpu_cached_glyph_lookup (GskGpuCache            *self,
+       return cache->image;
+     }
+ 
+-  scaled_font = gsk_reload_font (font, scale, CAIRO_HINT_METRICS_DEFAULT, CAIRO_HINT_STYLE_DEFAULT, CAIRO_ANTIALIAS_DEFAULT);
++  /* Without hinted metrics, cairo returns extents that ignore hinting and
++   * embedded bitmaps, and can clip the glyph to them. Hinted metrics change
++   * the size of the boxes for missing glyphs.
++   */
++  if (glyph & PANGO_GLYPH_UNKNOWN_FLAG)
++    hint_metrics = CAIRO_HINT_METRICS_DEFAULT;
++  else
++    hint_metrics = CAIRO_HINT_METRICS_ON;
++
++  scaled_font = gsk_reload_font (font, scale, hint_metrics, CAIRO_HINT_STYLE_DEFAULT, CAIRO_ANTIALIAS_DEFAULT);
+ 
+   subpixel_x = (flags & 3) / 4.f;
+   subpixel_y = ((flags >> 2) & 3) / 4.f;
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index 29e2ae713577c3735b00793c3363f1271f2dbde1..eb6f5907a91bfca6815978014727e5651f771a4a 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -603,6 +603,37 @@ test_looks_like (gconstpointer data)
+   "color { bounds: 16 16 48 48; color: gray; }" \
+   "color { bounds: 116 16 48 48; color: gray; }"
+ 
++/* The bitmap for 16px is 12x14 pixels. The outline is 10x12 and starts 4 pixels
++ * further right. Renderers draw the bitmap at scale 1 and the outline at scale 2.
++ */
++#define LARGER_BITMAP_TEXT \
++  "text { font: \"Larger Bitmap 16px\" url(\"data:font/ttf;base64," \
++  "AAEAAAAMAIAAAwBARUJEVLENlwcAAAKkAAAAJUVCTEMsFRmDAAACzAAAAFBPUy8yRO9GPAAAAUgA" \
++  "AABgY21hcAAMAMsAAAGwAAAANGdseWYjkimUAAAB7AAAABpoZWFkMlC5dAAAAMwAAAA2aGhlYQgC" \
++  "AoMAAAEEAAAAJGhtdHgDAAEAAAABqAAAAAhsb2NhAA0AAAAAAeQAAAAGbWF4cAAEAAYAAAEoAAAA" \
++  "IG5hbWXLWg0jAAACCAAAAHJwb3N0AF8AAAAAAnwAAAAmAAEAAAABAAB9eC5LXw889QADBAAAAAAA" \
++  "5106vgAAAADnXTq+AQAAAAOAAwAAAAADAAIAAAAAAAAAAQAAA4AAAAAAAwABAP+AA4AAAQAAAAAA" \
++  "AAAAAAAAAAAAAAIAAQAAAAIABAABAAAAAAACAAAAAAAAAAAAAAAAAAAAAAADAwABkAAFAAQAAAAA" \
++  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAA/Pz8/AAAAeAB4A4AA" \
++  "AAAAA4AAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAADAAEAAAAAAgAAAAMAAAAUAAMAAQAAABQABAAg" \
++  "AAAABAAEAAEAAAB4//8AAAB4////iQABAAAAAAAAAAAADQAAAAEBAAAAA4ADAAADAAAhESERAQAC" \
++  "gAMA/QAAAAAAAAQANgABAAAAAAABAA0AAAABAAAAAAACAAcADQADAAEECQABABoAFAADAAEECQAC" \
++  "AA4ALkxhcmdlciBCaXRtYXBSZWd1bGFyAEwAYQByAGcAZQByACAAQgBpAHQAbQBhAHAAUgBlAGcA" \
++  "dQBsAGEAcgAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAFsAAAACAAAODAAO" \
++  "DP/w//D/8P/w//D/8P/w//D/8P/w//D/8P/w//AAAAAAAgAAAAAAAQAAADgAAAAYAAAAAQAAAAAO" \
++  "AAwAAAAAAAAAAAAOAAwAAAAAAAAAAAAAAQABEBABAQABAAEAAAAIAAEAAQAAAAQAAAAAAAAAIQ==" \
++  "\"); glyphs: \"x\"; }"
++
++#define LARGER_BITMAP_NODE \
++  "color { bounds: 0 0 50 30; color: white; }" \
++  "transform { transform: translate(2, 26); child: " LARGER_BITMAP_TEXT "}" \
++  "transform { transform: translate(20, 26) scale(2); child: " LARGER_BITMAP_TEXT "}"
++
++#define LARGER_BITMAP_EXPECTED \
++  "color { bounds: 0 0 50 30; color: white; }" \
++  "color { bounds: 2 12 12 14; color: black; }" \
++  "color { bounds: 28 2 20 24; color: black; }"
++
+ /* Few drivers can't clamp to the border, but every driver can do without it */
+ static void
+ test_blur_no_border_clamp (void)
+@@ -643,6 +674,9 @@ static const LooksLikeTest looks_like_tests[] = {
+   { "/rendernode/transform/perspective-clip/vulkan", gsk_vulkan_renderer_new, PERSPECTIVE_NODE, PERSPECTIVE_EXPECTED },
+   { "/rendernode/blur/outside/gl", gsk_gl_renderer_new, BLUR_NODE, BLUR_EXPECTED },
+   { "/rendernode/blur/outside/vulkan", gsk_vulkan_renderer_new, BLUR_NODE, BLUR_EXPECTED },
++  { "/rendernode/text/larger-bitmap/cairo", gsk_cairo_renderer_new, LARGER_BITMAP_NODE, LARGER_BITMAP_EXPECTED },
++  { "/rendernode/text/larger-bitmap/gl", gsk_gl_renderer_new, LARGER_BITMAP_NODE, LARGER_BITMAP_EXPECTED },
++  { "/rendernode/text/larger-bitmap/vulkan", gsk_vulkan_renderer_new, LARGER_BITMAP_NODE, LARGER_BITMAP_EXPECTED },
+ };
+ 
+ static void

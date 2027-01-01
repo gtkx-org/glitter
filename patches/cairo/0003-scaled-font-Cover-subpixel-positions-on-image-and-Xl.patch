@@ -1,0 +1,417 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Behdad Esfahbod <behdad@behdad.org>
+Date: Sun, 1 Nov 2026 13:34:46 -0600
+Subject: [PATCH] scaled-font: Cover subpixel positions on image and Xlib
+ surfaces
+
+The image and Xlib compositors place glyphs on a quarter-pixel grid,
+while glyph device extents can use whole-pixel rounded positions. Cover
+both positions when sizing glyph masks for these surfaces, in both the
+single-glyph and multiple-glyph paths. Preserve the existing positioning
+bounds for vector analysis and other surfaces.
+
+Based on Jonathan Blandford's fix in merge request !684, extending its
+surface selection to include Xlib.
+
+Add a user-font regression so this positioning bug is tested independently
+of FreeType ink metrics. Compare clipped and unclipped drawing at 64
+fractional positions, for one and two glyphs, on image and Xlib targets.
+It fails on master, and its Xlib case also fails with !684.
+
+Supersedes the positioning portion of:
+https://gitlab.freedesktop.org/cairo/cairo/-/merge_requests/684
+
+Bug: https://gitlab.freedesktop.org/cairo/cairo/-/issues/990
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4200
+Forwarded: not-needed
+Applied-Upstream: master, commit:2dc173f046b5f373b3a115dd212f1fd571befc79
+
+diff --git a/src/cairo-analysis-surface.c b/src/cairo-analysis-surface.c
+index f6099c41b22fd3e9f9fdfce5c6b76b758d7bd3fb..0cb0302862470a9d2eba82dfda05b7eee6d74fde 100644
+--- a/src/cairo-analysis-surface.c
++++ b/src/cairo-analysis-surface.c
+@@ -754,6 +754,7 @@ _cairo_analysis_surface_show_glyphs (void		  *abstract_surface,
+ 	status = _cairo_scaled_font_glyph_device_extents (scaled_font,
+ 							  glyphs,
+ 							  num_glyphs,
++							  FALSE,
+ 							  &glyph_extents,
+ 							  NULL);
+ 	if (unlikely (status))
+@@ -839,6 +840,7 @@ _cairo_analysis_surface_show_text_glyphs (void			    *abstract_surface,
+ 	status = _cairo_scaled_font_glyph_device_extents (scaled_font,
+ 							  glyphs,
+ 							  num_glyphs,
++							  FALSE,
+ 							  &glyph_extents,
+ 							  NULL);
+ 	if (unlikely (status))
+diff --git a/src/cairo-composite-rectangles.c b/src/cairo-composite-rectangles.c
+index 80e23f23ae738dce1a5651656e09af3bd504c11c..72afb8a8a68fbd096bd66043a328e542471160f4 100644
+--- a/src/cairo-composite-rectangles.c
++++ b/src/cairo-composite-rectangles.c
+@@ -473,8 +473,11 @@ _cairo_composite_rectangles_init_for_glyphs (cairo_composite_rectangles_t *exten
+ 	return CAIRO_INT_STATUS_NOTHING_TO_DO;
+     }
+ 
++    /* The image and Xlib compositors draw glyphs at quarter pixels. */
+     status = _cairo_scaled_font_glyph_device_extents (scaled_font,
+ 						      glyphs, num_glyphs,
++						      surface->type == CAIRO_SURFACE_TYPE_IMAGE ||
++						      surface->type == CAIRO_SURFACE_TYPE_XLIB,
+ 						      &extents->mask,
+ 						      overlap);
+     if (unlikely (status)) {
+diff --git a/src/cairo-scaled-font.c b/src/cairo-scaled-font.c
+index 82a4447f54b3b8bec3df7a83ee31b3c7e4d6fa63..34f413ba5835141c9f98cf5adb59b501061333c3 100755
+--- a/src/cairo-scaled-font.c
++++ b/src/cairo-scaled-font.c
+@@ -2197,9 +2197,37 @@ _range_contains_glyph (const cairo_box_t *extents,
+ 	   top < extents->p2.y;
+ }
+ 
++/*
++ * The range of device positions a glyph at @v may be drawn at. Backends
++ * that round glyph positions draw at the rounded position, but the image
++ * and Xlib compositors draw at the nearest quarter pixel,
++ * whatever the rounding option says. With @subpixel, cover both.
++ */
++static void
++_cairo_scaled_glyph_position_range (double                v,
++				    cairo_bool_t          round,
++				    cairo_bool_t          subpixel,
++				    cairo_fixed_t        *lo,
++				    cairo_fixed_t        *hi)
++{
++    cairo_fixed_t base, quarter;
++
++    base = round ? _cairo_fixed_from_int (_cairo_lround (v)) : _cairo_fixed_from_double (v);
++    if (! subpixel) {
++	*lo = *hi = base;
++	return;
++    }
++
++    quarter = _cairo_fixed_from_double (floor (4 * v + 0.5) / 4);
++
++    *lo = MIN (base, quarter);
++    *hi = MAX (base, quarter);
++}
++
+ static cairo_status_t
+ _cairo_scaled_font_single_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
+ 						const cairo_glyph_t	 *glyph,
++						cairo_bool_t		  subpixel,
+ 						cairo_rectangle_int_t   *extents)
+ {
+     cairo_scaled_glyph_t *scaled_glyph;
+@@ -2214,21 +2242,15 @@ _cairo_scaled_font_single_glyph_device_extents (cairo_scaled_font_t	 *scaled_fon
+     if (likely (status == CAIRO_STATUS_SUCCESS)) {
+ 	cairo_bool_t round_xy = _cairo_font_options_get_round_glyph_positions (&scaled_font->options) == CAIRO_ROUND_GLYPH_POS_ON;
+ 	cairo_box_t box;
+-	cairo_fixed_t v;
+-
+-	if (round_xy)
+-	    v = _cairo_fixed_from_int (_cairo_lround (glyph->x));
+-	else
+-	    v = _cairo_fixed_from_double (glyph->x);
+-	box.p1.x = v + scaled_glyph->bbox.p1.x;
+-	box.p2.x = v + scaled_glyph->bbox.p2.x;
+-
+-	if (round_xy)
+-	    v = _cairo_fixed_from_int (_cairo_lround (glyph->y));
+-	else
+-	    v = _cairo_fixed_from_double (glyph->y);
+-	box.p1.y = v + scaled_glyph->bbox.p1.y;
+-	box.p2.y = v + scaled_glyph->bbox.p2.y;
++	cairo_fixed_t lo, hi;
++
++	_cairo_scaled_glyph_position_range (glyph->x, round_xy, subpixel, &lo, &hi);
++	box.p1.x = lo + scaled_glyph->bbox.p1.x;
++	box.p2.x = hi + scaled_glyph->bbox.p2.x;
++
++	_cairo_scaled_glyph_position_range (glyph->y, round_xy, subpixel, &lo, &hi);
++	box.p1.y = lo + scaled_glyph->bbox.p1.y;
++	box.p2.y = hi + scaled_glyph->bbox.p2.y;
+ 
+ 	_cairo_box_round_to_rectangle (&box, extents);
+     }
+@@ -2243,6 +2265,7 @@ cairo_status_t
+ _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
+ 					 const cairo_glyph_t	 *glyphs,
+ 					 int                      num_glyphs,
++					 cairo_bool_t		  subpixel,
+ 					 cairo_rectangle_int_t   *extents,
+ 					 cairo_bool_t *overlap_out)
+ {
+@@ -2261,6 +2284,7 @@ _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
+ 	    *overlap_out = FALSE;
+ 	return _cairo_scaled_font_single_glyph_device_extents (scaled_font,
+ 							       glyphs,
++							       subpixel,
+ 							       extents);
+     }
+ 
+@@ -2270,7 +2294,7 @@ _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
+ 
+     for (i = 0; i < num_glyphs; i++) {
+ 	cairo_scaled_glyph_t	*scaled_glyph;
+-	cairo_fixed_t x, y, x1, y1, x2, y2;
++	cairo_fixed_t lo, hi, x1, y1, x2, y2;
+ 	int cache_index = glyphs[i].index % ARRAY_LENGTH (glyph_cache);
+ 
+ 	scaled_glyph = glyph_cache[cache_index];
+@@ -2288,19 +2312,17 @@ _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
+ 	    glyph_cache[cache_index] = scaled_glyph;
+ 	}
+ 
+-	if (round_glyph_positions == CAIRO_ROUND_GLYPH_POS_ON)
+-	    x = _cairo_fixed_from_int (_cairo_lround (glyphs[i].x));
+-	else
+-	    x = _cairo_fixed_from_double (glyphs[i].x);
+-	x1 = x + scaled_glyph->bbox.p1.x;
+-	x2 = x + scaled_glyph->bbox.p2.x;
+-
+-	if (round_glyph_positions == CAIRO_ROUND_GLYPH_POS_ON)
+-	    y = _cairo_fixed_from_int (_cairo_lround (glyphs[i].y));
+-	else
+-	    y = _cairo_fixed_from_double (glyphs[i].y);
+-	y1 = y + scaled_glyph->bbox.p1.y;
+-	y2 = y + scaled_glyph->bbox.p2.y;
++	_cairo_scaled_glyph_position_range (glyphs[i].x,
++					    round_glyph_positions == CAIRO_ROUND_GLYPH_POS_ON,
++					    subpixel, &lo, &hi);
++	x1 = lo + scaled_glyph->bbox.p1.x;
++	x2 = hi + scaled_glyph->bbox.p2.x;
++
++	_cairo_scaled_glyph_position_range (glyphs[i].y,
++					    round_glyph_positions == CAIRO_ROUND_GLYPH_POS_ON,
++					    subpixel, &lo, &hi);
++	y1 = lo + scaled_glyph->bbox.p1.y;
++	y2 = hi + scaled_glyph->bbox.p2.y;
+ 
+ 	if (overlap == FALSE)
+ 	    overlap = _range_contains_glyph (&box, x1, y1, x2, y2);
+diff --git a/src/cairoint.h b/src/cairoint.h
+index be1a4ba2afe5165eed726e9827f72e41078b15a3..9d2134cf3580921738120863825a793f4c84bc58 100644
+--- a/src/cairoint.h
++++ b/src/cairoint.h
+@@ -1242,6 +1242,7 @@ cairo_private cairo_status_t
+ _cairo_scaled_font_glyph_device_extents (cairo_scaled_font_t	 *scaled_font,
+ 					 const cairo_glyph_t	 *glyphs,
+ 					 int                      num_glyphs,
++					 cairo_bool_t		  subpixel,
+ 					 cairo_rectangle_int_t   *extents,
+ 					 cairo_bool_t		 *overlap);
+ 
+diff --git a/test/glyph-subpixel-extents.c b/test/glyph-subpixel-extents.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d949c5076259ee03659e85ff1bcdf7dd97172ee
+--- /dev/null
++++ b/test/glyph-subpixel-extents.c
+@@ -0,0 +1,194 @@
++/*
++ * Copyright © 2026 Behdad Esfahbod
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the "Software"),
++ * to deal in the Software without restriction, including without limitation
++ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
++ * and/or sell copies of the Software, and to permit persons to whom the
++ * Software is furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included
++ * in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
++ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
++ * OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
++ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
++ * OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++#include "cairo-test.h"
++
++#define SIZE 48
++
++/* A user font isolates positioning from FreeType's hint-metrics handling.
++ * https://gitlab.freedesktop.org/cairo/cairo/-/issues/990
++ */
++static cairo_status_t
++render_glyph (cairo_scaled_font_t *font,
++	      unsigned long index,
++	      cairo_t *cr,
++	      cairo_text_extents_t *extents)
++{
++    cairo_rectangle (cr, 0, -1, 1, 1);
++    cairo_fill (cr);
++    extents->x_bearing = 0;
++    extents->y_bearing = -1;
++    extents->width = 1;
++    extents->height = 1;
++    extents->x_advance = 1;
++    return CAIRO_STATUS_SUCCESS;
++}
++
++static cairo_status_t
++draw_glyphs (cairo_surface_t *surface,
++	     cairo_font_face_t *face,
++	     cairo_glyph_t *glyphs,
++	     int num_glyphs,
++	     cairo_bool_t clip)
++{
++    cairo_font_options_t *options;
++    cairo_status_t status;
++    cairo_t *cr = cairo_create (surface);
++
++    cairo_set_operator (cr, CAIRO_OPERATOR_SOURCE);
++    cairo_set_source_rgb (cr, 0, 0, 0);
++    cairo_paint (cr);
++    cairo_set_operator (cr, CAIRO_OPERATOR_OVER);
++    cairo_set_source_rgb (cr, 1, 1, 1);
++
++    if (clip) {
++	/* This forces a clip mask without touching the glyphs. */
++	cairo_move_to (cr, 0, 0);
++	cairo_line_to (cr, SIZE, 0);
++	cairo_line_to (cr, SIZE, SIZE);
++	cairo_line_to (cr, 1, SIZE);
++	cairo_close_path (cr);
++	cairo_clip (cr);
++    }
++
++    options = cairo_font_options_create ();
++    cairo_font_options_set_antialias (options, CAIRO_ANTIALIAS_GRAY);
++    cairo_set_font_options (cr, options);
++    cairo_font_options_destroy (options);
++    cairo_set_font_face (cr, face);
++    cairo_set_font_size (cr, 8);
++    cairo_show_glyphs (cr, glyphs, num_glyphs);
++    status = cairo_status (cr);
++    cairo_destroy (cr);
++    return status;
++}
++
++static cairo_test_status_t
++check_target (cairo_test_context_t *ctx,
++	      const cairo_boilerplate_target_t *target,
++	      cairo_font_face_t *face)
++{
++    cairo_surface_t *surface;
++    cairo_test_status_t result = CAIRO_TEST_SUCCESS;
++    void *closure = NULL;
++    int n, i;
++
++    surface = target->create_surface (ctx->test_name, target->content,
++				      SIZE, SIZE, SIZE, SIZE,
++				      CAIRO_BOILERPLATE_MODE_TEST, &closure);
++    if (surface == NULL)
++	return CAIRO_TEST_UNTESTED;
++    if (cairo_surface_status (surface)) {
++	result = cairo_test_status_from_status (ctx, cairo_surface_status (surface));
++	cairo_surface_destroy (surface);
++	return result;
++    }
++
++    for (n = 1; n <= 2 && result == CAIRO_TEST_SUCCESS; n++) {
++	for (i = 0; i < 64; i++) {
++	    cairo_glyph_t glyphs[2];
++	    cairo_surface_t *images[2];
++	    cairo_status_t status;
++	    int clip;
++
++	    glyphs[0].index = 1;
++	    glyphs[0].x = 8 + (i % 8) / 8.;
++	    glyphs[0].y = 24 + (i / 8) / 8.;
++	    glyphs[1] = glyphs[0];
++	    glyphs[1].x += 16;
++
++	    for (clip = 0; clip < 2; clip++) {
++		status = draw_glyphs (surface, face, glyphs, n, clip);
++		if (status)
++		    break;
++		images[clip] = target->get_image_surface (surface, 0, SIZE, SIZE);
++		status = cairo_surface_status (images[clip]);
++		if (status) {
++		    cairo_surface_destroy (images[clip]);
++		    break;
++		}
++	    }
++	    if (status) {
++		if (clip == 1)
++		    cairo_surface_destroy (images[0]);
++		result = cairo_test_status_from_status (ctx, status);
++		break;
++	    }
++
++	    cairo_surface_flush (images[0]);
++	    cairo_surface_flush (images[1]);
++	    if (memcmp (cairo_image_surface_get_data (images[0]),
++			cairo_image_surface_get_data (images[1]),
++			cairo_image_surface_get_stride (images[0]) * SIZE) != 0)
++	    {
++		cairo_test_log (ctx, "%s, content %x, %d glyphs at (%g, %g): clip lost ink\n",
++				target->name, target->content, n,
++				glyphs[0].x, glyphs[0].y);
++		result = CAIRO_TEST_FAILURE;
++	    }
++	    cairo_surface_destroy (images[0]);
++	    cairo_surface_destroy (images[1]);
++	    if (result != CAIRO_TEST_SUCCESS)
++		break;
++	}
++    }
++
++    cairo_surface_destroy (surface);
++    if (target->cleanup)
++	target->cleanup (closure);
++    return result;
++}
++
++static cairo_test_status_t
++preamble (cairo_test_context_t *ctx)
++{
++    cairo_font_face_t *face;
++    cairo_test_status_t result = CAIRO_TEST_UNTESTED;
++    size_t i;
++
++    face = cairo_user_font_face_create ();
++    cairo_user_font_face_set_render_glyph_func (face, render_glyph);
++
++    for (i = 0; i < ctx->num_targets; i++) {
++	const cairo_boilerplate_target_t *target = ctx->targets_to_test[i];
++	cairo_test_status_t status;
++
++	if (strcmp (target->name, "image") && strcmp (target->name, "xlib"))
++	    continue;
++	status = check_target (ctx, target, face);
++	if (status == CAIRO_TEST_UNTESTED)
++	    continue;
++	result = status;
++	if (result != CAIRO_TEST_SUCCESS)
++	    break;
++    }
++
++    cairo_font_face_destroy (face);
++    return result;
++}
++
++CAIRO_TEST (glyph_subpixel_extents,
++	    "Subpixel glyph positioning preserves ink under a clip",
++	    "text, extents, clip", /* keywords */
++	    NULL, /* requirements */
++	    0, 0,
++	    preamble, NULL)
+diff --git a/test/meson.build b/test/meson.build
+index 8d41620f08b4d0a971dcde5803c904baf8ea32fe..7c14b54ee9ca9737cc28b8b2d122d9ca3ac65aba 100644
+--- a/test/meson.build
++++ b/test/meson.build
+@@ -155,6 +155,7 @@ test_sources = [
+   'font-options.c',
+   'glyph-cache-pressure.c',
+   'glyph-path.c',
++  'glyph-subpixel-extents.c',
+   'get-and-set.c',
+   'get-clip.c',
+   'get-group-target.c',

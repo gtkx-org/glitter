@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 12:31:12 +0100
+Subject: [PATCH] gsk: Cover embedded bitmaps in the bounds of text nodes
+
+With hinted font metrics, the bounds of text in a font with embedded
+bitmaps were those of the bitmaps. Renderers draw the outlines at any
+other scale than 1. If the outlines are larger, they were cut off, and
+parts of the old text stayed on the screen when the text changed.
+
+Measure such a font with and without hinted metrics, and make the
+bounds cover the bitmaps and the outlines.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4196
+Packet: gtk-text-node-bitmap-bounds
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gskprivate.c b/gsk/gskprivate.c
+index 0403c2132288112a5f6f56fc995e9fe81d6244aa..d74ec5b51ff74ceed271f80f50a1b8f264eedb44 100644
+--- a/gsk/gskprivate.c
++++ b/gsk/gskprivate.c
+@@ -4,6 +4,7 @@
+ #include "gskprivate.h"
+ 
+ #include <cairo.h>
++#include <hb.h>
+ #include <pango/pangocairo.h>
+ #ifdef HAVE_PANGOFT
+ #include <pango/pangoft2.h>
+@@ -119,6 +120,39 @@ gsk_reload_font (PangoFont            *font,
+   return g_object_ref (last_result);
+ }
+ 
++static gboolean
++font_has_embedded_bitmaps (PangoFont *font)
++{
++  hb_blob_t *blob;
++  gboolean result;
++
++  blob = hb_face_reference_table (hb_font_get_face (pango_font_get_hb_font (font)),
++                                  HB_TAG ('E', 'B', 'L', 'C'));
++  result = hb_blob_get_length (blob) > 0;
++  hb_blob_destroy (blob);
++
++  return result;
++}
++
++static void
++get_unhinted_extents (PangoGlyphString     *glyphs,
++                      PangoFont            *font,
++                      cairo_hint_metrics_t  hint_metrics,
++                      PangoRectangle       *ink_rect)
++{
++  PangoFont *unhinted;
++
++  unhinted = gsk_reload_font (font,
++                              1.0,
++                              hint_metrics,
++                              CAIRO_HINT_STYLE_NONE,
++                              CAIRO_ANTIALIAS_DEFAULT);
++
++  pango_glyph_string_extents (glyphs, unhinted, ink_rect, NULL);
++
++  g_object_unref (unhinted);
++}
++
+ /*< private >
+  * gsk_get_glyph_string_extents:
+  * @glyphs: a `PangoGlyphString`
+@@ -128,24 +162,45 @@ gsk_reload_font (PangoFont            *font,
+  * Compute the ink extents of a glyph string.
+  *
+  * This is like [method@Pango.GlyphString.extents], but it
+- * ignores hinting of the font.
++ * ignores hinting of the font, and covers both the bitmaps
++ * and the outlines of a font with embedded bitmaps.
+  */
+ void
+ gsk_get_glyph_string_extents (PangoGlyphString *glyphs,
+                               PangoFont        *font,
+                               PangoRectangle   *ink_rect)
+ {
+-  PangoFont *unhinted;
++  PangoRectangle bitmap_rect;
++  int x, y;
+ 
+-  unhinted = gsk_reload_font (font,
+-                              1.0,
+-                              CAIRO_HINT_METRICS_DEFAULT,
+-                              CAIRO_HINT_STYLE_NONE,
+-                              CAIRO_ANTIALIAS_DEFAULT);
++  if (!font_has_embedded_bitmaps (font))
++    {
++      get_unhinted_extents (glyphs, font, CAIRO_HINT_METRICS_DEFAULT, ink_rect);
++      return;
++    }
+ 
+-  pango_glyph_string_extents (glyphs, unhinted, ink_rect, NULL);
++  /* Renderers draw the bitmaps at scale 1 and the outlines at other scales.
++   * cairo returns the extents of the outlines if metrics are not hinted,
++   * and of the bitmaps if they are.
++   */
++  get_unhinted_extents (glyphs, font, CAIRO_HINT_METRICS_OFF, ink_rect);
++  get_unhinted_extents (glyphs, font, CAIRO_HINT_METRICS_ON, &bitmap_rect);
+ 
+-  g_object_unref (unhinted);
++  if (bitmap_rect.width == 0 || bitmap_rect.height == 0)
++    return;
++
++  if (ink_rect->width == 0 || ink_rect->height == 0)
++    {
++      *ink_rect = bitmap_rect;
++      return;
++    }
++
++  x = MIN (ink_rect->x, bitmap_rect.x);
++  y = MIN (ink_rect->y, bitmap_rect.y);
++  ink_rect->width = MAX (ink_rect->x + ink_rect->width, bitmap_rect.x + bitmap_rect.width) - x;
++  ink_rect->height = MAX (ink_rect->y + ink_rect->height, bitmap_rect.y + bitmap_rect.height) - y;
++  ink_rect->x = x;
++  ink_rect->y = y;
+ }
+ 
+ /*< private >
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index 7f4c6a2af4cec3a97664fa97fa4eac8b7147427b..29e2ae713577c3735b00793c3363f1271f2dbde1 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -371,6 +371,41 @@ test_text_bounds (void)
+   g_object_unref (fontmap);
+ }
+ 
++/* Renderers draw the bitmap of a glyph at scale 1 and its outline at other scales */
++static void
++test_text_embedded_bitmap (void)
++{
++  /* The outline is 12x14 pixels, the bitmap for 16px is 10x12 */
++  const char *text =
++    "text { font: \"Embedded Bitmap 16px\" url(\"data:font/ttf;base64,"
++    "AAEAAAAMAIAAAwBARUJEVJ4KhgYAAAKkAAAAIUVCTEMsFRl/AAACyAAAAFBPUy8yRO9GPAAAAUgA"
++    "AABgY21hcAAMAMsAAAGwAAAANGdseWYoEzOUAAAB7AAAABhoZWFkMNCwAAAAAMwAAAA2aGhlYQaB"
++    "AwMAAAEEAAAAJGhtdHgDAAAAAAABqAAAAAhsb2NhAAwAAAAAAeQAAAAGbWF4cAAEAAYAAAEoAAAA"
++    "IG5hbWUbpQr1AAACBAAAAHhwb3N0AF8AAAAAAnwAAAAmAAEAAAABAAD/6lShXw889QADBAAAAAAA"
++    "5101xAAAAADnXTXEAAAAAAMAA4AAAAADAAIAAAAAAAAAAQAAA4AAAAAAAwAAAAAAAwAAAQAAAAAA"
++    "AAAAAAAAAAAAAAIAAQAAAAIABAABAAAAAAACAAAAAAAAAAAAAAAAAAAAAAADAwABkAAFAAQAAAAA"
++    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAA/Pz8/AAAAeAB4A4AA"
++    "AAAAA4AAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAADAAAAAAAAAgAAAAMAAAAUAAMAAQAAABQABAAg"
++    "AAAABAAEAAEAAAB4//8AAAB4////iQABAAAAAAAAAAAADAAAAAEAAAAAAwADgAADAAAxESERAwAD"
++    "gPyAAAAABAA2AAEAAAAAAAEADwAAAAEAAAAAAAIABwAPAAMAAQQJAAEAHgAWAAMAAQQJAAIADgA0"
++    "RW1iZWRkZWQgQml0bWFwUmVndWxhcgBFAG0AYgBlAGQAZABlAGQAIABCAGkAdABtAGEAcABSAGUA"
++    "ZwB1AGwAYQByAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAFsAAAACAAAMCgAM"
++    "DP/A/8D/wP/A/8D/wP/A/8D/wP/A/8D/wAAAAAACAAAAAAABAAAAOAAAABgAAAABAAAAAA4ADAAA"
++    "AAAAAAAAAA4ADAAAAAAAAAAAAAABAAEQEAEBAAEAAQAAAAgAAQABAAAABAAAAAAAAAAd"
++    "\"); glyphs: \"x\"; hint-metrics: on; }";
++  GskRenderNode *node;
++  GBytes *bytes;
++  graphene_rect_t bounds;
++
++  bytes = g_bytes_new_static (text, strlen (text));
++  node = gsk_render_node_deserialize (bytes, NULL, NULL);
++  gsk_render_node_get_bounds (node, &bounds);
++  g_assert_true (graphene_rect_contains_rect (&bounds, &GRAPHENE_RECT_INIT (0, -14, 12, 14)));
++
++  gsk_render_node_unref (node);
++  g_bytes_unref (bytes);
++}
++
+ static void
+ test_container_disjoint (void)
+ {
+@@ -878,6 +913,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/rendernode/conic-gradient/interpolation", test_conic_gradient_interpolation);
+   g_test_add_func ("/rendernode/conic-gradient/color-state", test_conic_gradient_color_state);
+   g_test_add_func ("/rendernode/text/bounds", test_text_bounds);
++  g_test_add_func ("/rendernode/text/embedded-bitmap", test_text_embedded_bitmap);
+   g_test_add_func ("/rendernode/container/disjoint", test_container_disjoint);
+   for (gsize i = 0; i < G_N_ELEMENTS (looks_like_tests); i++)
+     g_test_add_data_func (looks_like_tests[i].name, &looks_like_tests[i], test_looks_like);
