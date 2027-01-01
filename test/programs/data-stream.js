@@ -23,20 +23,20 @@ const provideReport = () => {
 /** What arrives until the end of the stream, or null if the stream does not end. */
 const receive = async (source) => {
     const cancellable = new Gio.Cancellable();
-    let received = null;
+    const transfer = { received: null };
     source.read_async([TYPE], GLib.PRIORITY_DEFAULT, cancellable, (_source, result) => {
         const [input] = source.read_finish(result);
         const output = Gio.MemoryOutputStream.new_resizable();
         output.splice_async(input, Gio.OutputStreamSpliceFlags.CLOSE_TARGET, GLib.PRIORITY_DEFAULT, cancellable, (_output, done) => {
             try {
                 output.splice_finish(done);
-                received = new TextDecoder().decode(output.steal_as_bytes().toArray());
+                transfer.received = new TextDecoder().decode(output.steal_as_bytes().toArray());
             } catch {}
         });
     });
-    for (let i = 0; i < 100 && received === null; i++) await wait(10);
+    for (let i = 0; i < 100 && transfer.received === null; i++) await wait(10);
     cancellable.cancel();
-    return received;
+    return transfer.received;
 };
 
 /** Moves the pointer over the screen until it is over a window, and returns where that is. */
@@ -86,10 +86,12 @@ run(async () => {
     let dropped;
     const target = new Gtk.DropTargetAsync({ actions: Gdk.DragAction.COPY, formats: Gdk.ContentFormats.new([TYPE]) });
     target.connect("drop", (_target, drop) => {
-        receive(drop).then((text) => {
-            drop.finish(Gdk.DragAction.COPY);
-            dropped = text;
-        });
+        receive(drop)
+            .then((text) => {
+                drop.finish(Gdk.DragAction.COPY);
+                dropped = text;
+            })
+            .catch(logError);
         return true;
     });
     receiver.child.add_controller(target);
@@ -112,4 +114,5 @@ run(async () => {
     holdButton(false);
     await until(() => dropped !== undefined, "the drop arrives");
     check("a drop", dropped, "report");
+    check("the sender still holds a stream of each transfer", streams.length >= 3, true);
 });
