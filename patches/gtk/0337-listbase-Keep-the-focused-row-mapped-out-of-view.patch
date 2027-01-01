@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:49:32 +0100
+Subject: [PATCH] listbase: Keep the focused row mapped out of view
+
+A row that is scrolled out of view is unmapped, but it keeps the focus.
+GTK gives an unmapped widget no accessible name, so a screen reader was
+silent when the user came back to the window. It also skips the shortcuts
+of an unmapped widget, so the keys of the row did nothing, and Enter
+pressed the default button of the window.
+
+Leave the child with the focus mapped, and map a child that gets the focus
+while it is out of view, as when the window becomes active again.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3770
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4095
+Packet: gtk-list-focus-row-unmapped
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index ef03330c81857469e0a8457eb0b7e5a67299b0b0..ce4f6c6b4ef1935df748bb2db8e60e2723863fa4 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -1502,6 +1502,14 @@ gtk_list_base_set_focus_child (GtkWidget *widget,
+   gboolean pressed;
+   guint pos;
+ 
++  /* A child that is out of view is not mapped, and has no accessible name
++   * and no working shortcuts then */
++  if (child != NULL && !gtk_widget_get_child_visible (child))
++    {
++      gtk_widget_set_child_visible (child, TRUE);
++      gtk_widget_queue_allocate (widget);
++    }
++
+   GTK_WIDGET_CLASS (gtk_list_base_parent_class)->set_focus_child (widget, child);
+ 
+   /* A press moves the focus, but the release has to find the same widget under the pointer */
+@@ -2120,7 +2128,9 @@ gtk_list_base_size_allocate_child (GtkListBase *self,
+       child_allocation.height = width;
+     }
+ 
+-  if (!graphene_rect_intersection (gtk_css_boxes_get_padding_rect (boxes),
++  /* The child with the focus stays mapped, for its accessible name and its shortcuts */
++  if (child != gtk_widget_get_focus_child (GTK_WIDGET (self)) &&
++      !graphene_rect_intersection (gtk_css_boxes_get_padding_rect (boxes),
+                                    &GRAPHENE_RECT_INIT(
+                                      child_allocation.x - GTK_LIST_BASE_CHILD_MAX_OVERDRAW,
+                                      child_allocation.y - GTK_LIST_BASE_CHILD_MAX_OVERDRAW,
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index 1ce5ac6391f714714e2f3430631e024f1a5ab7fe..ae7709defa4e011b48d7ab9c761632df3ae754d2 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -631,6 +631,34 @@ test_multi_selection (gconstpointer type)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++/* Only a mapped widget has an accessible name and gets the keys of its shortcuts */
++static void
++test_scrolled_away (gconstpointer type)
++{
++  Fixture fixture;
++
++  open_view (&fixture, type, create_selection (100, GTK_INVALID_LIST_POSITION), GTK_LIST_TAB_ALL);
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_item (&fixture, "0");
++
++  scroll_to (fixture.view, 80, GTK_LIST_SCROLL_NONE);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  assert_focus_item (&fixture, "0");
++  g_assert_true (gtk_widget_get_mapped (gtk_root_get_focus (GTK_ROOT (fixture.window))));
++  g_assert_false (is_focus_visible (&fixture));
++
++  g_assert_true (gtk_widget_grab_focus (fixture.button));
++  scroll_to (fixture.view, 40, GTK_LIST_SCROLL_NONE);
++  gtk_test_widget_wait_for_draw (fixture.window);
++  g_assert_true (gtk_widget_grab_focus (fixture.view));
++  assert_focus_item (&fixture, "0");
++  g_assert_true (gtk_widget_get_mapped (gtk_root_get_focus (GTK_ROOT (fixture.window))));
++  gtk_test_widget_wait_for_draw (fixture.window);
++  g_assert_true (gtk_widget_get_mapped (gtk_root_get_focus (GTK_ROOT (fixture.window))));
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
+ static gboolean
+ note_direction (GtkWidget        *widget,
+                 GtkDirectionType  direction,
+@@ -1560,6 +1588,7 @@ add_tests (const char *name,
+     { "unselected/tab-all-backward", test_unselected_tab_all_backward },
+     { "last-focused", test_last_focused },
+     { "scroll-to", test_scroll_to },
++    { "scrolled-away", test_scrolled_away },
+     { "scroll-in-items-changed", test_scroll_in_items_changed },
+     { "use-in-items-changed", test_use_in_items_changed },
+     { "select-range", test_select_range },

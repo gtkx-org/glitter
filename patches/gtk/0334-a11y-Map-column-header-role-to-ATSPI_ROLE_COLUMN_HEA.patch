@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Patrick CRESSANT <patrick.cressant@gmail.com>
+Date: Wed, 16 Sep 2026 17:26:36 +0200
+Subject: [PATCH] a11y: Map column header role to ATSPI_ROLE_COLUMN_HEADER
+
+Map column header roles to ATSPI_ROLE_COLUMN_HEADER so assistive
+technologies can identify and reach them.
+
+Add coverage for the role mapping.
+
+Fixes #8354
+
+Signed-off-by: Patrick CRESSANT <patrick.cressant@gmail.com>
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10378>
+
+The test is Glitter's, since the upstream one needs the activate signal
+of another commit.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3494
+Packet: gtk-column-header-role
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8354
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10378
+Applied-Upstream: main, commit:8578f2de938a1408406109a06e2759480379ba7d
+
+diff --git a/gtk/a11y/gtkatspiutils.c b/gtk/a11y/gtkatspiutils.c
+index c5e154731f2b373b560b972daf597d992cab6afe..a1cd541d5cbfc21f41b61c6c5ecb7958d5c99512 100644
+--- a/gtk/a11y/gtkatspiutils.c
++++ b/gtk/a11y/gtkatspiutils.c
+@@ -69,7 +69,7 @@ gtk_accessible_role_to_atspi_role (GtkAccessibleRole role)
+       return ATSPI_ROLE_CHECK_BOX;
+ 
+     case GTK_ACCESSIBLE_ROLE_COLUMN_HEADER:
+-      break;
++      return ATSPI_ROLE_COLUMN_HEADER;
+ 
+     case GTK_ACCESSIBLE_ROLE_COMBO_BOX:
+       return ATSPI_ROLE_COMBO_BOX;
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 6927a9ffa1bd90449f7abf8a86d4f12f31762999..e95f9ac934c602ddf4a51e3c0bc3883cd817834d 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -806,6 +806,45 @@ test_labelled_by (gconstpointer data)
+   g_object_unref (button);
+ }
+ 
++static void
++test_column_header (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *window, *view, *title;
++  GtkColumnViewColumn *column;
++  char *destination, *path;
++  GVariant *reply;
++  guint32 role;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  view = gtk_column_view_new (NULL);
++  column = gtk_column_view_column_new ("Title", NULL);
++  gtk_column_view_append_column (GTK_COLUMN_VIEW (view), column);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  gtk_window_present (GTK_WINDOW (window));
++  title = gtk_widget_get_first_child (gtk_widget_get_first_child (view));
++  get_reference (title, &destination, &path);
++
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Accessible", "GetRole",
++                            g_variant_new ("()"));
++  g_variant_get (reply, "(u)", &role);
++  g_assert_cmpuint (role, ==, ATSPI_ROLE_COLUMN_HEADER);
++  g_variant_unref (reply);
++
++  g_free (destination);
++  g_free (path);
++  g_object_unref (column);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ connect_registry (TestBus   *bus,
+                   GTestDBus *private_bus)
+@@ -911,6 +950,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/link-object", &bus, test_link_object);
+   g_test_add_data_func ("/a11y/atspi/dropped-accessible", &bus, test_dropped_accessible);
+   g_test_add_data_func ("/a11y/atspi/labelled-by", &bus, test_labelled_by);
++  g_test_add_data_func ("/a11y/atspi/column-header", &bus, test_column_header);
+   result = g_test_run ();
+ 
+   g_clear_object (&bus.connection);

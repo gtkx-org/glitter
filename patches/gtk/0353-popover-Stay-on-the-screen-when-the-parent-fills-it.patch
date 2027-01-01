@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:35:07 +0100
+Subject: [PATCH] popover: Stay on the screen when the parent fills it
+
+A popover can flip to the other side of the widget it points to, but it
+could not slide back over it. Next to a widget as high as the screen, it
+opened outside of the screen, or the compositor closed it. The Menu key
+did this to the menu of a GtkPopoverBin and of a selectable GtkLabel in
+a maximized window.
+
+Let it cover a part of a widget that is larger than the popover when it
+fits on neither side.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3814
+Packet: gtk-popover-parent-fills-screen
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkpopover.c b/gtk/gtkpopover.c
+index c26ae0c9de21baa4a1845f8adca3d3c93408a7a4..02b26215334a73ccbb9a0baabdb912d0ccd03288 100644
+--- a/gtk/gtkpopover.c
++++ b/gtk/gtkpopover.c
+@@ -499,7 +499,8 @@ compute_surface_pointing_to (GtkPopover   *popover,
+ }
+ 
+ static GdkPopupLayout *
+-create_popup_layout (GtkPopover *popover)
++create_popup_layout (GtkPopover           *popover,
++                     const GtkRequisition *size)
+ {
+   GtkPopoverPrivate *priv = gtk_popover_get_instance_private (popover);
+   GdkRectangle rect;
+@@ -622,6 +623,14 @@ create_popup_layout (GtkPopover *popover)
+       g_assert_not_reached ();
+     }
+ 
++  /* A widget that fills the screen has no room on either side. Cover a part of
++   * it then, unless it is so small that the popover would hide it.
++   */
++  if ((anchor_hints & GDK_ANCHOR_FLIP_Y) && rect.height > size->height)
++    anchor_hints |= GDK_ANCHOR_SLIDE_Y;
++  if ((anchor_hints & GDK_ANCHOR_FLIP_X) && rect.width > size->width)
++    anchor_hints |= GDK_ANCHOR_SLIDE_X;
++
+   anchor_hints |= GDK_ANCHOR_RESIZE;
+ 
+   layout = gdk_popup_layout_new (&rect, parent_anchor, surface_anchor);
+@@ -645,8 +654,8 @@ present_popup (GtkPopover *popover)
+   GtkRequisition nat;
+   GdkPopupLayout *layout;
+ 
+-  layout = create_popup_layout (popover);
+   gtk_widget_get_preferred_size (GTK_WIDGET (popover), NULL, &nat);
++  layout = create_popup_layout (popover, &nat);
+ 
+   priv->requested_size = nat;
+ 
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 0976ad178a83d9562372a804d0b3bb96e91d0627..fd67b1d0baa0d66fc0b9695036aa7c491c7f1387 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -1007,6 +1007,68 @@ test_grow (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_parent_fills_screen (gconstpointer data)
++{
++  GtkPositionType position = GPOINTER_TO_INT (data);
++  GtkWidget *window, *parent, *popover;
++  GdkPopup *popup;
++  GdkMonitor *monitor;
++  GdkRectangle geometry, visible;
++  gboolean timed_out = FALSE;
++  guint timeout;
++
++  parent = gtk_label_new ("Parent");
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), parent);
++  gtk_window_fullscreen (GTK_WINDOW (window));
++  gtk_window_present (GTK_WINDOW (window));
++
++  timeout = g_timeout_add_once (3000, stop, &timed_out);
++  do
++    {
++      g_main_context_iteration (NULL, TRUE);
++      monitor = gdk_display_get_monitor_at_surface (gtk_widget_get_display (window),
++                                                    gtk_native_get_surface (GTK_NATIVE (window)));
++      if (monitor)
++        gdk_monitor_get_geometry (monitor, &geometry);
++    }
++  while (!timed_out && (!monitor ||
++                        gtk_widget_get_width (parent) != geometry.width ||
++                        gtk_widget_get_height (parent) != geometry.height));
++  g_assert_false (timed_out);
++  g_source_remove (timeout);
++
++  popover = gtk_popover_new ();
++  gtk_popover_set_autohide (GTK_POPOVER (popover), FALSE);
++  gtk_popover_set_child (GTK_POPOVER (popover), gtk_label_new ("Popover"));
++  gtk_popover_set_position (GTK_POPOVER (popover), position);
++  gtk_widget_set_parent (popover, parent);
++  gtk_popover_popup (GTK_POPOVER (popover));
++  timeout = g_timeout_add_once (500, stop, &timed_out);
++  while (!timed_out)
++    g_main_context_iteration (NULL, TRUE);
++
++  g_assert_true (gtk_widget_get_mapped (popover));
++
++  /* All but the shadow is on the screen */
++  popup = GDK_POPUP (gtk_native_get_surface (GTK_NATIVE (popover)));
++  geometry.x = geometry.y = 0;
++  g_assert_true (gdk_rectangle_intersect (&geometry,
++                                          &(GdkRectangle) {
++                                            gdk_popup_get_position_x (popup),
++                                            gdk_popup_get_position_y (popup),
++                                            gdk_surface_get_width (GDK_SURFACE (popup)),
++                                            gdk_surface_get_height (GDK_SURFACE (popup)),
++                                          },
++                                          &visible));
++  g_assert_cmpint (visible.width, >=, gtk_widget_get_width (gtk_popover_get_child (GTK_POPOVER (popover))));
++  g_assert_cmpint (visible.height, >=, gtk_widget_get_height (gtk_popover_get_child (GTK_POPOVER (popover))));
++
++  gtk_widget_unparent (popover);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ set_contains_pointer (GtkWidget *widget,
+                       gboolean   contains_pointer)
+@@ -1397,6 +1459,10 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/popover/grow/entry", GSIZE_TO_POINTER (GTK_TYPE_ENTRY), test_grow);
+   g_test_add_data_func ("/popover/grow/label", GSIZE_TO_POINTER (GTK_TYPE_LABEL), test_grow);
+   g_test_add_data_func ("/popover/grow/list-view", GSIZE_TO_POINTER (GTK_TYPE_LIST_VIEW), test_grow);
++  g_test_add_data_func ("/popover/parent-fills-screen/bottom", GINT_TO_POINTER (GTK_POS_BOTTOM), test_parent_fills_screen);
++  g_test_add_data_func ("/popover/parent-fills-screen/top", GINT_TO_POINTER (GTK_POS_TOP), test_parent_fills_screen);
++  g_test_add_data_func ("/popover/parent-fills-screen/left", GINT_TO_POINTER (GTK_POS_LEFT), test_parent_fills_screen);
++  g_test_add_data_func ("/popover/parent-fills-screen/right", GINT_TO_POINTER (GTK_POS_RIGHT), test_parent_fills_screen);
+   g_test_add_func ("/popover/menu/key-after-motion", test_key_after_motion);
+   g_test_add_data_func ("/popover/menu/leave-nested-submenu/escape", GINT_TO_POINTER (FALSE), test_leave_nested_submenu);
+   g_test_add_data_func ("/popover/menu/leave-nested-submenu/left", GINT_TO_POINTER (TRUE), test_leave_nested_submenu);

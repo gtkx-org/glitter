@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:36:27 +0100
+Subject: [PATCH] a11y: Accept an accessible text without contents
+
+An application could end when an assistive technology read the text of a
+widget whose get_contents returns nothing. The text is empty then, as it
+is for get_contents_at.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4077
+Packet: gtk-a11y-text-without-contents
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkaccessibletext.c b/gtk/gtkaccessibletext.c
+index 6313e0a5ab9857a53870565622146e8d79660d42..7b0732f881290349a897c0506072044f88a59cc3 100644
+--- a/gtk/gtkaccessibletext.c
++++ b/gtk/gtkaccessibletext.c
+@@ -109,9 +109,13 @@ gtk_accessible_text_default_init (GtkAccessibleTextInterface *iface)
+ static GBytes *
+ nul_terminate_contents (GBytes *bytes)
+ {
++  static const char empty[] = {0};
+   const char *data;
+   gsize size;
+ 
++  if (bytes == NULL)
++    return g_bytes_new_static (empty, sizeof empty);
++
+   data = g_bytes_get_data (bytes, &size);
+   if (size == 0 || (size > 0 && data[size - 1] != '\0'))
+     {
+@@ -188,16 +192,12 @@ gtk_accessible_text_get_contents_at (GtkAccessibleText            *self,
+                                      unsigned int                 *start,
+                                      unsigned int                 *end)
+ {
+-  static const char empty[] = {0};
+   GBytes *bytes;
+ 
+   g_return_val_if_fail (GTK_IS_ACCESSIBLE_TEXT (self), NULL);
+ 
+   bytes = GTK_ACCESSIBLE_TEXT_GET_IFACE (self)->get_contents_at (self, offset, granularity, start, end);
+ 
+-  if (bytes == NULL)
+-    return g_bytes_new_static (empty, sizeof empty);
+-
+   return nul_terminate_contents (bytes);
+ }
+ 
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 04e0063195f5e78ebd4d531397cb359eef078895..b98bf4365b56c37b4abd57ce3a96231ce0756f64 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -320,6 +320,47 @@ parts_widget_init (PartsWidget *self)
+ {
+ }
+ 
++typedef GtkWidget NoContentsWidget;
++typedef GtkWidgetClass NoContentsWidgetClass;
++
++static GBytes *
++no_contents_get_contents (GtkAccessibleText *self,
++                          unsigned int       start,
++                          unsigned int       end)
++{
++  return NULL;
++}
++
++static GBytes *
++no_contents_get_contents_at (GtkAccessibleText            *self,
++                             unsigned int                  offset,
++                             GtkAccessibleTextGranularity  granularity,
++                             unsigned int                 *start,
++                             unsigned int                 *end)
++{
++  return NULL;
++}
++
++static void
++no_contents_widget_text_init (GtkAccessibleTextInterface *iface)
++{
++  iface->get_contents = no_contents_get_contents;
++  iface->get_contents_at = no_contents_get_contents_at;
++}
++
++G_DEFINE_TYPE_WITH_CODE (NoContentsWidget, no_contents_widget, GTK_TYPE_WIDGET,
++                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE_TEXT, no_contents_widget_text_init))
++
++static void
++no_contents_widget_class_init (NoContentsWidgetClass *klass)
++{
++}
++
++static void
++no_contents_widget_init (NoContentsWidget *self)
++{
++}
++
+ static void
+ registry_method_call (GDBusConnection       *connection,
+                       const char            *sender,
+@@ -783,6 +824,47 @@ test_missing_link (gconstpointer data)
+   g_object_unref (label);
+ }
+ 
++static void
++test_text_without_contents (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *widget;
++  GVariant *reply;
++  char *destination, *path;
++  const char *text;
++  int character;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  widget = g_object_ref_sink (g_object_new (no_contents_widget_get_type (), NULL));
++  get_reference (widget, &destination, &path);
++
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Text", "GetText",
++                            g_variant_new ("(ii)", 0, -1));
++  g_variant_get (reply, "(&s)", &text);
++  g_assert_cmpstr (text, ==, "");
++  g_variant_unref (reply);
++
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Text", "GetCharacterAtOffset",
++                            g_variant_new ("(i)", 0));
++  g_variant_get (reply, "(i)", &character);
++  g_assert_cmpint (character, ==, 0);
++  g_variant_unref (reply);
++
++  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (widget),
++                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT, 0, 1);
++
++  g_free (destination);
++  g_free (path);
++  g_object_unref (widget);
++}
++
+ /* An application that drops an accessible may give NULL for its context and
+  * its parent while GTK still has it.
+  */
+@@ -1101,6 +1183,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-point", &bus, test_transient_child_at_point);
+   g_test_add_data_func ("/a11y/atspi/link-object", &bus, test_link_object);
+   g_test_add_data_func ("/a11y/atspi/missing-link", &bus, test_missing_link);
++  g_test_add_data_func ("/a11y/atspi/text-without-contents", &bus, test_text_without_contents);
+   g_test_add_data_func ("/a11y/atspi/dropped-accessible", &bus, test_dropped_accessible);
+   g_test_add_data_func ("/a11y/atspi/labelled-by", &bus, test_labelled_by);
+   g_test_add_data_func ("/a11y/atspi/column-header", &bus, test_column_header);

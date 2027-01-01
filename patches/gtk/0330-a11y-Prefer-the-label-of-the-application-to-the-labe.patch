@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:40:00 +0100
+Subject: [PATCH] a11y: Prefer the label of the application to the label of a
+ frame
+
+The child of a frame is labelled by the label of the frame, and this
+relation won over a label of the child. In a frame named "Address", a
+screen reader user did not learn that an entry was for the street.
+
+Use the label when there is one. The AT-SPI relation stays, so that
+Orca says "Address Street".
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3534
+Packet: gtk-frame-child-label
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkatcontext.c b/gtk/gtkatcontext.c
+index 3afe8175f5eb9a2989900e8bede317f5883c8c94..2ffffc8c0b139bbc5e4bf8e44cca2394a27cd193 100644
+--- a/gtk/gtkatcontext.c
++++ b/gtk/gtkatcontext.c
+@@ -45,6 +45,7 @@
+ #include "gtkmenubutton.h"
+ #include "gtkdropdown.h"
+ #include "gtkexpander.h"
++#include "gtkframe.h"
+ #include "gtkcolordialogbutton.h"
+ #include "gtkfontdialogbutton.h"
+ #include "gtkscalebutton.h"
+@@ -1454,6 +1455,27 @@ append_with_space (GString    *str,
+   g_string_append (str, text);
+ }
+ 
++/* Returns the widget that labels an accessible that has a label as well */
++static GtkWidget *
++get_labelling_widget (GtkATContext *self)
++{
++  GtkAccessibleValue *value;
++  GList *list;
++
++  if (!gtk_accessible_attribute_set_contains (self->properties, GTK_ACCESSIBLE_PROPERTY_LABEL))
++    return NULL;
++
++  value = gtk_accessible_attribute_set_get_value (self->properties, GTK_ACCESSIBLE_PROPERTY_LABEL);
++  if (gtk_string_accessible_value_get (value)[0] == '\0')
++    return NULL;
++
++  value = gtk_accessible_attribute_set_get_value (self->relations, GTK_ACCESSIBLE_RELATION_LABELLED_BY);
++  list = gtk_reference_list_accessible_value_get (value);
++
++  /* A relation to more than one widget is not a default one */
++  return list != NULL && list->next == NULL && GTK_IS_WIDGET (list->data) ? GTK_WIDGET (list->data) : NULL;
++}
++
+ /*< private >
+  * gtk_at_context_prefers_label:
+  * @self: a `GtkATContext`
+@@ -1470,8 +1492,7 @@ append_with_space (GString    *str,
+ gboolean
+ gtk_at_context_prefers_label (GtkATContext *self)
+ {
+-  GtkAccessibleValue *value;
+-  GList *list;
++  GtkWidget *label;
+ 
+   if (!GTK_IS_BUTTON (self->accessible) &&
+       !GTK_IS_DROP_DOWN (self->accessible) &&
+@@ -1479,21 +1500,28 @@ gtk_at_context_prefers_label (GtkATContext *self)
+       !GTK_IS_TREE_EXPANDER (self->accessible))
+     return FALSE;
+ 
+-  if (!gtk_accessible_attribute_set_contains (self->properties, GTK_ACCESSIBLE_PROPERTY_LABEL))
+-    return FALSE;
++  label = get_labelling_widget (self);
+ 
+-  value = gtk_accessible_attribute_set_get_value (self->properties, GTK_ACCESSIBLE_PROPERTY_LABEL);
+-  if (gtk_string_accessible_value_get (value)[0] == '\0')
++  return label != NULL && gtk_widget_is_ancestor (label, GTK_WIDGET (self->accessible));
++}
++
++/* The child of a GtkFrame is labelled by the label of the frame, which
++ * says what it belongs to. Its own label is its name.
++ */
++static gboolean
++prefers_label_to_frame (GtkATContext *self)
++{
++  GtkWidget *label, *parent;
++
++  if (!GTK_IS_WIDGET (self->accessible))
+     return FALSE;
+ 
+-  value = gtk_accessible_attribute_set_get_value (self->relations, GTK_ACCESSIBLE_RELATION_LABELLED_BY);
+-  list = gtk_reference_list_accessible_value_get (value);
++  label = get_labelling_widget (self);
++  parent = gtk_widget_get_parent (GTK_WIDGET (self->accessible));
+ 
+-  /* A relation to more than one widget is not a default one */
+-  return list != NULL &&
+-         list->next == NULL &&
+-         GTK_IS_WIDGET (list->data) &&
+-         gtk_widget_is_ancestor (GTK_WIDGET (list->data), GTK_WIDGET (self->accessible));
++  return label != NULL &&
++         GTK_IS_FRAME (parent) &&
++         label == gtk_frame_get_label_widget (GTK_FRAME (parent));
+ }
+ 
+ /* Returns the text as the entry displays it */
+@@ -1543,7 +1571,8 @@ gtk_at_context_get_text_accumulate (GtkATContext          *self,
+     {
+       /* Step 2.B */
+       if (!is_ref && gtk_accessible_attribute_set_contains (self->relations, relation) &&
+-          !(relation == GTK_ACCESSIBLE_RELATION_LABELLED_BY && gtk_at_context_prefers_label (self)))
++          !(relation == GTK_ACCESSIBLE_RELATION_LABELLED_BY &&
++            (gtk_at_context_prefers_label (self) || prefers_label_to_frame (self))))
+         {
+           value = gtk_accessible_attribute_set_get_value (self->relations, relation);
+ 
+diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
+index c7701e60b99ee910f35efcf511ac5263da600e95..dd2947ff6e17f1c2908590706408edf282f8fc00 100644
+--- a/testsuite/a11y/names.c
++++ b/testsuite/a11y/names.c
+@@ -679,6 +679,35 @@ test_name_expander (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_name_frame_child (void)
++{
++  GtkWidget *window, *frame, *entry;
++  char *name;
++
++  entry = gtk_entry_new ();
++  frame = gtk_frame_new ("frame");
++  gtk_frame_set_child (GTK_FRAME (frame), entry);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), frame);
++  gtk_window_present (GTK_WINDOW (window));
++
++  name = get_name (entry);
++  g_assert_cmpstr (name, ==, "frame");
++  g_free (name);
++
++  gtk_accessible_update_property (GTK_ACCESSIBLE (entry),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "label",
++                                  -1);
++
++  name = get_name (entry);
++  g_assert_cmpstr (name, ==, "label");
++  g_free (name);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ setup_cell (GtkSignalListItemFactory *factory,
+             GtkListItem              *item)
+@@ -831,6 +860,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/name/button-label", test_name_button_label);
+   g_test_add_func ("/a11y/name/tree-expander-label", test_name_tree_expander_label);
+   g_test_add_func ("/a11y/name/expander", test_name_expander);
++  g_test_add_func ("/a11y/name/frame-child", test_name_frame_child);
+   g_test_add_func ("/a11y/name/columnview-cell", test_name_columnview_cell);
+   g_test_add_func ("/a11y/name/hidden-text", test_name_hidden_text);
+ 

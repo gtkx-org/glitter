@@ -1,0 +1,359 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:38:05 +0100
+Subject: [PATCH] menusectionbox: Keep the focus on an entry that is replaced
+
+A menu model can only change the label of an item by removing it and
+inserting a new one. When the focused entry of an open menu was replaced
+or removed, the window gave the focus to the first entry of the menu, so
+a menu with live values lost its place with every update, and Enter then
+ran another entry.
+
+Remember the position of the entry and focus the one that took its
+place, or the nearest one that can have the focus.
+
+The tracker removed the items of a change from the first to the last.
+Go the other way, so that an entry still has its position from before
+the change when it is removed. Otherwise, the position is lost when an
+application fills the whole menu again.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3833
+Packet: gtk-menu-focused-entry-replaced
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmenusectionbox.c b/gtk/gtkmenusectionbox.c
+index a35e13cfabf1de4b7730132efd6eaa6fd1be2575..567f99e2f5b893ed999715398408585817667537 100644
+--- a/gtk/gtkmenusectionbox.c
++++ b/gtk/gtkmenusectionbox.c
+@@ -47,6 +47,7 @@ struct _GtkMenuSectionBox
+   GtkBox              *item_box;
+   GtkWidget           *separator;
+   guint                separator_sync_idle;
++  int                  focus_position;
+   gboolean             iconic;
+   gboolean             inline_buttons;
+   gboolean             circular;
+@@ -150,6 +151,79 @@ gtk_menu_section_box_sync_separators (GtkMenuSectionBox *box,
+     gtk_box_remove (GTK_BOX (box), box->separator);
+ }
+ 
++static void
++gtk_menu_section_box_get_entries (GtkMenuSectionBox *box,
++                                  GPtrArray         *entries)
++{
++  GtkWidget *child;
++
++  for (child = gtk_widget_get_first_child (GTK_WIDGET (box->item_box));
++       child != NULL;
++       child = gtk_widget_get_next_sibling (child))
++    {
++      if (GTK_IS_MENU_SECTION_BOX (child))
++        gtk_menu_section_box_get_entries (GTK_MENU_SECTION_BOX (child), entries);
++      else
++        g_ptr_array_add (entries, child);
++    }
++}
++
++static void
++gtk_menu_section_box_save_focus (GtkMenuSectionBox *toplevel,
++                                 GtkWidget         *removed)
++{
++  GtkRoot *root = gtk_widget_get_root (removed);
++  GtkWidget *focus = root ? gtk_root_get_focus (root) : NULL;
++  GPtrArray *entries;
++
++  if (focus == NULL || (focus != removed && !gtk_widget_is_ancestor (focus, removed)))
++    return;
++
++  entries = g_ptr_array_new ();
++  gtk_menu_section_box_get_entries (toplevel, entries);
++
++  for (guint i = 0; i < entries->len; i++)
++    {
++      GtkWidget *entry = g_ptr_array_index (entries, i);
++
++      if (focus == entry || gtk_widget_is_ancestor (focus, entry))
++        toplevel->focus_position = i;
++    }
++
++  g_ptr_array_unref (entries);
++}
++
++/* When the entry with the focus is removed or replaced, the one that took
++ * its place gets the focus. Otherwise, the window would focus the first one.
++ */
++static void
++gtk_menu_section_box_restore_focus (GtkMenuSectionBox *toplevel)
++{
++  int position = toplevel->focus_position;
++  GPtrArray *entries;
++  GtkWidget *focus;
++  gboolean focused = FALSE;
++
++  toplevel->focus_position = -1;
++
++  if (position < 0 || !gtk_widget_get_mapped (GTK_WIDGET (toplevel)))
++    return;
++
++  focus = gtk_root_get_focus (gtk_widget_get_root (GTK_WIDGET (toplevel)));
++  if (focus != NULL && gtk_widget_get_root (focus) != NULL)
++    return;
++
++  entries = g_ptr_array_new ();
++  gtk_menu_section_box_get_entries (toplevel, entries);
++
++  for (int i = position; i < (int) entries->len && !focused; i++)
++    focused = gtk_widget_grab_focus (g_ptr_array_index (entries, i));
++  for (int i = MIN (position, (int) entries->len) - 1; i >= 0 && !focused; i--)
++    focused = gtk_widget_grab_focus (g_ptr_array_index (entries, i));
++
++  g_ptr_array_unref (entries);
++}
++
+ static gboolean
+ gtk_menu_section_box_handle_sync_separators (gpointer user_data)
+ {
+@@ -162,6 +236,8 @@ gtk_menu_section_box_handle_sync_separators (gpointer user_data)
+ 
+   box->separator_sync_idle = 0;
+ 
++  gtk_menu_section_box_restore_focus (box);
++
+   return G_SOURCE_REMOVE;
+ }
+ 
+@@ -268,6 +344,8 @@ gtk_menu_section_box_remove_func (int      position,
+   if (submenu != NULL && gtk_widget_is_ancestor (submenu, widget))
+     gtk_popover_menu_close_submenus (GTK_POPOVER_MENU (menu));
+ 
++  gtk_menu_section_box_save_focus (box->toplevel, widget);
++
+   gtk_box_remove (GTK_BOX (box->item_box), widget);
+ 
+   gtk_menu_section_box_schedule_separator_sync (box);
+@@ -534,6 +612,7 @@ gtk_menu_section_box_init (GtkMenuSectionBox *box)
+   gtk_orientable_set_orientation (GTK_ORIENTABLE (box), GTK_ORIENTATION_VERTICAL);
+ 
+   box->toplevel = box;
++  box->focus_position = -1;
+ 
+   item_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+   box->item_box = GTK_BOX (item_box);
+diff --git a/gtk/gtkmenutracker.c b/gtk/gtkmenutracker.c
+index bcaf7b1e5d5a68a4e3226c0ce9fad557eb7d89e6..35649d54479bfcc7322e379d42746f04e73e861b 100644
+--- a/gtk/gtkmenutracker.c
++++ b/gtk/gtkmenutracker.c
+@@ -279,24 +279,24 @@ gtk_menu_tracker_remove_items (GtkMenuTracker  *tracker,
+                                int              offset,
+                                int              n_items)
+ {
+-  int i;
++  GtkMenuTrackerSection *subsection;
++  int n;
+ 
+   g_return_if_fail (change_point != NULL);
+ 
+-  for (i = 0; i < n_items; i++)
+-    {
+-      GtkMenuTrackerSection *subsection;
+-      int n;
++  if (n_items == 0)
++    return;
+ 
+-      subsection = (*change_point)->data;
+-      *change_point = g_slist_delete_link (*change_point, *change_point);
++  subsection = (*change_point)->data;
++  n = gtk_menu_tracker_section_measure (subsection);
+ 
+-      n = gtk_menu_tracker_section_measure (subsection);
+-      gtk_menu_tracker_section_free (subsection);
++  gtk_menu_tracker_remove_items (tracker, &(*change_point)->next, offset + n, n_items - 1);
+ 
+-      while (n--)
+-        (* tracker->remove_func) (offset, tracker->user_data);
+-    }
++  *change_point = g_slist_delete_link (*change_point, *change_point);
++  gtk_menu_tracker_section_free (subsection);
++
++  while (n--)
++    (* tracker->remove_func) (offset + n, tracker->user_data);
+ }
+ 
+ static void
+@@ -442,9 +442,11 @@ gtk_menu_tracker_model_changed (GMenuModel *model,
+       change_point = &(*change_point)->next;
+     }
+ 
+-  /* We remove items in order and add items in reverse order.  This
+-   * means that the offset used for all inserts and removes caused by a
+-   * single change will be the same.
++  /* We remove items in reverse order.  This means that the offset used
++   * for every remove is the position that the item had before the change.
++   *
++   * We also add items in reverse order.  This means that the offset used
++   * for all inserts caused by a single change will be the same.
+    *
+    * This also has a performance advantage: GtkMenuShell stores the
+    * menu items in a linked list.  In the case where we are creating a
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index fd67b1d0baa0d66fc0b9695036aa7c491c7f1387..34bfeeae8b7f1434b6326daf3dcfe779aceae38a 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -1303,6 +1303,123 @@ test_leave_nested_submenu (gconstpointer data)
+   g_object_unref (menu_model);
+ }
+ 
++typedef struct
++{
++  void       (*change)   (GMenu *model,
++                          GMenu *section);
++  const char  *expected;
++} FocusedEntryTest;
++
++static void
++fill_section (GMenu *section)
++{
++  g_menu_append (section, "New second", NULL);
++  g_menu_append (section, "New third", NULL);
++  g_menu_append (section, "New fourth", NULL);
++}
++
++static void
++replace_focused (GMenu *model,
++                 GMenu *section)
++{
++  g_menu_remove (section, 1);
++  g_menu_insert (section, 1, "New third", NULL);
++}
++
++static void
++replace_focused_insensitive (GMenu *model,
++                             GMenu *section)
++{
++  g_menu_remove (section, 1);
++  g_menu_insert (section, 1, "New third", "no.action");
++}
++
++static void
++replace_focused_below_removed (GMenu *model,
++                               GMenu *section)
++{
++  g_menu_remove (model, 0);
++  replace_focused (model, section);
++}
++
++static void
++replace_one_by_one (GMenu *model,
++                    GMenu *section)
++{
++  g_menu_remove (section, 0);
++  g_menu_insert (section, 0, "New second", NULL);
++  replace_focused (model, section);
++  g_menu_remove (section, 2);
++  g_menu_insert (section, 2, "New fourth", NULL);
++}
++
++static void
++refill_focused_section (GMenu *model,
++                        GMenu *section)
++{
++  g_menu_remove_all (section);
++  fill_section (section);
++}
++
++static void
++refill_model (GMenu *model,
++              GMenu *section)
++{
++  GMenu *new_section = g_menu_new ();
++
++  fill_section (new_section);
++  g_menu_remove_all (model);
++  g_menu_append (model, "New first", NULL);
++  g_menu_append_section (model, NULL, G_MENU_MODEL (new_section));
++  g_object_unref (new_section);
++}
++
++static void
++remove_focused (GMenu *model,
++                GMenu *section)
++{
++  g_menu_remove (section, 1);
++}
++
++static void
++remove_focused_last (GMenu *model,
++                     GMenu *section)
++{
++  g_menu_remove (section, 2);
++  g_menu_insert (section, 1, "New third", NULL);
++  g_menu_remove (section, 2);
++}
++
++static void
++test_focused_entry (gconstpointer data)
++{
++  const FocusedEntryTest *test = data;
++  GMenu *model, *section;
++  GtkWidget *popover;
++  GtkRoot *root;
++
++  section = g_menu_new ();
++  g_menu_append (section, "Second", NULL);
++  g_menu_append (section, "Third", NULL);
++  g_menu_append (section, "Fourth", NULL);
++  model = g_menu_new ();
++  g_menu_append (model, "First", NULL);
++  g_menu_append_section (model, NULL, G_MENU_MODEL (section));
++
++  popover = open_menu (model, GTK_POPOVER_MENU_NESTED);
++  root = gtk_widget_get_root (popover);
++  g_assert_true (gtk_widget_grab_focus (find_button (popover, "Third")));
++
++  test->change (model, section);
++  gtk_test_widget_wait_for_draw (GTK_WIDGET (root));
++  g_assert_nonnull (find_button (popover, test->expected));
++  g_assert_true (gtk_root_get_focus (root) == find_button (popover, test->expected));
++
++  close_menu (popover);
++  g_object_unref (section);
++  g_object_unref (model);
++}
++
+ /* The pointer enters the entry again when the submenu closes */
+ static void
+ test_leave_submenu_under_pointer (void)
+@@ -1413,6 +1530,15 @@ test_only_child (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static const FocusedEntryTest focused_entry_replaced = { replace_focused, "New third" };
++static const FocusedEntryTest focused_entry_insensitive = { replace_focused_insensitive, "Fourth" };
++static const FocusedEntryTest focused_entry_below_removed = { replace_focused_below_removed, "New third" };
++static const FocusedEntryTest focused_entry_one_by_one = { replace_one_by_one, "New third" };
++static const FocusedEntryTest focused_entry_section_refilled = { refill_focused_section, "New third" };
++static const FocusedEntryTest focused_entry_model_refilled = { refill_model, "New third" };
++static const FocusedEntryTest focused_entry_removed = { remove_focused, "Fourth" };
++static const FocusedEntryTest focused_entry_removed_last = { remove_focused_last, "New third" };
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -1453,6 +1579,14 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/popover/menu/same-label/main", "main", test_same_label_nested);
+   g_test_add_data_func ("/popover/menu/same-label/none", NULL, test_same_label_nested);
+   g_test_add_func ("/popover/menu/same-label/sections", test_same_label_sections);
++  g_test_add_data_func ("/popover/menu/focused-entry/replaced", &focused_entry_replaced, test_focused_entry);
++  g_test_add_data_func ("/popover/menu/focused-entry/insensitive", &focused_entry_insensitive, test_focused_entry);
++  g_test_add_data_func ("/popover/menu/focused-entry/below-removed", &focused_entry_below_removed, test_focused_entry);
++  g_test_add_data_func ("/popover/menu/focused-entry/one-by-one", &focused_entry_one_by_one, test_focused_entry);
++  g_test_add_data_func ("/popover/menu/focused-entry/section-refilled", &focused_entry_section_refilled, test_focused_entry);
++  g_test_add_data_func ("/popover/menu/focused-entry/model-refilled", &focused_entry_model_refilled, test_focused_entry);
++  g_test_add_data_func ("/popover/menu/focused-entry/removed", &focused_entry_removed, test_focused_entry);
++  g_test_add_data_func ("/popover/menu/focused-entry/removed-last", &focused_entry_removed_last, test_focused_entry);
+   g_test_add_data_func ("/popover/grow/box", GSIZE_TO_POINTER (GTK_TYPE_BOX), test_grow);
+   g_test_add_data_func ("/popover/grow/text", GSIZE_TO_POINTER (GTK_TYPE_TEXT), test_grow);
+   g_test_add_data_func ("/popover/grow/text-view", GSIZE_TO_POINTER (GTK_TYPE_TEXT_VIEW), test_grow);

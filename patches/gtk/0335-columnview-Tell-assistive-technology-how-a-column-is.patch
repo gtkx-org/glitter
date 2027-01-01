@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:44:12 +0100
+Subject: [PATCH] columnview: Tell assistive technology how a column is sorted
+
+The title of a column shows its sort order with an arrow only. The
+accessible property for it was never set, and the AT-SPI backend left it
+out of the attributes, so a screen reader could not say which column
+sorts the table.
+
+Set the property with the arrow, and report it as the attribute "sort".
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4089
+Packet: gtk-column-header-sort
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspicontext.c b/gtk/a11y/gtkatspicontext.c
+index 2146fe41a99412d58fbf920e642eaee965d50cd8..96886397f9efa8b9949413adcfd13ef7d8b167f7 100644
+--- a/gtk/a11y/gtkatspicontext.c
++++ b/gtk/a11y/gtkatspicontext.c
+@@ -577,6 +577,16 @@ handle_accessible_method (GDBusConnection       *connection,
+                                  "placeholder-text", gtk_string_accessible_value_get (value));
+         }
+ 
++      if (gtk_at_context_has_accessible_property (GTK_AT_CONTEXT (self), GTK_ACCESSIBLE_PROPERTY_SORT))
++        {
++          GtkAccessibleValue *value = gtk_at_context_get_accessible_property (GTK_AT_CONTEXT (self),
++                                                                              GTK_ACCESSIBLE_PROPERTY_SORT);
++          char *sort = gtk_accessible_value_to_string (value);
++
++          g_variant_builder_add (&builder, "{ss}", "sort", sort);
++          g_free (sort);
++        }
++
+       if (gtk_at_context_has_accessible_relation (GTK_AT_CONTEXT (self), GTK_ACCESSIBLE_RELATION_COL_INDEX_TEXT))
+         {
+           GtkAccessibleValue *value = gtk_at_context_get_accessible_relation (GTK_AT_CONTEXT (self),
+diff --git a/gtk/gtkcolumnviewtitle.c b/gtk/gtkcolumnviewtitle.c
+index 29bd9ffae866c7d701e7991022e95dfc90cd68ff..b0f297bfb6fe29debd663d1c6b04bdc623f456be 100644
+--- a/gtk/gtkcolumnviewtitle.c
++++ b/gtk/gtkcolumnviewtitle.c
+@@ -328,6 +328,7 @@ gtk_column_view_title_update_sort (GtkColumnViewTitle *self)
+       GtkColumnViewSorter *view_sorter;
+       GtkColumnViewColumn *primary;
+       GtkSortType sort_order;
++      GtkAccessibleSort sort;
+ 
+       view = gtk_column_view_column_get_column_view (self->column);
+       view_sorter = GTK_COLUMN_VIEW_SORTER (gtk_column_view_get_sorter (view));
+@@ -340,14 +341,30 @@ gtk_column_view_title_update_sort (GtkColumnViewTitle *self)
+       gtk_widget_remove_css_class (self->sort, "unsorted");
+ 
+       if (self->column != primary)
+-        gtk_widget_add_css_class (self->sort, "unsorted");
++        {
++          gtk_widget_add_css_class (self->sort, "unsorted");
++          sort = GTK_ACCESSIBLE_SORT_NONE;
++        }
+       else if (sort_order == GTK_SORT_DESCENDING)
+-        gtk_widget_add_css_class (self->sort, "descending");
++        {
++          gtk_widget_add_css_class (self->sort, "descending");
++          sort = GTK_ACCESSIBLE_SORT_DESCENDING;
++        }
+       else
+-        gtk_widget_add_css_class (self->sort, "ascending");
++        {
++          gtk_widget_add_css_class (self->sort, "ascending");
++          sort = GTK_ACCESSIBLE_SORT_ASCENDING;
++        }
++
++      gtk_accessible_update_property (GTK_ACCESSIBLE (self),
++                                      GTK_ACCESSIBLE_PROPERTY_SORT, sort,
++                                      -1);
+     }
+   else
+-    gtk_widget_set_visible (self->sort, FALSE);
++    {
++      gtk_widget_set_visible (self->sort, FALSE);
++      gtk_accessible_reset_property (GTK_ACCESSIBLE (self), GTK_ACCESSIBLE_PROPERTY_SORT);
++    }
+ }
+ 
+ GtkColumnViewColumn *
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index e95f9ac934c602ddf4a51e3c0bc3883cd817834d..58d393bcf4630dbd55758fbe8834cb02a472ec51 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -845,6 +845,93 @@ test_column_header (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static char *
++get_attribute (TestBus    *bus,
++               GtkWidget  *widget,
++               const char *attribute)
++{
++  char *destination, *path, *value = NULL;
++  GVariant *reply, *attributes;
++
++  get_reference (widget, &destination, &path);
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Accessible", "GetAttributes",
++                            g_variant_new ("()"));
++  attributes = g_variant_get_child_value (reply, 0);
++  g_variant_lookup (attributes, attribute, "s", &value);
++
++  g_variant_unref (attributes);
++  g_variant_unref (reply);
++  g_free (destination);
++  g_free (path);
++
++  return value;
++}
++
++static void
++assert_sort (TestBus    *bus,
++             GtkWidget  *title,
++             const char *expected)
++{
++  char *sort = get_attribute (bus, title, "sort");
++
++  g_assert_cmpstr (sort, ==, expected);
++  g_free (sort);
++}
++
++static void
++test_column_header_sort (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *window, *header;
++  GtkColumnView *view;
++  GtkColumnViewColumn *name, *size;
++  GtkWidget *name_title, *size_title;
++  GtkSorter *sorter;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  view = GTK_COLUMN_VIEW (gtk_column_view_new (NULL));
++  name = gtk_column_view_column_new ("Name", NULL);
++  size = gtk_column_view_column_new ("Size", NULL);
++  gtk_column_view_append_column (view, name);
++  gtk_column_view_append_column (view, size);
++  header = gtk_widget_get_first_child (GTK_WIDGET (view));
++  name_title = gtk_widget_get_first_child (header);
++  size_title = gtk_widget_get_last_child (header);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (view));
++  gtk_window_present (GTK_WINDOW (window));
++
++  assert_sort (bus, name_title, NULL);
++
++  sorter = GTK_SORTER (gtk_string_sorter_new (NULL));
++  gtk_column_view_column_set_sorter (name, sorter);
++  gtk_column_view_column_set_sorter (size, sorter);
++  g_object_unref (sorter);
++  assert_sort (bus, name_title, "none");
++
++  gtk_column_view_sort_by_column (view, name, GTK_SORT_ASCENDING);
++  assert_sort (bus, name_title, "ascending");
++  assert_sort (bus, size_title, "none");
++
++  gtk_column_view_sort_by_column (view, size, GTK_SORT_DESCENDING);
++  assert_sort (bus, name_title, "none");
++  assert_sort (bus, size_title, "descending");
++
++  gtk_column_view_column_set_sorter (size, NULL);
++  assert_sort (bus, size_title, NULL);
++
++  g_object_unref (name);
++  g_object_unref (size);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ connect_registry (TestBus   *bus,
+                   GTestDBus *private_bus)
+@@ -951,6 +1038,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/dropped-accessible", &bus, test_dropped_accessible);
+   g_test_add_data_func ("/a11y/atspi/labelled-by", &bus, test_labelled_by);
+   g_test_add_data_func ("/a11y/atspi/column-header", &bus, test_column_header);
++  g_test_add_data_func ("/a11y/atspi/column-header-sort", &bus, test_column_header_sort);
+   result = g_test_run ();
+ 
+   g_clear_object (&bus.connection);

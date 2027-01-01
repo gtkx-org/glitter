@@ -1,0 +1,528 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:41:42 +0100
+Subject: [PATCH] label: Report the focus of a link only while the label has it
+
+The link at the cursor was reported as focused in a label without the
+focus, and stayed so when the focus left the label with a click or
+another window. A screen reader read such a link instead of the label,
+and did not say a link that the Tab key reached. Update the state of the
+links whenever the focus or the cursor moves.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3683
+Packet: gtk-label-link-focus
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/7187
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklabel.c b/gtk/gtklabel.c
+index 2b784878fccb1225b977d36e910787a93e90f329..34583997c29a5035f07f758d3f4a96d2dfe1e03e 100644
+--- a/gtk/gtklabel.c
++++ b/gtk/gtklabel.c
+@@ -320,6 +320,7 @@ struct _GtkLabel
+   guint    natural_wrap_mode  : 3;
+   guint    single_line_mode   : 1;
+   guint    in_click           : 1;
++  guint    in_focus_change    : 1;
+   guint    track_links        : 1;
+ 
+   guint    mnemonic_keyval;
+@@ -468,6 +469,10 @@ static void gtk_label_update_active_link  (GtkWidget *widget,
+                                            double     x,
+                                            double     y);
+ static void     gtk_label_setup_mnemonic    (GtkLabel          *self);
++static void gtk_label_update_focused_link    (GtkLabel     *self);
++static void gtk_label_link_ensure_accessible (GtkLabel     *self,
++                                              GtkLabelLink *link,
++                                              gsize         index);
+ 
+ /* For selectable labels: */
+ static void gtk_label_move_cursor        (GtkLabel        *self,
+@@ -1714,6 +1719,8 @@ gtk_label_grab_focus (GtkWidget *widget)
+ {
+   GtkLabel *self = GTK_LABEL (widget);
+   gboolean select_on_focus;
++  gboolean in_focus_change;
++  gboolean grabbed;
+   GtkWidget *prev_focus;
+ 
+   if (self->select_info == NULL)
+@@ -1721,7 +1728,13 @@ gtk_label_grab_focus (GtkWidget *widget)
+ 
+   prev_focus = gtk_root_get_focus (gtk_widget_get_root (widget));
+ 
+-  if (!GTK_WIDGET_CLASS (gtk_label_parent_class)->grab_focus (widget))
++  /* The cursor moves once the label has the focus */
++  in_focus_change = self->in_focus_change;
++  self->in_focus_change = TRUE;
++  grabbed = GTK_WIDGET_CLASS (gtk_label_parent_class)->grab_focus (widget);
++  self->in_focus_change = in_focus_change;
++
++  if (!grabbed)
+     return FALSE;
+ 
+   if (self->select_info->selectable)
+@@ -1756,6 +1769,8 @@ gtk_label_grab_focus (GtkWidget *widget)
+         }
+     }
+ 
++  gtk_label_update_focused_link (self);
++
+   return TRUE;
+ }
+ 
+@@ -1847,14 +1862,64 @@ gtk_label_query_tooltip (GtkWidget  *widget,
+                                                                    tooltip);
+ }
+ 
++/* ATs don't hear about the focus of an unrealized widget */
++static gboolean
++gtk_label_has_reported_focus (GtkLabel *self)
++{
++  return gtk_widget_has_focus (GTK_WIDGET (self)) &&
++         gtk_widget_get_realized (GTK_WIDGET (self));
++}
++
++/* Tell ATs which link has the keyboard focus. It is the link at the cursor,
++ * and only while the label has the focus itself.
++ */
++static void
++gtk_label_update_focused_link (GtkLabel *self)
++{
++  GtkLabelSelectionInfo *info = self->select_info;
++  int focused = -1;
++
++  if (!info || self->in_focus_change)
++    return;
++
++  if (gtk_label_has_reported_focus (self))
++    gtk_label_get_focus_link (self, &focused);
++
++  for (int i = 0; i < info->n_links; i++)
++    {
++      if (i != focused && info->links[i].accessible)
++        gtk_accessible_hyperlink_set_platform_state (info->links[i].accessible,
++                                                     GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED,
++                                                     FALSE);
++    }
++
++  if (focused != -1)
++    {
++      gtk_label_link_ensure_accessible (self, &info->links[focused], focused);
++      gtk_accessible_hyperlink_set_platform_state (info->links[focused].accessible,
++                                                   GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED,
++                                                   TRUE);
++    }
++}
++
+ static void
+-set_link_focus (GtkLabelLink *link,
+-                gboolean      focused)
++gtk_label_map (GtkWidget *widget)
+ {
+-  if (link->accessible)
+-    gtk_accessible_hyperlink_set_platform_state (link->accessible,
+-                                                 GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED,
+-                                                 focused);
++  GTK_WIDGET_CLASS (gtk_label_parent_class)->map (widget);
++
++  /* The label may have had the focus before it was realized */
++  gtk_label_update_focused_link (GTK_LABEL (widget));
++}
++
++static void
++gtk_label_notify (GObject    *object,
++                  GParamSpec *pspec)
++{
++  if (pspec->name == I_("has-focus"))
++    gtk_label_update_focused_link (GTK_LABEL (object));
++
++  if (G_OBJECT_CLASS (gtk_label_parent_class)->notify)
++    G_OBJECT_CLASS (gtk_label_parent_class)->notify (object, pspec);
+ }
+ 
+ static gboolean
+@@ -1876,14 +1941,16 @@ gtk_label_focus (GtkWidget        *widget,
+ 
+   if (!gtk_widget_is_focus (widget))
+     {
++      self->in_focus_change = TRUE;
+       gtk_widget_grab_focus (widget);
++      self->in_focus_change = FALSE;
++
+       if (info)
+         {
+           focus_link = gtk_label_get_focus_link (self, NULL);
+           if (focus_link && direction == GTK_DIR_TAB_BACKWARD)
+             {
+               int i;
+-              set_link_focus (focus_link, TRUE);
+               for (i = info->n_links - 1; i >= 0; i--)
+                 {
+                   focus_link = &info->links[i];
+@@ -1896,6 +1963,8 @@ gtk_label_focus (GtkWidget        *widget,
+                 }
+             }
+ 
++          gtk_label_update_focused_link (self);
++
+           return TRUE;
+         }
+ 
+@@ -1912,10 +1981,6 @@ gtk_label_focus (GtkWidget        *widget,
+       if (info->selection_anchor != info->selection_end)
+         goto out;
+ 
+-      focus_link = gtk_label_get_focus_link (self, NULL);
+-      if (focus_link)
+-        set_link_focus (focus_link, FALSE);
+-
+       index = info->selection_anchor;
+ 
+       if (direction == GTK_DIR_TAB_FORWARD)
+@@ -1927,7 +1992,6 @@ gtk_label_focus (GtkWidget        *widget,
+ 
+               if (link->start > index)
+                 {
+-                  set_link_focus (link, TRUE);
+                   if (!range_is_in_ellipsis (self, link->start, link->end))
+                     {
+                       gtk_label_select_region_index (self, link->start, link->start);
+@@ -1945,7 +2009,6 @@ gtk_label_focus (GtkWidget        *widget,
+ 
+               if (link->end < index)
+                 {
+-                  set_link_focus (link, TRUE);
+                   if (!range_is_in_ellipsis (self, link->start, link->end))
+                     {
+                       gtk_label_select_region_index (self, link->start, link->start);
+@@ -1970,8 +2033,6 @@ gtk_label_focus (GtkWidget        *widget,
+       if (!focus_link)
+         goto out;
+ 
+-      set_link_focus (focus_link, FALSE);
+-
+       switch (direction)
+         {
+         case GTK_DIR_TAB_FORWARD:
+@@ -2023,9 +2084,9 @@ gtk_label_focus (GtkWidget        *widget,
+       if (new_index != -1 && new_index < info->n_links)
+         {
+           focus_link = &info->links[new_index];
+-          set_link_focus (focus_link, TRUE);
+           info->selection_anchor = focus_link->start;
+           info->selection_end = focus_link->start;
++          gtk_label_update_focused_link (self);
+           gtk_widget_queue_draw (widget);
+ 
+           return TRUE;
+@@ -2324,12 +2385,14 @@ gtk_label_class_init (GtkLabelClass *class)
+   gobject_class->get_property = gtk_label_get_property;
+   gobject_class->finalize = gtk_label_finalize;
+   gobject_class->dispose = gtk_label_dispose;
++  gobject_class->notify = gtk_label_notify;
+ 
+   widget_class->size_allocate = gtk_label_size_allocate;
+   widget_class->state_flags_changed = gtk_label_state_flags_changed;
+   widget_class->css_changed = gtk_label_css_changed;
+   widget_class->query_tooltip = gtk_label_query_tooltip;
+   widget_class->snapshot = gtk_label_snapshot;
++  widget_class->map = gtk_label_map;
+   widget_class->unrealize = gtk_label_unrealize;
+   widget_class->root = gtk_label_root;
+   widget_class->unroot = gtk_label_unroot;
+@@ -5067,6 +5130,7 @@ gtk_label_content_detach (GdkContentProvider *provider,
+     return;
+ 
+   self->select_info->selection_anchor = self->select_info->selection_end;
++  gtk_label_update_focused_link (self);
+ 
+   gtk_widget_queue_draw (GTK_WIDGET (self));
+ }
+@@ -5355,6 +5419,7 @@ gtk_label_select_region_index (GtkLabel *self,
+ 
+       gtk_accessible_text_update_caret_position (GTK_ACCESSIBLE_TEXT (self));
+       gtk_accessible_text_update_selection_bound (GTK_ACCESSIBLE_TEXT (self));
++      gtk_label_update_focused_link (self);
+ 
+       gtk_widget_queue_draw (GTK_WIDGET (self));
+ 
+@@ -6334,7 +6399,8 @@ gtk_label_link_ensure_accessible (GtkLabel     *self,
+                                                    GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSABLE,
+                                                    TRUE);
+ 
+-      if (link == gtk_label_get_focus_link (self, NULL))
++      if (gtk_label_has_reported_focus (self) &&
++          link == gtk_label_get_focus_link (self, NULL))
+         gtk_accessible_hyperlink_set_platform_state (link->accessible,
+                                                      GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED,
+                                                      TRUE);
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 6042b5623f813a5b4130a0d4ca5cbff7cb5d38ce..0b1420449284ae9b85a5d10875376a37a1ba74c7 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -32,8 +32,8 @@
+ #include "gtk/gtkaccessibleprivate.h"
+ #include "gtk/gtkaccessiblehypertextprivate.h"
+ #include "gtk/a11y/gtkatspicontextprivate.h"
+-#include "gtk/a11y/gtkatspirootprivate.h"
+ #include "gtk/a11y/gtkatspiprivate.h"
++#include "gtk/a11y/gtkatspirootprivate.h"
+ 
+ static const char registry_xml[] =
+   "<node>"
+@@ -558,11 +558,11 @@ call_application (TestBus    *bus,
+ }
+ 
+ static void
+-get_reference (GtkWidget  *widget,
+-               char      **destination,
+-               char      **path)
++get_reference (gpointer   accessible,
++               char     **destination,
++               char     **path)
+ {
+-  GtkATContext *context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
++  GtkATContext *context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (accessible));
+   GVariant *reference;
+ 
+   g_assert_true (GTK_IS_AT_SPI_CONTEXT (context));
+@@ -573,6 +573,149 @@ get_reference (GtkWidget  *widget,
+   g_object_unref (context);
+ }
+ 
++/* The state changes and the other events of GTK's objects, as "<name> <change> <value>" */
++static GPtrArray *events;
++static GHashTable *event_sources;
++
++static void
++on_event (GDBusConnection *connection,
++          const char      *sender,
++          const char      *path,
++          const char      *interface,
++          const char      *signal,
++          GVariant        *parameters,
++          gpointer         data)
++{
++  const char *name = g_hash_table_lookup (event_sources, path);
++  const char *detail;
++  int value;
++
++  if (name == NULL)
++    return;
++
++  g_variant_get (parameters, "(&siiva{sv})", &detail, &value, NULL, NULL, NULL);
++  g_ptr_array_add (events, g_strdup_printf ("%s %s %d", name, detail[0] != '\0' ? detail : signal, value));
++}
++
++static void
++stop_events (TestBus *bus,
++             guint    id)
++{
++  g_dbus_connection_signal_unsubscribe (bus->connection, id);
++  g_clear_pointer (&events, g_ptr_array_unref);
++  g_clear_pointer (&event_sources, g_hash_table_unref);
++}
++
++static void
++add_event_source (gpointer    accessible,
++                  const char *name)
++{
++  char *destination, *path;
++
++  get_reference (accessible, &destination, &path);
++  g_hash_table_insert (event_sources, path, (gpointer) name);
++  g_free (destination);
++}
++
++/* Takes the events with @change since the last call. The reply of the
++ * application comes after them.
++ */
++static char *
++take_events (TestBus    *bus,
++             gpointer    accessible,
++             const char *change)
++{
++  GString *taken = g_string_new (NULL);
++  char *destination, *path;
++
++  get_reference (accessible, &destination, &path);
++  g_variant_unref (call_application (bus, destination, path,
++                                     "org.a11y.atspi.Accessible", "GetRole",
++                                     g_variant_new ("()")));
++  g_free (destination);
++  g_free (path);
++
++  for (guint i = 0; i < events->len; i++)
++    {
++      const char *event = g_ptr_array_index (events, i);
++
++      if (strstr (event, change) == NULL)
++        continue;
++
++      if (taken->len > 0)
++        g_string_append (taken, ", ");
++      g_string_append (taken, event);
++    }
++
++  g_ptr_array_set_size (events, 0);
++
++  return g_string_free (taken, FALSE);
++}
++
++/* Reports the events from here on. The reply of the application comes after
++ * those that it has sent before.
++ */
++static guint
++start_events (TestBus  *bus,
++              gpointer  accessible)
++{
++  guint id;
++
++  events = g_ptr_array_new_with_free_func (g_free);
++  event_sources = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++
++  id = g_dbus_connection_signal_subscribe (bus->connection, NULL, "org.a11y.atspi.Event.Object",
++                                           NULL, NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
++                                           on_event, NULL, NULL);
++  g_free (take_events (bus, accessible, ""));
++
++  return id;
++}
++
++#define assert_events(bus, accessible, change, expected) G_STMT_START { \
++  char *taken = take_events (bus, accessible, change); \
++  g_assert_cmpstr (taken, ==, expected); \
++  g_free (taken); \
++} G_STMT_END
++
++static gboolean
++has_state (TestBus        *bus,
++           gpointer        accessible,
++           AtspiStateType  state)
++{
++  GVariant *reply, *states;
++  char *destination, *path;
++  guint32 word;
++
++  get_reference (accessible, &destination, &path);
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Accessible", "GetState",
++                            g_variant_new ("()"));
++  states = g_variant_get_child_value (reply, 0);
++  g_variant_get_child (states, state / 32, "u", &word);
++
++  g_variant_unref (states);
++  g_variant_unref (reply);
++  g_free (destination);
++  g_free (path);
++
++  return (word & (1u << (state % 32))) != 0;
++}
++
++/* Without a keyboard, no window gets the keyboard focus */
++static gboolean
++present_active (GtkWidget *window)
++{
++  gint64 end = g_get_monotonic_time () + 2 * G_TIME_SPAN_SECOND;
++
++  gtk_window_present (GTK_WINDOW (window));
++  while (!gtk_window_is_active (GTK_WINDOW (window)) && g_get_monotonic_time () < end)
++    if (!g_main_context_iteration (NULL, FALSE))
++      g_usleep (1000);
++
++  return gtk_window_is_active (GTK_WINDOW (window));
++}
++
+ static void
+ test_no_accessible_parent (gconstpointer data)
+ {
+@@ -922,6 +1065,78 @@ test_text_without_contents (gconstpointer data)
+   g_object_unref (widget);
+ }
+ 
++/* A link has the focus while it is at the cursor of a label with the focus */
++static void
++test_link_focus (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *window, *box, *before, *label, *after;
++  GtkAccessibleHyperlink *first, *second;
++  guint id;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  window = gtk_window_new ();
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  before = gtk_button_new_with_label ("Before");
++  label = gtk_label_new (NULL);
++  gtk_label_set_markup (GTK_LABEL (label),
++                        "<a href=\"https://www.gtk.org\">GTK</a> and <a href=\"https://www.gnome.org\">GNOME</a>");
++  after = gtk_button_new_with_label ("After");
++  gtk_box_append (GTK_BOX (box), before);
++  gtk_box_append (GTK_BOX (box), label);
++  gtk_box_append (GTK_BOX (box), after);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++
++  if (!present_active (window))
++    {
++      g_test_skip ("No window gets the keyboard focus");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  gtk_widget_grab_focus (before);
++
++  first = gtk_accessible_hypertext_get_link (GTK_ACCESSIBLE_HYPERTEXT (label), 0);
++  second = gtk_accessible_hypertext_get_link (GTK_ACCESSIBLE_HYPERTEXT (label), 1);
++  g_assert_false (has_state (bus, first, ATSPI_STATE_FOCUSED));
++  g_assert_false (has_state (bus, second, ATSPI_STATE_FOCUSED));
++
++  id = start_events (bus, window);
++  add_event_source (before, "before");
++  add_event_source (label, "label");
++  add_event_source (first, "first");
++  add_event_source (second, "second");
++  add_event_source (after, "after");
++
++  gtk_widget_child_focus (window, GTK_DIR_TAB_FORWARD);
++  assert_events (bus, label, "focused", "before focused 0, label focused 1, first focused 1");
++  g_assert_true (has_state (bus, first, ATSPI_STATE_FOCUSED));
++
++  gtk_widget_child_focus (window, GTK_DIR_TAB_FORWARD);
++  assert_events (bus, label, "focused", "first focused 0, second focused 1");
++  g_assert_false (has_state (bus, first, ATSPI_STATE_FOCUSED));
++  g_assert_true (has_state (bus, second, ATSPI_STATE_FOCUSED));
++
++  gtk_widget_child_focus (window, GTK_DIR_TAB_FORWARD);
++  assert_events (bus, label, "focused", "label focused 0, second focused 0, after focused 1");
++  g_assert_false (has_state (bus, second, ATSPI_STATE_FOCUSED));
++
++  gtk_widget_child_focus (window, GTK_DIR_TAB_BACKWARD);
++  assert_events (bus, label, "focused", "after focused 0, label focused 1, second focused 1");
++
++  gtk_widget_grab_focus (before);
++  assert_events (bus, label, "focused", "label focused 0, second focused 0, before focused 1");
++  g_assert_false (has_state (bus, second, ATSPI_STATE_FOCUSED));
++
++  stop_events (bus, id);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ /* No assistive technology has read the link, or the widget that it is in */
+ static void
+ test_link_reference (gconstpointer data)
+@@ -1392,6 +1607,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-index", &bus, test_transient_child_at_index);
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-point", &bus, test_transient_child_at_point);
+   g_test_add_data_func ("/a11y/atspi/link-object", &bus, test_link_object);
++  g_test_add_data_func ("/a11y/atspi/link-focus", &bus, test_link_focus);
+   g_test_add_data_func ("/a11y/atspi/link-reference", &bus, test_link_reference);
+   g_test_add_data_func ("/a11y/atspi/selected-child", &bus, test_selected_child);
+   g_test_add_data_func ("/a11y/atspi/missing-link", &bus, test_missing_link);

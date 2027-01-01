@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:38:58 +0100
+Subject: [PATCH] modelbutton: Open nested submenus to the left in
+ right-to-left menus
+
+The arrow of an entry with a nested submenu points to the left in a
+right-to-left menu, but the submenu opened on the right.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4114
+Packet: gtk-menu-rtl-nested-submenu
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkmodelbutton.c b/gtk/gtkmodelbutton.c
+index 1c23cbba6faab06b9c8a098033f8156879a89491..fd5f3613798ed92617875b9c2aa07034951f6997 100644
+--- a/gtk/gtkmodelbutton.c
++++ b/gtk/gtkmodelbutton.c
+@@ -471,6 +471,15 @@ gtk_model_button_state_flags_changed (GtkWidget     *widget,
+   GTK_WIDGET_CLASS (gtk_model_button_parent_class)->state_flags_changed (widget, previous_flags);
+ }
+ 
++static void
++update_popover_position (GtkModelButton *button)
++{
++  const gboolean is_ltr = gtk_widget_get_direction (GTK_WIDGET (button)) == GTK_TEXT_DIR_LTR;
++
++  if (button->popover)
++    gtk_popover_set_position (GTK_POPOVER (button->popover), is_ltr ? GTK_POS_RIGHT : GTK_POS_LEFT);
++}
++
+ static void
+ gtk_model_button_direction_changed (GtkWidget        *widget,
+                                     GtkTextDirection  previous_dir)
+@@ -479,6 +488,7 @@ gtk_model_button_direction_changed (GtkWidget        *widget,
+ 
+   gtk_model_button_update_state (button);
+   update_node_ordering (button);
++  update_popover_position (button);
+ 
+   GTK_WIDGET_CLASS (gtk_model_button_parent_class)->direction_changed (widget, previous_dir);
+ }
+@@ -857,7 +867,7 @@ gtk_model_button_set_popover (GtkModelButton *button,
+   if (button->popover)
+     {
+       gtk_widget_set_parent (button->popover, GTK_WIDGET (button));
+-      gtk_popover_set_position (GTK_POPOVER (button->popover), GTK_POS_RIGHT);
++      update_popover_position (button);
+       g_signal_connect_object (button->popover, "show", G_CALLBACK (popover_shown), button, G_CONNECT_DEFAULT);
+       g_signal_connect_object (button->popover, "hide", G_CALLBACK (popover_hidden), button, G_CONNECT_DEFAULT);
+     }
+diff --git a/testsuite/gtk/popovermenu.c b/testsuite/gtk/popovermenu.c
+index 127bd574849e4896b9f24a5502f1b1016f1270ba..0b5f07aca7376cfc5a76f373793078ccb38629ff 100644
+--- a/testsuite/gtk/popovermenu.c
++++ b/testsuite/gtk/popovermenu.c
+@@ -1453,6 +1453,33 @@ test_rtl_submenu (gconstpointer data)
+   gtk_widget_set_default_direction (GTK_TEXT_DIR_LTR);
+ }
+ 
++static void
++test_rtl_nested_position (void)
++{
++  GtkWidget *popover, *nested;
++  GMenu *model;
++
++  model = create_model ();
++  popover = open_menu (model, GTK_POPOVER_MENU_NESTED);
++  g_object_get (find_button (popover, "Open"), "popover", &nested, NULL);
++  g_assert_cmpint (gtk_popover_get_position (GTK_POPOVER (nested)), ==, GTK_POS_RIGHT);
++
++  gtk_widget_set_default_direction (GTK_TEXT_DIR_RTL);
++  g_assert_cmpint (gtk_popover_get_position (GTK_POPOVER (nested)), ==, GTK_POS_LEFT);
++
++  g_object_unref (nested);
++  close_menu (popover);
++
++  popover = open_menu (model, GTK_POPOVER_MENU_NESTED);
++  g_object_get (find_button (popover, "Open"), "popover", &nested, NULL);
++  g_assert_cmpint (gtk_popover_get_position (GTK_POPOVER (nested)), ==, GTK_POS_LEFT);
++
++  g_object_unref (nested);
++  close_menu (popover);
++  g_object_unref (model);
++  gtk_widget_set_default_direction (GTK_TEXT_DIR_LTR);
++}
++
+ static void
+ test_rtl_bar (void)
+ {
+@@ -1668,6 +1695,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/popover/menu/leave-submenu-under-pointer", test_leave_submenu_under_pointer);
+   g_test_add_data_func ("/popover/menu/rtl/sliding", GUINT_TO_POINTER (GTK_POPOVER_MENU_SLIDING), test_rtl_submenu);
+   g_test_add_data_func ("/popover/menu/rtl/nested", GUINT_TO_POINTER (GTK_POPOVER_MENU_NESTED), test_rtl_submenu);
++  g_test_add_func ("/popover/menu/rtl/nested-position", test_rtl_nested_position);
+   g_test_add_func ("/popover/menu-bar/rtl", test_rtl_bar);
+   g_test_add_func ("/popover/menu/selected-after-close", test_selected_after_close);
+   g_test_add_data_func ("/popover/menu/only-item/down", GINT_TO_POINTER (GTK_DIR_DOWN), test_only_item);

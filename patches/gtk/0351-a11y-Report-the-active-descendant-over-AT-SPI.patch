@@ -1,0 +1,213 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:48:21 +0100
+Subject: [PATCH] a11y: Report the active descendant over AT-SPI
+
+The active-descendant relation was stored and never reported, so a screen
+reader did not say the current result of a search entry that keeps the
+focus. Emit ActiveDescendantChanged when the relation changes, and when
+an object that has one gets the focus.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3559
+Packet: gtk-a11y-active-descendant
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspicontext.c b/gtk/a11y/gtkatspicontext.c
+index 2835d85a2c0258626e07795a2bec4c2cc929f3a8..4777fc3525d6b1906be6e613e64d10fd640f060d 100644
+--- a/gtk/a11y/gtkatspicontext.c
++++ b/gtk/a11y/gtkatspicontext.c
+@@ -1020,6 +1020,44 @@ emit_bounds_changed (GtkAtSpiContext *self,
+                                  NULL);
+ }
+ 
++static void
++emit_active_descendant_changed (GtkAtSpiContext *self)
++{
++  GtkATContext *child_context;
++  GtkAccessibleValue *value;
++  GtkAccessible *child;
++
++  if (self->connection == NULL || !gtk_at_spi_root_has_event_listeners (self->root))
++    return;
++
++  if (!gtk_at_context_has_accessible_relation (GTK_AT_CONTEXT (self), GTK_ACCESSIBLE_RELATION_ACTIVE_DESCENDANT))
++    return;
++
++  value = gtk_at_context_get_accessible_relation (GTK_AT_CONTEXT (self), GTK_ACCESSIBLE_RELATION_ACTIVE_DESCENDANT);
++  child = gtk_reference_accessible_value_get (value);
++  if (child == NULL)
++    return;
++
++  child_context = gtk_accessible_get_at_context (child);
++  if (child_context == NULL)
++    return;
++
++  gtk_at_context_realize (child_context);
++
++  g_dbus_connection_emit_signal (self->connection,
++                                 NULL,
++                                 self->context_path,
++                                 "org.a11y.atspi.Event.Object",
++                                 "ActiveDescendantChanged",
++                                 g_variant_new ("(siiva{sv})",
++                                                "", get_index_in_parent (child), 0,
++                                                gtk_at_spi_context_to_ref (GTK_AT_SPI_CONTEXT (child_context)),
++                                                NULL),
++                                 NULL);
++
++  g_object_unref (child_context);
++}
++
+ static void
+ emit_children_changed (GtkAtSpiContext         *self,
+                        GtkAtSpiContext         *child_context,
+@@ -1309,6 +1347,9 @@ gtk_at_spi_context_state_change (GtkATContext                *ctx,
+                              "accessible-help-text",
+                              g_variant_new_string (gtk_string_accessible_value_get (value)));
+     }
++
++  if (changed_relations & GTK_ACCESSIBLE_RELATION_CHANGE_ACTIVE_DESCENDANT)
++    emit_active_descendant_changed (self);
+ }
+ 
+ static void
+@@ -1337,6 +1378,9 @@ gtk_at_spi_context_platform_change (GtkATContext                *ctx,
+       gboolean state = gtk_accessible_get_platform_state (accessible,
+                                                           GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED);
+       emit_state_changed (self, "focused", state);
++
++      if (state)
++        emit_active_descendant_changed (self);
+     }
+ 
+   if (changed_platform & GTK_ACCESSIBLE_PLATFORM_CHANGE_ACTIVE)
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index e05da391354f13db4f4afe08ebabe825d878c903..8bf157880518a35d9d71d17dd2acec63ed2112ef 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -573,7 +573,9 @@ get_reference (gpointer   accessible,
+   g_object_unref (context);
+ }
+ 
+-/* The state changes and the other events of GTK's objects, as "<name> <change> <value>" */
++/* The events of GTK's objects as "<name> <change> <value>", where the value of
++ * an active descendant is its name
++ */
+ static GPtrArray *events;
+ static GHashTable *event_sources;
+ 
+@@ -588,13 +590,24 @@ on_event (GDBusConnection *connection,
+ {
+   const char *name = g_hash_table_lookup (event_sources, path);
+   const char *detail;
++  GVariant *any_data;
+   int value;
+ 
+-  if (name == NULL)
++  if (name == NULL || g_str_equal (signal, "BoundsChanged"))
+     return;
+ 
+-  g_variant_get (parameters, "(&siiva{sv})", &detail, &value, NULL, NULL, NULL);
+-  g_ptr_array_add (events, g_strdup_printf ("%s %s %d", name, detail[0] != '\0' ? detail : signal, value));
++  g_variant_get (parameters, "(&siiva{sv})", &detail, &value, NULL, &any_data, NULL);
++  if (g_str_equal (signal, "ActiveDescendantChanged"))
++    {
++      const char *child;
++
++      g_variant_get (any_data, "(&s&o)", NULL, &child);
++      g_ptr_array_add (events, g_strdup_printf ("%s %s %s", name, signal,
++                                                (char *) g_hash_table_lookup (event_sources, child)));
++    }
++  else
++    g_ptr_array_add (events, g_strdup_printf ("%s %s %d", name, detail[0] != '\0' ? detail : signal, value));
++  g_variant_unref (any_data);
+ }
+ 
+ static void
+@@ -1380,6 +1393,75 @@ test_grab_focus (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_active_descendant (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *window, *box, *entry, *first, *second;
++  guint id;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  window = gtk_window_new ();
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  entry = gtk_search_entry_new ();
++  first = gtk_button_new_with_label ("First");
++  second = gtk_button_new_with_label ("Second");
++  gtk_box_append (GTK_BOX (box), first);
++  gtk_box_append (GTK_BOX (box), second);
++  gtk_box_append (GTK_BOX (box), entry);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++
++  if (!present_active (window))
++    {
++      g_test_skip ("No window gets the keyboard focus");
++      gtk_window_destroy (GTK_WINDOW (window));
++      return;
++    }
++
++  gtk_widget_grab_focus (first);
++
++  id = start_events (bus, window);
++  add_event_source (entry, "entry");
++  add_event_source (first, "first");
++  add_event_source (second, "second");
++
++  gtk_accessible_update_relation (GTK_ACCESSIBLE (entry),
++                                  GTK_ACCESSIBLE_RELATION_ACTIVE_DESCENDANT, first,
++                                  -1);
++  assert_events (bus, entry, "ActiveDescendant", "entry ActiveDescendantChanged first");
++
++  gtk_accessible_update_relation (GTK_ACCESSIBLE (entry),
++                                  GTK_ACCESSIBLE_RELATION_ACTIVE_DESCENDANT, second,
++                                  -1);
++  assert_events (bus, entry, "entry ", "entry ActiveDescendantChanged second");
++
++  gtk_widget_grab_focus (entry);
++  assert_events (bus, entry, "entry ", "entry focused 1, entry ActiveDescendantChanged second");
++
++  gtk_widget_grab_focus (first);
++  assert_events (bus, entry, "entry ", "entry focused 0");
++
++  gtk_box_remove (GTK_BOX (box), second);
++  gtk_widget_grab_focus (entry);
++  assert_events (bus, entry, "entry ", "entry focused 1");
++
++  gtk_accessible_update_relation (GTK_ACCESSIBLE (entry),
++                                  GTK_ACCESSIBLE_RELATION_ACTIVE_DESCENDANT, first,
++                                  -1);
++  assert_events (bus, entry, "entry ", "entry ActiveDescendantChanged first");
++
++  gtk_accessible_reset_relation (GTK_ACCESSIBLE (entry), GTK_ACCESSIBLE_RELATION_ACTIVE_DESCENDANT);
++  assert_events (bus, entry, "entry ", "");
++
++  stop_events (bus, id);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ /* A link has the focus while it is at the cursor of a label with the focus */
+ static void
+ test_link_focus (gconstpointer data)
+@@ -1928,6 +2010,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/hidden-window", &bus, test_hidden_window);
+   g_test_add_data_func ("/a11y/atspi/check-button-action", &bus, test_check_button_action);
+   g_test_add_data_func ("/a11y/atspi/grab-focus", &bus, test_grab_focus);
++  g_test_add_data_func ("/a11y/atspi/active-descendant", &bus, test_active_descendant);
+   g_test_add_data_func ("/a11y/atspi/link-focus", &bus, test_link_focus);
+   g_test_add_data_func ("/a11y/atspi/link-reference", &bus, test_link_reference);
+   g_test_add_data_func ("/a11y/atspi/selected-child", &bus, test_selected_child);

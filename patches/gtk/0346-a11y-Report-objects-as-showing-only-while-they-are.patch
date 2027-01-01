@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:43:27 +0100
+Subject: [PATCH] a11y: Report objects as showing only while they are
+
+Every object had the showing and visible states, also in a closed popover
+or on another page of a stack. A screen reader then took a row that got
+selected in a closed popover for the focus, and said nothing when the
+popover opened and the row took the focus. Use the hidden state, and
+report its changes for all objects instead of only for windows, where the
+value was inverted.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3730
+Packet: gtk-a11y-showing-state
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspicontext.c b/gtk/a11y/gtkatspicontext.c
+index 96886397f9efa8b9949413adcfd13ef7d8b167f7..e7316914e3ae78f0c51e5a985d59e861c28e3c7b 100644
+--- a/gtk/a11y/gtkatspicontext.c
++++ b/gtk/a11y/gtkatspicontext.c
+@@ -148,8 +148,12 @@ collect_states (GtkAtSpiContext    *self,
+ 
+   accessible = gtk_at_context_get_accessible (ctx);
+ 
+-  set_atspi_state (&states, ATSPI_STATE_VISIBLE);
+-  set_atspi_state (&states, ATSPI_STATE_SHOWING);
++  value = gtk_at_context_get_accessible_state (ctx, GTK_ACCESSIBLE_STATE_HIDDEN);
++  if (!gtk_boolean_accessible_value_get (value))
++    {
++      set_atspi_state (&states, ATSPI_STATE_VISIBLE);
++      set_atspi_state (&states, ATSPI_STATE_SHOWING);
++    }
+ 
+   if (gtk_accessible_get_platform_state (accessible, GTK_ACCESSIBLE_PLATFORM_STATE_ACTIVE))
+     set_atspi_state (&states, ATSPI_STATE_ACTIVE);
+@@ -1063,19 +1067,20 @@ gtk_at_spi_context_state_change (GtkATContext                *ctx,
+   if (changed_states & GTK_ACCESSIBLE_STATE_CHANGE_HIDDEN)
+     {
+       GtkAccessibleChildChange change;
++      gboolean hidden;
+ 
+       value = gtk_accessible_attribute_set_get_value (states, GTK_ACCESSIBLE_STATE_HIDDEN);
+-      if (gtk_boolean_accessible_value_get (value))
++      hidden = gtk_boolean_accessible_value_get (value);
++      if (hidden)
+         change = GTK_ACCESSIBLE_CHILD_CHANGE_REMOVED;
+       else
+         change = GTK_ACCESSIBLE_CHILD_CHANGE_ADDED;
+ 
++      emit_state_changed (self, "showing", !hidden);
++      emit_state_changed (self, "visible", !hidden);
++
+       if (GTK_IS_ROOT (accessible))
+-        {
+-          gtk_at_spi_root_child_changed (self->root, change, accessible);
+-          emit_state_changed (self, "showing", gtk_boolean_accessible_value_get (value));
+-          emit_state_changed (self, "visible", gtk_boolean_accessible_value_get (value));
+-        }
++        gtk_at_spi_root_child_changed (self->root, change, accessible);
+       else
+         {
+           GtkAccessible *parent =
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 0c363d43dd52223c844d32d9d3574b3e4496bc94..7fe44449fc8dfea77e3eb1b88e9c7f46a1b9e540 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -1113,6 +1113,53 @@ test_announce (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_showing (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *window, *button, *popover, *label;
++  guint id;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  window = gtk_window_new ();
++  button = gtk_menu_button_new ();
++  popover = gtk_popover_new ();
++  label = gtk_label_new ("Popover");
++  gtk_popover_set_child (GTK_POPOVER (popover), label);
++  gtk_menu_button_set_popover (GTK_MENU_BUTTON (button), popover);
++  gtk_window_set_child (GTK_WINDOW (window), button);
++
++  g_assert_false (has_state (bus, window, ATSPI_STATE_SHOWING));
++  gtk_window_present (GTK_WINDOW (window));
++  g_assert_true (has_state (bus, window, ATSPI_STATE_SHOWING));
++  g_assert_true (has_state (bus, button, ATSPI_STATE_SHOWING));
++  g_assert_false (has_state (bus, label, ATSPI_STATE_SHOWING));
++  g_assert_false (has_state (bus, label, ATSPI_STATE_VISIBLE));
++
++  id = start_events (bus, window);
++  add_event_source (label, "label");
++
++  gtk_menu_button_popup (GTK_MENU_BUTTON (button));
++  WAIT_UNTIL (gtk_widget_get_mapped (label));
++  assert_events (bus, label, "ing ", "label showing 1");
++  g_assert_true (has_state (bus, label, ATSPI_STATE_SHOWING));
++  g_assert_true (has_state (bus, label, ATSPI_STATE_VISIBLE));
++
++  gtk_menu_button_popdown (GTK_MENU_BUTTON (button));
++  WAIT_UNTIL (!gtk_widget_get_mapped (label));
++  assert_events (bus, label, "ing ", "label showing 0");
++  g_assert_false (has_state (bus, label, ATSPI_STATE_SHOWING));
++  g_assert_false (has_state (bus, label, ATSPI_STATE_VISIBLE));
++
++  stop_events (bus, id);
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ /* A link has the focus while it is at the cursor of a label with the focus */
+ static void
+ test_link_focus (gconstpointer data)
+@@ -1656,6 +1703,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-point", &bus, test_transient_child_at_point);
+   g_test_add_data_func ("/a11y/atspi/link-object", &bus, test_link_object);
+   g_test_add_data_func ("/a11y/atspi/announce", &bus, test_announce);
++  g_test_add_data_func ("/a11y/atspi/showing", &bus, test_showing);
+   g_test_add_data_func ("/a11y/atspi/link-focus", &bus, test_link_focus);
+   g_test_add_data_func ("/a11y/atspi/link-reference", &bus, test_link_reference);
+   g_test_add_data_func ("/a11y/atspi/selected-child", &bus, test_selected_child);

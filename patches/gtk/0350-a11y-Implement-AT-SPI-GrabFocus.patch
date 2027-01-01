@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mateo <matedominguez2@gmail.com>
+Date: Thu, 17 Dec 2026 16:35:27 -0300
+Subject: [PATCH] a11y: Implement AT-SPI GrabFocus
+
+It returned a not-supported error. Call gtk_widget_grab_focus() for
+widgets that are mapped, and report whether that succeeded.
+
+Unlike GTK 3, this does not present the toplevel.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10873>
+
+The test is Glitter's.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3550
+Packet: gtk-a11y-grab-focus
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/6583
+Forwarded: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10873
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspicomponent.c b/gtk/a11y/gtkatspicomponent.c
+index de4685a58654c30b732bb5ee3eb8b1347044c9a4..b6ffce02d2d081b9dfc48d0fe241552a3a146797 100644
+--- a/gtk/a11y/gtkatspicomponent.c
++++ b/gtk/a11y/gtkatspicomponent.c
+@@ -196,7 +196,12 @@ component_handle_method (GDBusConnection       *connection,
+     }
+   else if (g_strcmp0 (method_name, "GrabFocus") == 0)
+     {
+-      g_dbus_method_invocation_return_error_literal (invocation, G_DBUS_ERROR, G_DBUS_ERROR_NOT_SUPPORTED, "");
++      gboolean ret = FALSE;
++
++      if (GTK_IS_WIDGET (accessible) && gtk_widget_get_mapped (GTK_WIDGET (accessible)))
++        ret = gtk_widget_grab_focus (GTK_WIDGET (accessible));
++
++      g_dbus_method_invocation_return_value (invocation, g_variant_new ("(b)", ret));
+     }
+   else if (g_strcmp0 (method_name, "GetAlpha") == 0)
+     {
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index f8769ba59c57da4dac420a50f00258392eb13690..e05da391354f13db4f4afe08ebabe825d878c903 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -1324,6 +1324,62 @@ test_check_button_action (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static gboolean
++grab_focus (TestBus   *bus,
++            GtkWidget *widget)
++{
++  GVariant *reply;
++  char *destination, *path;
++  gboolean grabbed;
++
++  get_reference (widget, &destination, &path);
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Component", "GrabFocus",
++                            g_variant_new ("()"));
++  g_variant_get (reply, "(b)", &grabbed);
++  g_variant_unref (reply);
++  g_free (destination);
++  g_free (path);
++
++  return grabbed;
++}
++
++static void
++test_grab_focus (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *window, *box, *first, *second, *label;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  window = gtk_window_new ();
++  box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  first = gtk_button_new_with_label ("First");
++  second = gtk_button_new_with_label ("Second");
++  label = gtk_label_new ("Label");
++  gtk_box_append (GTK_BOX (box), first);
++  gtk_box_append (GTK_BOX (box), second);
++  gtk_box_append (GTK_BOX (box), label);
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++
++  g_assert_true (grab_focus (bus, second));
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == second);
++
++  g_assert_false (grab_focus (bus, label));
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == second);
++
++  gtk_widget_set_visible (first, FALSE);
++  g_assert_false (grab_focus (bus, first));
++  g_assert_true (gtk_window_get_focus (GTK_WINDOW (window)) == second);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ /* A link has the focus while it is at the cursor of a label with the focus */
+ static void
+ test_link_focus (gconstpointer data)
+@@ -1871,6 +1927,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/focus-before-realize", &bus, test_focus_before_realize);
+   g_test_add_data_func ("/a11y/atspi/hidden-window", &bus, test_hidden_window);
+   g_test_add_data_func ("/a11y/atspi/check-button-action", &bus, test_check_button_action);
++  g_test_add_data_func ("/a11y/atspi/grab-focus", &bus, test_grab_focus);
+   g_test_add_data_func ("/a11y/atspi/link-focus", &bus, test_link_focus);
+   g_test_add_data_func ("/a11y/atspi/link-reference", &bus, test_link_reference);
+   g_test_add_data_func ("/a11y/atspi/selected-child", &bus, test_selected_child);

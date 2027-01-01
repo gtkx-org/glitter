@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 04:11:16 +0100
+Subject: [PATCH] componenttransfernode: Draw the child in place with the Cairo
+ renderer
+
+The Cairo renderer drew the child into an image that starts at 0,0,
+whatever the origin of the node was. The image then missed a part of
+the child, and repeated its edge there.
+
+Use a surface for the bounds of the node, as displacement nodes do. It
+also has the scale of the target.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3670
+Packet: gtk-cairo-component-transfer-origin
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gskcomponenttransfernode.c b/gsk/gskcomponenttransfernode.c
+index 214554eba9d644f34b7ea3faa26894e5d73d2ba1..7f9cab9ad4dfec7a37ce3110fb2e8d67a53414a2 100644
+--- a/gsk/gskcomponenttransfernode.c
++++ b/gsk/gskcomponenttransfernode.c
+@@ -68,27 +68,26 @@ gsk_component_transfer_node_draw (GskRenderNode *node,
+ {
+   GskComponentTransferNode *self = (GskComponentTransferNode *) node;
+   int width, height;
+-  cairo_surface_t *surface;
++  cairo_surface_t *surface, *image;
+   cairo_t *cr2;
+   guchar *pixels;
+   gsize stride;
+   guint32 pixel;
+   float r, g, b, a;
+-  cairo_pattern_t *pattern;
+   gboolean cs_equal;
+   GdkColor c, l;
+ 
+-  width = ceil (node->bounds.size.width);
+-  height = ceil (node->bounds.size.height);
+-
+-  surface = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, width, height);
++  surface = gdk_cairo_create_similar_surface (cr, CAIRO_CONTENT_COLOR_ALPHA, &node->bounds);
+ 
+   cr2 = cairo_create (surface);
+   gsk_render_node_draw_full (self->child, cr2, data);
+   cairo_destroy (cr2);
+ 
+-  pixels = cairo_image_surface_get_data (surface);
+-  stride = cairo_image_surface_get_stride (surface);
++  image = cairo_surface_map_to_image (surface, NULL);
++  pixels = cairo_image_surface_get_data (image);
++  width = cairo_image_surface_get_width (image);
++  height = cairo_image_surface_get_height (image);
++  stride = cairo_image_surface_get_stride (image);
+ 
+   cs_equal = gdk_color_state_equal (data->ccs, self->color_state);
+ 
+@@ -150,13 +149,11 @@ gsk_component_transfer_node_draw (GskRenderNode *node,
+         }
+     }
+ 
+-  cairo_surface_mark_dirty (surface);
+-
+-  pattern = cairo_pattern_create_for_surface (surface);
+-  cairo_pattern_set_extend (pattern, CAIRO_EXTEND_PAD);
++  cairo_surface_mark_dirty (image);
++  cairo_surface_unmap_image (surface, image);
+ 
+-  cairo_set_source (cr, pattern);
+-  cairo_pattern_destroy (pattern);
++  cairo_set_source_surface (cr, surface, 0, 0);
++  cairo_pattern_set_extend (cairo_get_source (cr), CAIRO_EXTEND_PAD);
+   cairo_surface_destroy (surface);
+ 
+   gdk_cairo_rect (cr, &node->bounds);
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index f6b255b22b29712cc28b3c8b5192cc37eed9ffad..5002f069c79eb930e04ea05433c025551aa9e973 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -446,10 +446,31 @@ test_looks_like (gconstpointer data)
+   "color { bounds: 60 0 10 20; color: #10f; }" \
+   "color { bounds: 70 0 10 20; color: #0ff; }"
+ 
++/* The bounds of the node don't start at 0,0 */
++#define OFFSET_NODE \
++  "component-transfer {" \
++  "  child: container {" \
++  "    color { bounds: 20 30 20 10; color: #f00; }" \
++  "    color { bounds: 40 30 20 10; color: #0f0; }" \
++  "    color { bounds: 20 40 20 10; color: #00f; }" \
++  "    color { bounds: 40 40 20 10; color: #fff; }" \
++  "  }" \
++  "  red: linear(-1, 1);" \
++  "}"
++
++#define OFFSET_EXPECTED \
++  "color { bounds: 20 30 20 10; color: #000; }" \
++  "color { bounds: 40 30 20 10; color: #ff0; }" \
++  "color { bounds: 20 40 20 10; color: #f0f; }" \
++  "color { bounds: 40 40 20 10; color: #0ff; }"
++
+ static const LooksLikeTest looks_like_tests[] = {
+   { "/rendernode/component-transfer/tables/cairo", gsk_cairo_renderer_new, TABLES_NODE, TABLES_EXPECTED },
+   { "/rendernode/component-transfer/tables/gl", gsk_gl_renderer_new, TABLES_NODE, TABLES_EXPECTED },
+   { "/rendernode/component-transfer/tables/vulkan", gsk_vulkan_renderer_new, TABLES_NODE, TABLES_EXPECTED },
++  { "/rendernode/component-transfer/offset/cairo", gsk_cairo_renderer_new, OFFSET_NODE, OFFSET_EXPECTED },
++  { "/rendernode/component-transfer/offset/gl", gsk_gl_renderer_new, OFFSET_NODE, OFFSET_EXPECTED },
++  { "/rendernode/component-transfer/offset/vulkan", gsk_vulkan_renderer_new, OFFSET_NODE, OFFSET_EXPECTED },
+ };
+ 
+ static void

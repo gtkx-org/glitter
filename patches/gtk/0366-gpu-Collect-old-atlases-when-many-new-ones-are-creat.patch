@@ -1,0 +1,243 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 04:11:16 +0100
+Subject: [PATCH] gpu: Collect old atlases when many new ones are created
+
+The masks of paths are kept for at least 15 seconds after their last
+use. When an application draws new paths in every frame, the atlases
+with the masks take gigabytes in that time.
+
+After every 8 new atlases, collect those with items that were not used
+within 250 milliseconds before the last frame.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3868
+Packet: gtk-gpu-atlas-memory
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gpu/gskgpucache.c b/gsk/gpu/gskgpucache.c
+index 019c4afdb3c00c40e874575bf611240436c840a9..c412889ac101d7b2ba7e728585699e880019590c 100644
+--- a/gsk/gpu/gskgpucache.c
++++ b/gsk/gpu/gskgpucache.c
+@@ -51,6 +51,7 @@ struct _GskGpuCache
+   GHashTable *tile_cache;
+ 
+   GskGpuCachedAtlas *current_atlas;
++  gsize new_atlases; /* since the last gsk_gpu_cache_gc_atlases() */
+ 
+   /* atomic */ gsize dead_textures;
+   /* atomic */ gsize dead_texture_pixels;
+@@ -304,6 +305,7 @@ gsk_gpu_cache_ensure_atlas (GskGpuCache *self,
+     self->current_atlas->remaining_pixels = 0;
+ 
+   self->current_atlas = gsk_gpu_cached_atlas_new (self);
++  self->new_atlases++;
+ }
+ 
+ GskGpuImage *
+@@ -840,6 +842,44 @@ gsk_gpu_cache_gc (GskGpuCache *self,
+   return is_empty;
+ }
+ 
++/*
++ * gsk_gpu_cache_gc_atlases:
++ * @self: a `GskGpuCache`
++ * @cache_timeout: maximum time between the last use of an item and the
++ *   last frame
++ *
++ * Collects atlases and the items on them, but nothing else.
++ *
++ * Counting from the last frame instead of the current time keeps items
++ * that are used in every frame, no matter how long the frames take.
++ **/
++void
++gsk_gpu_cache_gc_atlases (GskGpuCache *self,
++                          gint64       cache_timeout)
++{
++  GskGpuCached *cached, *prev;
++
++  /* Walk from the end for the same reason as gsk_gpu_cache_gc() */
++  for (cached = self->last_cached; cached != NULL; cached = prev)
++    {
++      prev = cached->prev;
++      if ((cached->atlas || cached->class == &GSK_GPU_CACHED_ATLAS_CLASS) &&
++          gsk_gpu_cached_should_collect (cached, cache_timeout, self->timestamp))
++        gsk_gpu_cached_free (cached);
++    }
++
++  self->new_atlases = 0;
++
++  if (GSK_DEBUG_CHECK (CACHE))
++    print_cache_stats (self);
++}
++
++gsize
++gsk_gpu_cache_get_new_atlases (GskGpuCache *self)
++{
++  return self->new_atlases;
++}
++
+ gsize
+ gsk_gpu_cache_get_dead_textures (GskGpuCache *self)
+ {
+diff --git a/gsk/gpu/gskgpucacheprivate.h b/gsk/gpu/gskgpucacheprivate.h
+index f40e9f5a51ee7200970eec05816c4da2cc9df93d..e2e180b4a05274314e9cfd29352765bfb9ebca26 100644
+--- a/gsk/gpu/gskgpucacheprivate.h
++++ b/gsk/gpu/gskgpucacheprivate.h
+@@ -31,6 +31,9 @@ void                    gsk_gpu_cache_set_time                          (GskGpuC
+ gboolean                gsk_gpu_cache_gc                                (GskGpuCache            *self,
+                                                                          gint64                  cache_timeout,
+                                                                          gint64                  timestamp);
++void                    gsk_gpu_cache_gc_atlases                        (GskGpuCache            *self,
++                                                                         gint64                  cache_timeout);
++gsize                   gsk_gpu_cache_get_new_atlases                   (GskGpuCache            *self);
+ gsize                   gsk_gpu_cache_get_dead_textures                 (GskGpuCache            *self);
+ gsize                   gsk_gpu_cache_get_dead_texture_pixels           (GskGpuCache            *self);
+ GskGpuImage *           gsk_gpu_cache_get_atlas_image                   (GskGpuCache            *self);
+diff --git a/gsk/gpu/gskgpudevice.c b/gsk/gpu/gskgpudevice.c
+index 3a9a5e01ab0d75641334c395f3d8ca32ab799be4..f108c590b49a5855a656f0ffef2c833bf5492831 100644
+--- a/gsk/gpu/gskgpudevice.c
++++ b/gsk/gpu/gskgpudevice.c
+@@ -11,6 +11,12 @@
+ 
+ #define CACHE_TIMEOUT 15  /* seconds */
+ 
++/* Paths that change in every frame fill new atlases all the time. After
++ * this many, we don't wait for CACHE_TIMEOUT to collect the old ones.
++ */
++#define MAX_NEW_ATLASES 8
++#define ATLAS_CACHE_TIMEOUT 250  /* milliseconds */
++
+ typedef struct _GskGpuDevicePrivate GskGpuDevicePrivate;
+ 
+ struct _GskGpuDevicePrivate
+@@ -87,6 +93,14 @@ gsk_gpu_device_maybe_gc (GskGpuDevice *self)
+   if (priv->cache == NULL)
+     return;
+ 
++  if (gsk_gpu_cache_get_new_atlases (priv->cache) >= MAX_NEW_ATLASES)
++    {
++      GSK_DEBUG (CACHE, "Pre-frame GC of atlases (%" G_GSIZE_FORMAT " new atlases)",
++                 gsk_gpu_cache_get_new_atlases (priv->cache));
++      gsk_gpu_device_make_current (self);
++      gsk_gpu_cache_gc_atlases (priv->cache, ATLAS_CACHE_TIMEOUT * G_TIME_SPAN_MILLISECOND);
++    }
++
+   dead_textures = gsk_gpu_cache_get_dead_textures (priv->cache);
+   dead_texture_pixels = gsk_gpu_cache_get_dead_texture_pixels (priv->cache);
+ 
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index 64ad01c0a57d8f460424e9f378fbfe2de597ed25..95f91da34816ed4f285aa706a65ab1033024b0a6 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -6,6 +6,7 @@
+ #include "gsk/gsklineargradientnodeprivate.h"
+ #include "gsk/gskradialgradientnodeprivate.h"
+ 
++#include <epoxy/gl.h>
+ #include <gobject/gvaluecollector.h>
+ 
+ static void
+@@ -637,6 +638,92 @@ test_gl_renderer (void)
+ #endif
+ }
+ 
++static guint
++count_gl_textures (GdkGLContext *context)
++{
++  guint count = 0;
++
++  gdk_gl_context_make_current (context);
++  for (guint i = 1; i < 10000; i++)
++    {
++      if (glIsTexture (i))
++        count++;
++    }
++
++  return count;
++}
++
++/* Draws strokes that fill an atlas */
++static void
++draw_new_strokes (GskRenderer *renderer)
++{
++  GtkSnapshot *snapshot;
++  GskRenderNode *node;
++  GskStroke *stroke;
++  GdkTexture *texture;
++
++  snapshot = gtk_snapshot_new ();
++  stroke = gsk_stroke_new (3);
++
++  for (int i = 0; i < 16; i++)
++    {
++      GskPathBuilder *builder;
++      GskPath *path;
++
++      builder = gsk_path_builder_new ();
++      gsk_path_builder_add_rect (builder, &GRAPHENE_RECT_INIT (10, 10, 230, 230));
++      path = gsk_path_builder_free_to_path (builder);
++      gtk_snapshot_append_stroke (snapshot, path, stroke, &(GdkRGBA) { 1, 0, 0, 1 });
++      gsk_path_unref (path);
++    }
++
++  node = gtk_snapshot_free_to_node (snapshot);
++  texture = gsk_renderer_render_texture (renderer, node, NULL);
++
++  g_object_unref (texture);
++  gsk_render_node_unref (node);
++  gsk_stroke_free (stroke);
++}
++
++/* The masks of strokes that are no longer drawn don't pile up */
++static void
++test_gl_stroke_masks (void)
++{
++  GskRenderer *renderer;
++  GdkGLContext *context;
++  GError *error = NULL;
++  guint before;
++
++  renderer = gsk_gl_renderer_new ();
++  if (!gsk_renderer_realize_for_display (renderer, gdk_display_get_default (), &error))
++    {
++      g_test_skip_printf ("GskGLRenderer not available: %s", error->message);
++      g_clear_error (&error);
++      g_object_unref (renderer);
++      return;
++    }
++
++  context = gdk_display_create_gl_context (gdk_display_get_default (), &error);
++  g_assert_no_error (error);
++
++  draw_new_strokes (renderer);
++  before = count_gl_textures (context);
++
++  for (int i = 0; i < 5; i++)
++    {
++      for (int j = 0; j < 10; j++)
++        draw_new_strokes (renderer);
++      g_usleep (300 * G_TIME_SPAN_MILLISECOND);
++    }
++
++  g_assert_cmpuint (count_gl_textures (context), <, before + 30);
++
++  gdk_gl_context_clear_current ();
++  g_object_unref (context);
++  gsk_renderer_unrealize (renderer);
++  g_object_unref (renderer);
++}
++
+ static void
+ test_vulkan_renderer (void)
+ {
+@@ -750,6 +837,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/rendernode/container/disjoint", test_container_disjoint);
+   for (gsize i = 0; i < G_N_ELEMENTS (looks_like_tests); i++)
+     g_test_add_data_func (looks_like_tests[i].name, &looks_like_tests[i], test_looks_like);
++  g_test_add_func ("/renderer/gl-stroke-masks", test_gl_stroke_masks);
+   g_test_add_func ("/renderer/cairo", test_cairo_renderer);
+   g_test_add_func ("/renderer/gl", test_gl_renderer);
+   g_test_add_func ("/renderer/vulkan", test_vulkan_renderer);

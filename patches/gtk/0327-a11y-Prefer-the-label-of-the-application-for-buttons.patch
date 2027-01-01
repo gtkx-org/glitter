@@ -1,0 +1,281 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:37:26 +0100
+Subject: [PATCH] a11y: Prefer the label of the application for buttons
+
+A button with a text or an icon and a text is labelled by this text.
+This relation won over a label that the application had set, so a screen
+reader said "3" for a button that the application had named "Reply, 3
+replies".
+
+Use the label when there is one, as for dropdowns. A relation that the
+application sets still wins over both. Leave the relation that the label
+replaces out of the AT-SPI relations, since Orca says its text before
+the name.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3413
+Packet: gtk-button-label-ignored
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/a11y/gtkatspicontext.c b/gtk/a11y/gtkatspicontext.c
+index faa1b0a91709768f0ffa9b8195f884f6de716d34..2146fe41a99412d58fbf920e642eaee965d50cd8 100644
+--- a/gtk/a11y/gtkatspicontext.c
++++ b/gtk/a11y/gtkatspicontext.c
+@@ -362,6 +362,10 @@ collect_relations (GtkAtSpiContext *self,
+       if (!gtk_at_context_has_accessible_relation (ctx, map[i].r))
+         continue;
+ 
++      /* Screen readers would say the child and the label */
++      if (map[i].r == GTK_ACCESSIBLE_RELATION_LABELLED_BY && gtk_at_context_prefers_label (ctx))
++        continue;
++
+       GVariantBuilder b = G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE ("a(so)"));
+ 
+       value = gtk_at_context_get_accessible_relation (ctx, map[i].r);
+diff --git a/gtk/gtkatcontext.c b/gtk/gtkatcontext.c
+index 95aa0bc6ab92a74736a907b9604a96abcdcc0247..225c2d075266e00881ada6b67b84f2e87fff8a0f 100644
+--- a/gtk/gtkatcontext.c
++++ b/gtk/gtkatcontext.c
+@@ -1452,18 +1452,30 @@ append_with_space (GString    *str,
+   g_string_append (str, text);
+ }
+ 
+-/* GtkDropDown is labelled by the item on its button by default. A label
+- * that is set by the application is preferred to this item, but not to
+- * a relation that is set by the application.
++/*< private >
++ * gtk_at_context_prefers_label:
++ * @self: a `GtkATContext`
++ *
++ * Checks whether the label replaces the labelled-by relation.
++ *
++ * Some widgets are labelled by one of their own children by default, such
++ * as the item on the button of a `GtkDropDown`. A label that is set by the
++ * application is preferred to this child, but not to a relation that is
++ * set by the application.
++ *
++ * Returns: %TRUE if the name comes from the label
+  */
+-static gboolean
++gboolean
+ gtk_at_context_prefers_label (GtkATContext *self)
+ {
+   GtkAccessibleValue *value;
+   GList *list;
+ 
+-  if (!GTK_IS_DROP_DOWN (self->accessible) ||
+-      !gtk_accessible_attribute_set_contains (self->properties, GTK_ACCESSIBLE_PROPERTY_LABEL))
++  if (!GTK_IS_BUTTON (self->accessible) &&
++      !GTK_IS_DROP_DOWN (self->accessible))
++    return FALSE;
++
++  if (!gtk_accessible_attribute_set_contains (self->properties, GTK_ACCESSIBLE_PROPERTY_LABEL))
+     return FALSE;
+ 
+   value = gtk_accessible_attribute_set_get_value (self->properties, GTK_ACCESSIBLE_PROPERTY_LABEL);
+@@ -1473,7 +1485,9 @@ gtk_at_context_prefers_label (GtkATContext *self)
+   value = gtk_accessible_attribute_set_get_value (self->relations, GTK_ACCESSIBLE_RELATION_LABELLED_BY);
+   list = gtk_reference_list_accessible_value_get (value);
+ 
++  /* A relation to more than one widget is not a default one */
+   return list != NULL &&
++         list->next == NULL &&
+          GTK_IS_WIDGET (list->data) &&
+          gtk_widget_is_ancestor (GTK_WIDGET (list->data), GTK_WIDGET (self->accessible));
+ }
+diff --git a/gtk/gtkatcontextprivate.h b/gtk/gtkatcontextprivate.h
+index 2707b2bf438cff36e938522dc2ce63dd795dfdc9..a8cb4716ec1056ba02ba3799bd9edc9c4df1a9a9 100644
+--- a/gtk/gtkatcontextprivate.h
++++ b/gtk/gtkatcontextprivate.h
+@@ -229,4 +229,7 @@ gtk_at_context_update_text_contents (GtkATContext *self,
+ gboolean
+ gtk_at_context_is_nested_button (GtkATContext *self);
+ 
++gboolean
++gtk_at_context_prefers_label (GtkATContext *self);
++
+ G_END_DECLS
+diff --git a/testsuite/a11y/atspi.c b/testsuite/a11y/atspi.c
+index 1ae0e08573e59932a0f4ffd25d42457eef265a99..6927a9ffa1bd90449f7abf8a86d4f12f31762999 100644
+--- a/testsuite/a11y/atspi.c
++++ b/testsuite/a11y/atspi.c
+@@ -33,6 +33,7 @@
+ #include "gtk/gtkaccessiblehypertextprivate.h"
+ #include "gtk/a11y/gtkatspicontextprivate.h"
+ #include "gtk/a11y/gtkatspirootprivate.h"
++#include "gtk/a11y/gtkatspiprivate.h"
+ 
+ static const char registry_xml[] =
+   "<node>"
+@@ -755,6 +756,56 @@ test_dropped_accessible (gconstpointer data)
+   g_object_unref (widget);
+ }
+ 
++static gboolean
++has_labelled_by_relation (TestBus   *bus,
++                          GtkWidget *widget)
++{
++  char *destination, *path;
++  GVariant *reply;
++  GVariantIter *relations;
++  guint32 relation;
++  gboolean found = FALSE;
++
++  get_reference (widget, &destination, &path);
++  reply = call_application (bus, destination, path,
++                            "org.a11y.atspi.Accessible", "GetRelationSet",
++                            g_variant_new ("()"));
++  g_variant_get (reply, "(a(ua(so)))", &relations);
++  while (g_variant_iter_next (relations, "(ua(so))", &relation, NULL))
++    found |= relation == ATSPI_RELATION_LABELLED_BY;
++
++  g_variant_iter_free (relations);
++  g_variant_unref (reply);
++  g_free (destination);
++  g_free (path);
++
++  return found;
++}
++
++/* Orca says the widgets of this relation and the name */
++static void
++test_labelled_by (gconstpointer data)
++{
++  TestBus *bus = (TestBus *) data;
++  GtkWidget *button;
++
++  if (bus->connection == NULL)
++    {
++      g_test_skip ("AT-SPI requires an X11 or Wayland display");
++      return;
++    }
++
++  button = g_object_ref_sink (gtk_button_new_with_label ("text"));
++  g_assert_true (has_labelled_by_relation (bus, button));
++
++  gtk_accessible_update_property (GTK_ACCESSIBLE (button),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "label",
++                                  -1);
++  g_assert_false (has_labelled_by_relation (bus, button));
++
++  g_object_unref (button);
++}
++
+ static void
+ connect_registry (TestBus   *bus,
+                   GTestDBus *private_bus)
+@@ -859,6 +910,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/a11y/atspi/transient-child-at-point", &bus, test_transient_child_at_point);
+   g_test_add_data_func ("/a11y/atspi/link-object", &bus, test_link_object);
+   g_test_add_data_func ("/a11y/atspi/dropped-accessible", &bus, test_dropped_accessible);
++  g_test_add_data_func ("/a11y/atspi/labelled-by", &bus, test_labelled_by);
+   result = g_test_run ();
+ 
+   g_clear_object (&bus.connection);
+diff --git a/testsuite/a11y/names.c b/testsuite/a11y/names.c
+index d4bc282c6470a8aafd0f78c16d6d6a002b78550f..3e9a534ee54f8bece027443495fbe194f4b664c2 100644
+--- a/testsuite/a11y/names.c
++++ b/testsuite/a11y/names.c
+@@ -548,6 +548,91 @@ test_name_dropdown_selected (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++/* Checks that a label of the application replaces the text of a widget,
++ * and that a relation of the application replaces both
++ */
++static void
++check_application_label (GtkWidget  *widget,
++                         const char *text)
++{
++  GtkWidget *window, *box, *label;
++  char *name;
++
++  label = gtk_label_new ("relation");
++  box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_box_append (GTK_BOX (box), label);
++  gtk_box_append (GTK_BOX (box), widget);
++
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++
++  name = get_name (widget);
++  g_assert_cmpstr (name, ==, text);
++  g_free (name);
++
++  gtk_accessible_update_property (GTK_ACCESSIBLE (widget),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "label",
++                                  -1);
++
++  name = get_name (widget);
++  g_assert_cmpstr (name, ==, "label");
++  g_free (name);
++
++  gtk_accessible_reset_property (GTK_ACCESSIBLE (widget), GTK_ACCESSIBLE_PROPERTY_LABEL);
++
++  name = get_name (widget);
++  g_assert_cmpstr (name, ==, text);
++  g_free (name);
++
++  gtk_accessible_update_property (GTK_ACCESSIBLE (widget),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "label",
++                                  -1);
++  gtk_accessible_update_relation (GTK_ACCESSIBLE (widget),
++                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY, label, NULL,
++                                  -1);
++
++  name = get_name (widget);
++  g_assert_cmpstr (name, ==, "relation");
++  g_free (name);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
++static void
++test_name_button_label (void)
++{
++  GtkWidget *window, *box, *button, *label;
++  char *name;
++
++  check_application_label (gtk_button_new_with_label ("text"), "text");
++  check_application_label (gtk_button_new_with_mnemonic ("_text"), "text");
++  check_application_label (gtk_toggle_button_new_with_label ("text"), "text");
++
++  /* A relation of the application can include the text of the button */
++  button = gtk_button_new_with_label ("text");
++  label = gtk_label_new ("relation");
++  gtk_accessible_update_property (GTK_ACCESSIBLE (button),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "label",
++                                  -1);
++  gtk_accessible_update_relation (GTK_ACCESSIBLE (button),
++                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY, gtk_button_get_child (GTK_BUTTON (button)), label, NULL,
++                                  -1);
++
++  box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_box_append (GTK_BOX (box), button);
++  gtk_box_append (GTK_BOX (box), label);
++  window = gtk_window_new ();
++  gtk_window_set_child (GTK_WINDOW (window), box);
++  gtk_window_present (GTK_WINDOW (window));
++
++  name = get_name (button);
++  g_assert_cmpstr (name, ==, "text relation");
++  g_free (name);
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ static void
+ setup_cell (GtkSignalListItemFactory *factory,
+             GtkListItem              *item)
+@@ -697,6 +782,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/a11y/name/labelled-by-title", test_name_labelled_by_title);
+   g_test_add_func ("/a11y/description/described-twice", test_description_described_twice);
+   g_test_add_func ("/a11y/name/dropdown-selected", test_name_dropdown_selected);
++  g_test_add_func ("/a11y/name/button-label", test_name_button_label);
+   g_test_add_func ("/a11y/name/columnview-cell", test_name_columnview_cell);
+   g_test_add_func ("/a11y/name/hidden-text", test_name_hidden_text);
+ 

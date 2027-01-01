@@ -1,0 +1,374 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 04:11:16 +0100
+Subject: [PATCH] path: Find intersections where two segments meet
+
+The crossings of a line with a cubic or with another line were computed
+in single precision. For a crossing at the point where two segments of
+a path meet, the result could be just outside of both segments, so the
+crossing was missed, or just outside of the range from 0 to 1, which
+made an invalid path point.
+
+Compute them in double precision and limit the positions to the
+segment.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3735
+Packet: gtk-path-intersection-joins
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gskcurveintersect.c b/gsk/gskcurveintersect.c
+index 9659148ed4552e2b4103e5827d1b0847b5df9593..b2d55763790bd418999bd871a7f39222fefec766 100644
+--- a/gsk/gskcurveintersect.c
++++ b/gsk/gskcurveintersect.c
+@@ -25,34 +25,12 @@
+ 
+ /* {{{ Utilities */
+ 
+-static inline void
+-get_tangent (const graphene_point_t *p0,
+-             const graphene_point_t *p1,
+-             graphene_vec2_t        *t)
+-{
+-  graphene_vec2_init (t, p1->x - p0->x, p1->y - p0->y);
+-  graphene_vec2_normalize (t, t);
+-}
+-
+ static inline gboolean
+-acceptable (float t)
++acceptable (double t)
+ {
+   return 0 - FLT_EPSILON <= t && t <= 1 + FLT_EPSILON;
+ }
+ 
+-static inline void
+-_sincosf (float  angle,
+-          float *out_s,
+-          float *out_c)
+-{
+-#ifdef HAVE_SINCOSF
+-      sincosf (angle, out_s, out_c);
+-#else
+-      *out_s = sinf (angle);
+-      *out_c = cosf (angle);
+-#endif
+-}
+-
+ static void
+ align_points (const graphene_point_t *p,
+               const graphene_point_t *a,
+@@ -60,13 +38,9 @@ align_points (const graphene_point_t *p,
+               graphene_point_t       *q,
+               int                     n)
+ {
+-  graphene_vec2_t n1;
+-  float angle;
+-  float s, c;
+-
+-  get_tangent (a, b, &n1);
+-  angle = - atan2f (graphene_vec2_get_y (&n1), graphene_vec2_get_x (&n1));
+-  _sincosf (angle, &s, &c);
++  double angle = - atan2 ((double) b->y - a->y, (double) b->x - a->x);
++  double s = sin (angle);
++  double c = cos (angle);
+ 
+   for (int i = 0; i < n; i++)
+     {
+@@ -206,37 +180,29 @@ get_quadratic_roots (float pa, float pb, float pc, float roots[2])
+   return n_roots;
+ }
+ 
+-static float
+-cuberoot (float v)
+-{
+-  if (v < 0)
+-    return -powf (-v, 1.f / 3);
+-  return powf (v, 1.f / 3);
+-}
+-
+ /* Solve P = 0 where P is
+  * P = (1-t)^3*pa + 3*t*(1-t)^2*pb + 3*t^2*(1-t)*pc + t^3*pd
+  */
+ static int
+ get_cubic_roots (float pa, float pb, float pc, float pd, float roots[3])
+ {
+-  float a, b, c, d;
+-  float q, q2;
+-  float p, p3;
+-  float discriminant;
+-  float u1, v1, sd;
++  double a, b, c, d;
++  double q, q2;
++  double p, p3;
++  double discriminant;
++  double u1, v1, sd;
+   int n_roots = 0;
+ 
+-  d = -pa + 3*pb - 3*pc + pd;
+-  a = 3*pa - 6*pb + 3*pc;
+-  b = -3*pa + 3*pb;
++  d = -pa + 3.0*pb - 3.0*pc + pd;
++  a = 3.0*pa - 6.0*pb + 3.0*pc;
++  b = -3.0*pa + 3.0*pb;
+   c = pa;
+ 
+-  if (fabsf (d) < 0.0001)
++  if (fabs (d) < 0.0001)
+     {
+-      if (fabsf (a) < 0.0001)
++      if (fabs (a) < 0.0001)
+         {
+-          if (fabsf (b) < 0.0001)
++          if (fabs (b) < 0.0001)
+             return 0;
+ 
+           if (acceptable (-c / b))
+@@ -248,7 +214,7 @@ get_cubic_roots (float pa, float pb, float pc, float pd, float roots[3])
+ 
+           return 0;
+         }
+-      q = sqrtf (b*b - 4*a*c);
++      q = sqrt (b*b - 4*a*c);
+       roots[n_roots] = (-b + q) / (2 * a);
+       if (acceptable (roots[n_roots]))
+         n_roots++;
+@@ -272,22 +238,22 @@ get_cubic_roots (float pa, float pb, float pc, float pd, float roots[3])
+ 
+   if (discriminant < 0)
+     {
+-      float mp3 = -p/3;
+-      float mp33 = mp3*mp3*mp3;
+-      float r = sqrtf (mp33);
+-      float t = -q / (2*r);
+-      float cosphi = CLAMP (t, -1, 1);
+-      float phi = acosf (cosphi);
+-      float crtr = cuberoot (r);
+-      float t1 = 2*crtr;
+-
+-      roots[n_roots] = t1 * cosf (phi/3) - a/3;
++      double mp3 = -p/3;
++      double mp33 = mp3*mp3*mp3;
++      double r = sqrt (mp33);
++      double t = -q / (2*r);
++      double cosphi = CLAMP (t, -1, 1);
++      double phi = acos (cosphi);
++      double crtr = cbrt (r);
++      double t1 = 2*crtr;
++
++      roots[n_roots] = t1 * cos (phi/3) - a/3;
+       if (acceptable (roots[n_roots]))
+         n_roots++;
+-      roots[n_roots] = t1 * cosf ((phi + 2*M_PI) / 3) - a/3;
++      roots[n_roots] = t1 * cos ((phi + 2*M_PI) / 3) - a/3;
+       if (acceptable (roots[n_roots]))
+         n_roots++;
+-      roots[n_roots] = t1 * cosf ((phi + 4*M_PI) / 3) - a/3;
++      roots[n_roots] = t1 * cos ((phi + 4*M_PI) / 3) - a/3;
+       if (acceptable (roots[n_roots]))
+         n_roots++;
+ 
+@@ -296,7 +262,7 @@ get_cubic_roots (float pa, float pb, float pc, float pd, float roots[3])
+ 
+   if (discriminant == 0)
+     {
+-      u1 = q2 < 0 ? cuberoot (-q2) : -cuberoot (q2);
++      u1 = q2 < 0 ? cbrt (-q2) : -cbrt (q2);
+       roots[n_roots] = 2*u1 - a/3;
+       if (acceptable (roots[n_roots]))
+         n_roots++;
+@@ -307,9 +273,9 @@ get_cubic_roots (float pa, float pb, float pc, float pd, float roots[3])
+       return n_roots;
+     }
+ 
+-  sd = sqrtf (discriminant);
+-  u1 = cuberoot (sd - q2);
+-  v1 = cuberoot (sd + q2);
++  sd = sqrt (discriminant);
++  u1 = cbrt (sd - q2);
++  v1 = cbrt (sd + q2);
+   roots[n_roots] = u1 - v1 - a/3;
+   if (acceptable (roots[n_roots]))
+     n_roots++;
+@@ -420,24 +386,26 @@ line_intersect (const GskCurve   *curve1,
+ {
+   const graphene_point_t *pts1 = curve1->line.points;
+   const graphene_point_t *pts2 = curve2->line.points;
+-  float a1 = pts1[0].x - pts1[1].x;
+-  float b1 = pts1[0].y - pts1[1].y;
+-  float a2 = pts2[0].x - pts2[1].x;
+-  float b2 = pts2[0].y - pts2[1].y;
+-  float det = a1 * b2 - b1 * a2;
++  double a1 = (double) pts1[0].x - pts1[1].x;
++  double b1 = (double) pts1[0].y - pts1[1].y;
++  double a2 = (double) pts2[0].x - pts2[1].x;
++  double b2 = (double) pts2[0].y - pts2[1].y;
++  double det = a1 * b2 - b1 * a2;
+ 
+-  if (fabsf (det) > 0.01)
++  if (fabs (det) > 0.01)
+     {
+-      float tt =   ((pts1[0].x - pts2[0].x) * b2 - (pts1[0].y - pts2[0].y) * a2) / det;
+-      float ss = - ((pts1[0].y - pts2[0].y) * a1 - (pts1[0].x - pts2[0].x) * b1) / det;
++      double x = (double) pts1[0].x - pts2[0].x;
++      double y = (double) pts1[0].y - pts2[0].y;
++      double tt = (x * b2 - y * a2) / det;
++      double ss = (x * b1 - y * a1) / det;
+ 
+       if (acceptable (tt) && acceptable (ss))
+         {
+           p[0].x = pts1[0].x + tt * (pts1[1].x - pts1[0].x);
+           p[0].y = pts1[0].y + tt * (pts1[1].y - pts1[0].y);
+ 
+-          t1[0] = fabsf (tt);
+-          t2[0] = fabsf (ss);
++          t1[0] = tt;
++          t2[0] = ss;
+ 
+           return 1;
+         }
+@@ -983,8 +951,8 @@ gsk_curve_intersect (const GskCurve      *curve1,
+ 
+   for (int i = 0; i < nn; i++)
+     {
+-      t1[i] = tt1[i];
+-      t2[i] = tt2[i];
++      t1[i] = CLAMP (tt1[i], 0, 1);
++      t2[i] = CLAMP (tt2[i], 0, 1);
+       p[i] = pp[i];
+       kind[i] = GSK_PATH_INTERSECTION_NORMAL;
+     }
+diff --git a/testsuite/gsk/path-intersect.c b/testsuite/gsk/path-intersect.c
+index b2b9f985f7e4e843f23704f48b870f7423d82852..3f2aa512c5d95c8e0c0d079fe37507219a562b49 100644
+--- a/testsuite/gsk/path-intersect.c
++++ b/testsuite/gsk/path-intersect.c
+@@ -887,6 +887,119 @@ test_self_intersect_lollipop (void)
+   gsk_path_unref (path1);
+ }
+ 
++typedef struct
++{
++  float x, y;
++  gsize n_found;
++  float distance;
++} JoinData;
++
++static gboolean
++join_cb (GskPath             *path1,
++         const GskPathPoint  *point1,
++         GskPath             *path2,
++         const GskPathPoint  *point2,
++         GskPathIntersection  kind,
++         gpointer             data)
++{
++  JoinData *join = data;
++  graphene_point_t p1, p2;
++
++  gsk_path_point_get_position (point1, path1, &p1);
++  gsk_path_point_get_position (point2, path2, &p2);
++  g_assert_true (graphene_point_near (&p1, &p2, 0.1));
++
++  join->n_found++;
++  join->distance += graphene_point_distance (&p1, &GRAPHENE_POINT_INIT (join->x, join->y), NULL, NULL);
++
++  return TRUE;
++}
++
++/* A line that crosses a path where two of its segments meet */
++static void
++check_joins (GskPath *path,
++             float    x,
++             float    y,
++             float    dx,
++             float    dy,
++             float    radius)
++{
++  GskPathBuilder *builder;
++  GskPath *line;
++  JoinData join = { x, y, 0, 0 };
++
++  builder = gsk_path_builder_new ();
++  gsk_path_builder_move_to (builder, x - 2 * dx, y - 2 * dy);
++  gsk_path_builder_line_to (builder, x + 2 * dx, y + 2 * dy);
++  line = gsk_path_builder_free_to_path (builder);
++
++  gsk_path_foreach_intersection (path, line, join_cb, &join);
++  g_assert_cmpint (join.n_found, ==, 2);
++  g_assert_cmpfloat_with_epsilon (join.distance, 2 * radius, 0.2);
++
++  join.n_found = 0;
++  join.distance = 0;
++  gsk_path_foreach_intersection (line, path, join_cb, &join);
++  g_assert_cmpint (join.n_found, ==, 2);
++  g_assert_cmpfloat_with_epsilon (join.distance, 2 * radius, 0.2);
++
++  gsk_path_unref (line);
++}
++
++static void
++test_intersect_cubic_joins (void)
++{
++  const graphene_point_t centers[] = { { 0, 0 }, { 100, 50 }, { 333.3, 77.7 } };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (centers); i++)
++    for (int radius = 1; radius <= 50; radius++)
++      {
++        const float x = centers[i].x, y = centers[i].y;
++        const float r = radius, k = r * 0.5522847;
++        GskPathBuilder *builder;
++        GskPath *path;
++
++        builder = gsk_path_builder_new ();
++        gsk_path_builder_move_to (builder, x + r, y);
++        gsk_path_builder_cubic_to (builder, x + r, y + k, x + k, y + r, x, y + r);
++        gsk_path_builder_cubic_to (builder, x - k, y + r, x - r, y + k, x - r, y);
++        gsk_path_builder_cubic_to (builder, x - r, y - k, x - k, y - r, x, y - r);
++        gsk_path_builder_cubic_to (builder, x + k, y - r, x + r, y - k, x + r, y);
++        gsk_path_builder_close (builder);
++        path = gsk_path_builder_free_to_path (builder);
++
++        check_joins (path, x, y, r, 0, r);
++        check_joins (path, x, y, 0, r, r);
++
++        gsk_path_unref (path);
++      }
++}
++
++static void
++test_intersect_line_joins (void)
++{
++  for (int i = 0; i < 2000; i++)
++    {
++      const float angle = i * 0.0031, r = 5 + i % 200;
++      const float x = 100 + i * 0.37, y = 50 + i * 0.29;
++      const float dx = r * cosf (angle), dy = r * sinf (angle);
++      GskPathBuilder *builder;
++      GskPath *path;
++
++      builder = gsk_path_builder_new ();
++      gsk_path_builder_move_to (builder, x + dx, y + dy);
++      gsk_path_builder_line_to (builder, x - dy, y + dx);
++      gsk_path_builder_line_to (builder, x - dx, y - dy);
++      gsk_path_builder_line_to (builder, x + dy, y - dx);
++      gsk_path_builder_close (builder);
++      path = gsk_path_builder_free_to_path (builder);
++
++      check_joins (path, x, y, dx, dy, r);
++
++      gsk_path_unref (path);
++    }
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -918,6 +1031,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/path/intersect/circle7", test_intersect_circle7);
+   g_test_add_func ("/path/intersect/circle-rounded-rect", test_intersect_circle_rounded_rect);
+   g_test_add_func ("/path/intersect/loop-line", test_intersect_loop_line);
++  g_test_add_func ("/path/intersect/cubic-joins", test_intersect_cubic_joins);
++  g_test_add_func ("/path/intersect/line-joins", test_intersect_line_joins);
+   g_test_add_func ("/path/intersect/mix-segment", test_intersect_mix_segment);
+   g_test_add_func ("/path/self-intersect/loop", test_self_intersect_loop);
+   g_test_add_func ("/path/self-intersect/lollipop", test_self_intersect_lollipop);

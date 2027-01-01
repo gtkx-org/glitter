@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 03:44:30 +0100
+Subject: [PATCH] checkbutton: Keep the role of the application in a group
+
+gtk_check_button_set_group() gave both buttons the role of a radio
+button, whatever role the application had chosen. In a list whose rows
+are the radio buttons, the presentational button in each row became a
+second radio button without a name.
+
+Only change between the roles of a check box and a radio button.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3768
+Packet: gtk-check-button-group-role
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcheckbutton.c b/gtk/gtkcheckbutton.c
+index 09630ce4fd6f5127b14e6e1dfa0432a6fa5404d7..c2af5e33b0345430fb002b6eca54a8650409aba7 100644
+--- a/gtk/gtkcheckbutton.c
++++ b/gtk/gtkcheckbutton.c
+@@ -181,7 +181,14 @@ force_set_accessible_role (GtkCheckButton *button, GtkAccessibleRole role)
+ {
+   gboolean was_realized;
+   GtkWidget *widget = GTK_WIDGET (button);
+-  GtkATContext *context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
++  GtkAccessibleRole current = gtk_accessible_get_accessible_role (GTK_ACCESSIBLE (widget));
++  GtkATContext *context;
++
++  /* Keep a role that the application or a subclass chose */
++  if (current != GTK_ACCESSIBLE_ROLE_CHECKBOX && current != GTK_ACCESSIBLE_ROLE_RADIO)
++    return;
++
++  context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
+   if (context)
+     was_realized = gtk_at_context_is_realized (context);
+   else
+diff --git a/testsuite/a11y/checkbutton.c b/testsuite/a11y/checkbutton.c
+index 2fc52c1a401b15b09f5fe1e8efd6e747535b38b6..6b259e11231d167ed1a4d0d5dd7d8c96270080ac 100644
+--- a/testsuite/a11y/checkbutton.c
++++ b/testsuite/a11y/checkbutton.c
+@@ -11,6 +11,37 @@ check_button_role (void)
+   g_object_unref (button);
+ }
+ 
++static void
++check_button_group_role (void)
++{
++  GtkWidget *button, *group, *presentation;
++
++  button = g_object_ref_sink (gtk_check_button_new ());
++  group = g_object_ref_sink (gtk_check_button_new ());
++  presentation = g_object_ref_sink (g_object_new (GTK_TYPE_CHECK_BUTTON,
++                                                  "accessible-role", GTK_ACCESSIBLE_ROLE_PRESENTATION,
++                                                  NULL));
++
++  gtk_check_button_set_group (GTK_CHECK_BUTTON (button), GTK_CHECK_BUTTON (group));
++  gtk_check_button_set_group (GTK_CHECK_BUTTON (presentation), GTK_CHECK_BUTTON (group));
++  gtk_test_accessible_assert_role (button, GTK_ACCESSIBLE_ROLE_RADIO);
++  gtk_test_accessible_assert_role (group, GTK_ACCESSIBLE_ROLE_RADIO);
++  gtk_test_accessible_assert_role (presentation, GTK_ACCESSIBLE_ROLE_PRESENTATION);
++
++  gtk_check_button_set_group (GTK_CHECK_BUTTON (button), NULL);
++  gtk_check_button_set_group (GTK_CHECK_BUTTON (presentation), NULL);
++  gtk_test_accessible_assert_role (button, GTK_ACCESSIBLE_ROLE_CHECKBOX);
++  gtk_test_accessible_assert_role (presentation, GTK_ACCESSIBLE_ROLE_PRESENTATION);
++
++  gtk_check_button_set_group (GTK_CHECK_BUTTON (button), GTK_CHECK_BUTTON (presentation));
++  gtk_test_accessible_assert_role (button, GTK_ACCESSIBLE_ROLE_RADIO);
++  gtk_test_accessible_assert_role (presentation, GTK_ACCESSIBLE_ROLE_PRESENTATION);
++
++  g_object_unref (presentation);
++  g_object_unref (group);
++  g_object_unref (button);
++}
++
+ static void
+ check_button_checked (void)
+ {
+@@ -64,6 +95,7 @@ main (int argc, char *argv[])
+   gtk_test_init (&argc, &argv, NULL);
+ 
+   g_test_add_func ("/a11y/checkbutton/role", check_button_role);
++  g_test_add_func ("/a11y/checkbutton/group-role", check_button_group_role);
+   g_test_add_func ("/a11y/checkbutton/checked", check_button_checked);
+   g_test_add_func ("/a11y/checkbutton/label", check_button_label);
+   g_test_add_func ("/a11y/checkbutton/label-underline", check_button_label_underline);

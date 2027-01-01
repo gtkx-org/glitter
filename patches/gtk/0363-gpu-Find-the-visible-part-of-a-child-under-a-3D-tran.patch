@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 04:11:16 +0100
+Subject: [PATCH] gpu: Find the visible part of a child under a 3D transform
+
+When only a part of a node with a 3D transform is drawn, the renderer
+mapped the drawn area into the child with the inverse of the matrix. A
+point on the screen has no depth there, so the result was the wrong
+area, and content outside of it was missing. That cut off widgets at the
+edge of a window or of a rounded clip, and left the area empty that a
+changed transform newly covers.
+
+Ignore the depth in the matrix before inverting it. Use the whole child
+where its plane does not reach the drawn area everywhere.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3662
+Packet: gtk-3d-transform-clip
+Bug: https://gitlab.gnome.org/GNOME/gtk/-/issues/8188
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
+index 67e1338c4b4efe42821fa37757c8bc3758bbbdb9..f929824d0bf84b6573ba75b75f8575fbcded6a27 100644
+--- a/gsk/gpu/gskgpunodeprocessor.c
++++ b/gsk/gpu/gskgpunodeprocessor.c
+@@ -1608,6 +1608,51 @@ gsk_gpu_node_processor_add_first_rounded_clip_node (GskGpuNodeProcessor *self,
+                                                         0);
+ }
+ 
++/* Finds the part of child_bounds that transform draws inside rect.
++ * Returns FALSE if there is none. */
++static gboolean
++get_visible_bounds_3d (GskTransform          *transform,
++                       const graphene_rect_t *rect,
++                       const graphene_rect_t *child_bounds,
++                       graphene_rect_t       *result)
++{
++  graphene_matrix_t matrix, inverse;
++  float v[16];
++
++  *result = *child_bounds;
++
++  /* The inverse of a 3D matrix maps a point of the screen only with its depth,
++   * which isn't known here. But z is 0 in the child and ignored on the screen,
++   * so the matrix draws the same without it, and can then be inverted.
++   */
++  gsk_transform_to_matrix (transform, &matrix);
++  graphene_matrix_to_float (&matrix, v);
++  v[2] = v[6] = v[8] = v[9] = v[11] = v[14] = 0;
++  v[10] = 1;
++  graphene_matrix_init_from_float (&matrix, v);
++
++  if (!graphene_matrix_inverse (&matrix, &inverse))
++    return TRUE;
++
++  for (guint i = 0; i < 4; i++)
++    {
++      graphene_vec4_t corner;
++
++      graphene_vec4_init (&corner,
++                          rect->origin.x + (i & 1) * rect->size.width,
++                          rect->origin.y + (i >> 1) * rect->size.height,
++                          0, 1);
++      graphene_matrix_transform_vec4 (&inverse, &corner, &corner);
++      /* The child's plane doesn't reach this corner */
++      if (graphene_vec4_get_w (&corner) <= 0)
++        return TRUE;
++    }
++
++  gsk_matrix_transform_bounds (&inverse, rect, result);
++
++  return gsk_rect_intersection (result, child_bounds, result);
++}
++
+ static void
+ gsk_gpu_node_processor_add_transform_node (GskGpuNodeProcessor *self,
+                                            GskRenderNode       *node)
+@@ -1699,6 +1744,17 @@ gsk_gpu_node_processor_add_transform_node (GskGpuNodeProcessor *self,
+           {
+             gsk_gpu_clip_init_contained (&self->clip, &child->bounds);
+           }
++        else if (old_clip.type == GSK_GPU_CLIP_NONE &&
++                 gsk_transform_get_category (clip_transform) < GSK_TRANSFORM_CATEGORY_2D)
++          {
++            graphene_rect_t new_bounds;
++            if (!get_visible_bounds_3d (clip_transform, &old_clip.rect.bounds, &child->bounds, &new_bounds))
++              {
++                gsk_transform_unref (clip_transform);
++                return;
++              }
++            gsk_gpu_clip_init_contained (&self->clip, &new_bounds);
++          }
+         else if (old_clip.type == GSK_GPU_CLIP_NONE)
+           {
+             GskTransform *inverse;
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index 5002f069c79eb930e04ea05433c025551aa9e973..c98120cec39ffc907824acc006f626ac6fe1c202 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -464,6 +464,23 @@ test_looks_like (gconstpointer data)
+   "color { bounds: 20 40 20 10; color: #f0f; }" \
+   "color { bounds: 40 40 20 10; color: #0ff; }"
+ 
++/* Turned away from the viewer, more of the child fits into the clip */
++#define PERSPECTIVE_NODE \
++  "clip {" \
++  "  clip: 0 0 50 50;" \
++  "  child: transform {" \
++  "    transform: translate(25, 25) perspective(200) rotate3d(0, 1, 0, 60);" \
++  "    child: container {" \
++  "      color { bounds: -200 -200 186 400; color: red; }" \
++  "      color { bounds: -15 -200 30 400; color: red; }" \
++  "      color { bounds: 14 -200 186 400; color: red; }" \
++  "    }" \
++  "  }" \
++  "}"
++
++#define PERSPECTIVE_EXPECTED \
++  "color { bounds: 0 0 50 50; color: red; }"
++
+ static const LooksLikeTest looks_like_tests[] = {
+   { "/rendernode/component-transfer/tables/cairo", gsk_cairo_renderer_new, TABLES_NODE, TABLES_EXPECTED },
+   { "/rendernode/component-transfer/tables/gl", gsk_gl_renderer_new, TABLES_NODE, TABLES_EXPECTED },
+@@ -471,6 +488,8 @@ static const LooksLikeTest looks_like_tests[] = {
+   { "/rendernode/component-transfer/offset/cairo", gsk_cairo_renderer_new, OFFSET_NODE, OFFSET_EXPECTED },
+   { "/rendernode/component-transfer/offset/gl", gsk_gl_renderer_new, OFFSET_NODE, OFFSET_EXPECTED },
+   { "/rendernode/component-transfer/offset/vulkan", gsk_vulkan_renderer_new, OFFSET_NODE, OFFSET_EXPECTED },
++  { "/rendernode/transform/perspective-clip/gl", gsk_gl_renderer_new, PERSPECTIVE_NODE, PERSPECTIVE_EXPECTED },
++  { "/rendernode/transform/perspective-clip/vulkan", gsk_vulkan_renderer_new, PERSPECTIVE_NODE, PERSPECTIVE_EXPECTED },
+ };
+ 
+ static void
