@@ -1,0 +1,343 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Corey Berla <corey@berla.me>
+Date: Thu, 29 Oct 2026 15:17:22 +0000
+Subject: [PATCH] listitemmanager: Reuse widgets of deleted items
+
+Replacing all items of a model via a single splice destroyed and
+recreated every row widget. Fall back to the widgets of deleted items
+when no matching widget exists, so they get rebound to the new items.
+
+The focused widget is only rebound to the same item, otherwise
+if we rebound the focused row widget to another item, the
+window's focus and the list base's focus would be out of sync.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10598>
+
+Adapted to GTK 4.22, where removing a widget unbinds its item. The focused
+widget is also found while the window isn't active, and a tracker keeps its
+place when the list has the focused item twice and loses the other one.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3323
+Packet: gtk-list-reuse-deleted-widgets
+Forwarded: not-needed
+Applied-Upstream: main, commit:4783d44adbca59d8b804cc8ecc08f08ba533ebed
+
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index b1eb4dbfc2e91f426413ef1f1f39ef2dd8aee948..c389638a94afd51a50117a6e9b5330b95adfc0a1 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -63,6 +63,7 @@ struct _GtkListItemTracker
+ struct _GtkListItemChange
+ {
+   GHashTable *deleted_items;
++  GtkListItemBase *deleted_focus;
+   GQueue recycled_items;
+   GQueue recycled_headers;
+ };
+@@ -87,6 +88,7 @@ static void
+ gtk_list_item_change_init (GtkListItemChange *change)
+ {
+   change->deleted_items = NULL;
++  change->deleted_focus = NULL;
+   g_queue_init (&change->recycled_items);
+   g_queue_init (&change->recycled_headers);
+ }
+@@ -97,6 +99,8 @@ gtk_list_item_change_finish (GtkListItemChange *change)
+   GtkWidget *widget;
+ 
+   g_clear_pointer (&change->deleted_items, g_hash_table_destroy);
++  if (change->deleted_focus)
++    gtk_widget_unparent (GTK_WIDGET (change->deleted_focus));
+ 
+   while ((widget = g_queue_pop_head (&change->recycled_items)))
+     gtk_widget_unparent (widget);
+@@ -131,6 +135,13 @@ gtk_list_item_change_release (GtkListItemChange  *change,
+   GtkListItemBase *duplicate;
+   gpointer item;
+ 
++  if (gtk_list_item_manager_get_focus_child (self) == GTK_WIDGET (widget))
++    {
++      g_assert (change->deleted_focus == NULL);
++      change->deleted_focus = widget;
++      return;
++    }
++
+   if (change->deleted_items == NULL)
+     change->deleted_items = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, (GDestroyNotify) gtk_widget_unparent);
+ 
+@@ -153,12 +164,26 @@ gtk_list_item_change_release (GtkListItemChange  *change,
+   g_hash_table_replace (change->deleted_items, item, widget);
+ }
+ 
++/* If the widget was released, and no item got it since */
++static gboolean
++gtk_list_item_change_contains (GtkListItemChange *change,
++                               GtkListItemBase   *widget)
++{
++  return widget == change->deleted_focus ||
++         (change->deleted_items &&
++          widget == g_hash_table_lookup (change->deleted_items, gtk_list_item_base_get_item (widget)));
++}
++
+ static GtkListItemBase *
+ gtk_list_item_change_find (GtkListItemChange *change,
+                            gpointer           item)
+ {
+   gpointer result;
+ 
++  if (change->deleted_focus &&
++      gtk_list_item_base_get_item (change->deleted_focus) == item)
++    return g_steal_pointer (&change->deleted_focus);
++
+   if (change->deleted_items && g_hash_table_steal_extended (change->deleted_items, item, NULL, &result))
+     return result;
+ 
+@@ -179,6 +204,18 @@ gtk_list_item_change_get (GtkListItemChange *change,
+   if (result)
+     return result;
+ 
++  if (change->deleted_items)
++    {
++      GHashTableIter iter;
++
++      g_hash_table_iter_init (&iter, change->deleted_items);
++      if (g_hash_table_iter_next (&iter, NULL, (gpointer *) &result))
++        {
++          g_hash_table_iter_steal (&iter);
++          return result;
++        }
++    }
++
+   return NULL;
+ }
+ 
+@@ -1741,18 +1778,10 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+         }
+       else if (tracker->position >= position)
+         {
+-          GtkListItemBase *widget = NULL;
+-
+-          if (tracker->widget)
+-            widget = gtk_list_item_change_find (&change, gtk_list_item_base_get_item (tracker->widget));
+-
+-          if (widget || tracker->widget == NULL)
++          if (tracker->widget == NULL || gtk_list_item_change_contains (&change, tracker->widget))
+             {
+               /* The item is still in the recycling pool, which means it got deleted.
+-               * Put the widget back and then guess a good new position */
+-              if (widget)
+-                gtk_list_item_change_release (&change, self, widget);
+-
++               * Guess a good new position */
+               tracker->position = position + gtk_list_item_manager_guess_position (moves, tracker->position - position, removed, added);
+               if (tracker->position >= n_items)
+                 {
+diff --git a/testsuite/gtk/listitemmanager.c b/testsuite/gtk/listitemmanager.c
+index 8dfedba0f6155d097f9722637068b074a2cf4684..4ab2bf6974f80c789ea77674b9012c94cc9121c0 100644
+--- a/testsuite/gtk/listitemmanager.c
++++ b/testsuite/gtk/listitemmanager.c
+@@ -651,6 +651,130 @@ test_grid_fractional_adjustment (gconstpointer data)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static guint n_created_items;
++
++static GtkListItemBase *
++create_counted_item (GtkWidget *widget)
++{
++  n_created_items++;
++
++  return create_simple_item (widget);
++}
++
++static void
++test_reuse_widgets (void)
++{
++  const char *strings[] = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", NULL };
++  const char *replacements[] = { "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", NULL };
++  GtkListItemTracker *tracker;
++  GtkStringList *list;
++  GtkNoSelection *selection;
++  GtkListItemManager *items;
++  GtkWidget *widget;
++
++  widget = gtk_window_new ();
++  items = gtk_list_item_manager_new (widget,
++                                     split_simple,
++                                     create_counted_item,
++                                     prepare_simple,
++                                     create_simple_header);
++  g_object_set_data_full (G_OBJECT (widget), "the-items", items, g_object_unref);
++  tracker = gtk_list_item_tracker_new (items);
++
++  list = gtk_string_list_new (strings);
++  selection = gtk_no_selection_new (G_LIST_MODEL (list));
++  gtk_list_item_manager_set_model (items, GTK_SELECTION_MODEL (selection));
++  gtk_list_item_tracker_set_position (items, tracker, 0, 0, 9);
++
++  n_created_items = 0;
++  gtk_string_list_splice (list, 0, 10, replacements);
++  check_list_item_manager (items, widget, &tracker, 1);
++  g_assert_cmpuint (n_created_items, ==, 0);
++
++  gtk_list_item_tracker_free (items, tracker);
++  g_object_unref (selection);
++  gtk_window_destroy (GTK_WINDOW (widget));
++}
++
++static void
++count_setup_cb (GtkSignalListItemFactory *factory,
++                GtkListItem              *list_item,
++                guint                    *n_setup)
++{
++  gtk_list_item_set_child (list_item, gtk_label_new (NULL));
++  (*n_setup)++;
++}
++
++static void
++bind_label_cb (GtkSignalListItemFactory *factory,
++               GtkListItem              *list_item)
++{
++  GtkStringObject *string = gtk_list_item_get_item (list_item);
++
++  gtk_label_set_label (GTK_LABEL (gtk_list_item_get_child (list_item)),
++                       gtk_string_object_get_string (string));
++}
++
++static void
++test_reuse_focused_widget (void)
++{
++  GtkListItemFactory *factory;
++  GListStore *store;
++  GtkWidget *window, *view, *focused;
++  gpointer old_items[10], new_items[10];
++  guint n_setup = 0;
++  guint i;
++
++  factory = gtk_signal_list_item_factory_new ();
++  g_signal_connect (factory, "setup", G_CALLBACK (count_setup_cb), &n_setup);
++  g_signal_connect (factory, "bind", G_CALLBACK (bind_label_cb), NULL);
++
++  store = g_list_store_new (GTK_TYPE_STRING_OBJECT);
++  for (i = 0; i < 10; i++)
++    {
++      char *string = g_strdup_printf ("%u", i);
++
++      old_items[i] = gtk_string_object_new (string);
++      new_items[i] = gtk_string_object_new (string);
++      g_free (string);
++    }
++  g_list_store_splice (store, 0, 0, old_items, 10);
++
++  view = gtk_list_view_new (GTK_SELECTION_MODEL (gtk_no_selection_new (g_object_ref (G_LIST_MODEL (store)))), factory);
++
++  window = gtk_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 200, 400);
++  gtk_window_set_child (GTK_WINDOW (window), view);
++  gtk_window_present (GTK_WINDOW (window));
++
++  while (n_setup < 10)
++    g_main_context_iteration (NULL, TRUE);
++
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (view), 3, GTK_LIST_SCROLL_FOCUS, NULL);
++  focused = g_object_ref (gtk_widget_get_focus_child (view));
++  g_assert_true (gtk_list_item_base_get_item (GTK_LIST_ITEM_BASE (focused)) == old_items[3]);
++
++  n_setup = 0;
++  g_list_store_splice (store, 0, 10, old_items, 10);
++  g_assert_cmpuint (n_setup, ==, 0);
++  g_assert_true (gtk_widget_get_focus_child (view) == focused);
++  g_assert_true (gtk_list_item_base_get_item (GTK_LIST_ITEM_BASE (focused)) == old_items[3]);
++
++  n_setup = 0;
++  g_list_store_splice (store, 0, 10, new_items, 10);
++  g_assert_cmpuint (n_setup, ==, 1);
++  g_assert_null (gtk_widget_get_parent (focused));
++
++  g_object_unref (focused);
++  gtk_window_destroy (GTK_WINDOW (window));
++  for (i = 0; i < 10; i++)
++    {
++      g_object_unref (old_items[i]);
++      g_object_unref (new_items[i]);
++    }
++  g_object_unref (store);
++}
++
+ #define N_TRACKERS 3
+ #define N_WIDGETS_PER_TRACKER 10
+ #define N_RUNS 500
+@@ -984,6 +1108,39 @@ test_replace_focused_item (void)
+   g_object_unref (model);
+ }
+ 
++/* The list has the focused item twice, and loses the other one */
++static void
++test_reuse_focused_duplicate (void)
++{
++  GtkStringList *model = create_heights (5, "40");
++  GListStore *store = g_list_store_new (GTK_TYPE_STRING_OBJECT);
++  gpointer items[6];
++  GtkAdjustment *adjustment;
++  GtkWidget *view, *focus;
++
++  for (guint i = 0; i < 5; i++)
++    items[i] = g_list_model_get_item (G_LIST_MODEL (model), i);
++  items[5] = items[0];
++  g_list_store_splice (store, 0, 0, items, 6);
++
++  view = create_list_view (model, &adjustment);
++  gtk_list_view_set_model (GTK_LIST_VIEW (view), GTK_SELECTION_MODEL (gtk_no_selection_new (g_object_ref (G_LIST_MODEL (store)))));
++  allocate_list_view (view);
++  gtk_list_view_scroll_to (GTK_LIST_VIEW (view), 0, GTK_LIST_SCROLL_FOCUS, NULL);
++  g_assert_true (gtk_widget_grab_focus (view));
++
++  g_list_store_splice (store, 0, 6, items + 1, 5);
++  g_assert_true (gtk_widget_grab_focus (view));
++  focus = gtk_root_get_focus (gtk_widget_get_root (view));
++  g_assert_cmpuint (gtk_list_item_base_get_position (GTK_LIST_ITEM_BASE (focus)), ==, 4);
++
++  gtk_window_destroy (GTK_WINDOW (gtk_widget_get_root (view)));
++  for (guint i = 0; i < 5; i++)
++    g_object_unref (items[i]);
++  g_object_unref (store);
++  g_object_unref (model);
++}
++
+ static void
+ test_grid_view_new_item_size (void)
+ {
+@@ -1240,6 +1397,9 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listitemmanager/header-order", test_header_order);
+   g_test_add_func ("/listitemmanager/header-range", test_header_range);
+   g_test_add_func ("/listitemmanager/replace-to-unseen-section", test_replace_to_unseen_section);
++  g_test_add_func ("/listitemmanager/reuse-widgets", test_reuse_widgets);
++  g_test_add_func ("/listitemmanager/reuse-focused-widget", test_reuse_focused_widget);
++  g_test_add_func ("/listitemmanager/reuse-focused-duplicate", test_reuse_focused_duplicate);
+   g_test_add_func ("/listitemmanager/exhaustive", test_exhaustive);
+   g_test_add_func ("/listitemmanager/scroll-in-notify-upper", test_scroll_in_notify_upper);
+   g_test_add_func ("/listitemmanager/scroll-to-higher-item", test_scroll_to_higher_item);
+diff --git a/testsuite/gtk/listscrolling.c b/testsuite/gtk/listscrolling.c
+index b5cd5d78350e41fbe4d65ef83f050e06920b09d5..a4514ae1b78b456f0ba6fe93d9bbc4c3a804dafc 100644
+--- a/testsuite/gtk/listscrolling.c
++++ b/testsuite/gtk/listscrolling.c
+@@ -652,6 +652,19 @@ test_replace_focused_row_inactive (gconstpointer type)
+   assert_scrolled_to (&fixture, value);
+   g_assert_true (gtk_widget_is_ancestor (gtk_root_get_focus (GTK_ROOT (fixture.window)), fixture.view));
+ 
++  /* The focus goes to the row in its place, and not with the widget to another one */
++  for (guint i = 0; i < 5; i++)
++    {
++      char **rows = g_new0 (char *, 101);
++
++      for (guint j = 0; j < 100; j++)
++        rows[j] = g_strdup ("30");
++      gtk_string_list_splice (list, 0, 100, (const char * const *) rows);
++      g_strfreev (rows);
++      assert_scrolled_to (&fixture, value);
++      assert_row_has_focus (&fixture, G_LIST_MODEL (list), 50);
++    }
++
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+   g_object_unref (list);
+ }

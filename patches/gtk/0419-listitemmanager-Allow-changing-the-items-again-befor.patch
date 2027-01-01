@@ -1,0 +1,263 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 08:11:05 +0100
+Subject: [PATCH] listitemmanager: Allow changing the items again before the
+ list sees the change
+
+A handler of items-changed that runs before the one of the list can change
+the items again. The list then sees the second change first. It applied that
+to items it did not have yet, and crashed or showed the wrong items.
+
+If the numbers of a change don't fit, take all items from the model again.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3890
+Packet: gtk-list-use-in-items-changed
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index b580a9c8ba57fd24054a2d976f961def49514b1b..56794c0a9bd19e990250234fc4df346c9e176c5e 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -1736,7 +1736,19 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+   GtkWidget *focus_child;
+   GArray *moves;
+   GSList *l;
+-  guint n_items;
++  guint n_items, n_tile_items;
++
++  n_items = g_list_model_get_n_items (G_LIST_MODEL (self->model));
++  n_tile_items = gtk_list_item_manager_get_n_items (self);
++
++  /* If a handler changes the model again before we have seen the change, we see
++   * the last change first. Then the numbers don't add up, so replace all items. */
++  if (position + removed > n_tile_items || n_tile_items - removed + added != n_items)
++    {
++      position = 0;
++      removed = n_tile_items;
++      added = n_items;
++    }
+ 
+   moves = g_array_new (FALSE, FALSE, sizeof (GtkListItemMove));
+ 
+@@ -1745,7 +1757,6 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+     g_object_ref (focus_child);
+ 
+   gtk_list_item_change_init (&change);
+-  n_items = g_list_model_get_n_items (G_LIST_MODEL (self->model));
+ 
+   gtk_list_item_manager_remove_items (self, &change, position, removed);
+   gtk_list_item_manager_add_items (self, &change, position, added);
+@@ -1943,11 +1954,22 @@ gtk_list_item_manager_model_sections_changed_cb (GListModel         *model,
+ {
+   GtkListItemChange change;
+   GtkListTile *tile, *header;
+-  guint offset;
++  guint offset, n_tile_items;
+ 
+   if (!gtk_list_item_manager_has_sections (self))
+     return;
+ 
++  /* If a handler changes the items before we have seen the new sections, we see
++   * the items change first. Then the sections are those of the old items. */
++  n_tile_items = gtk_list_item_manager_get_n_items (self);
++  if (position + n_items > n_tile_items)
++    {
++      position = 0;
++      n_items = n_tile_items;
++    }
++  if (n_items == 0)
++    return;
++
+   gtk_list_item_change_init (&change);
+ 
+   tile = gtk_list_item_manager_get_nth (self, position, &offset);
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index fe83ca8792ccf21cb28b3ab09a91367391cf7a29..cf3968c0c4113d33e698882c8e5d71031f02fac8 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -74,6 +74,16 @@ create_selection (guint n_items,
+   return GTK_SELECTION_MODEL (selection);
+ }
+ 
++static GtkSelectionModel *
++create_multi_selection (guint n_items)
++{
++  GtkStringList *list = gtk_string_list_new (NULL);
++
++  fill_list (list, n_items);
++
++  return GTK_SELECTION_MODEL (gtk_multi_selection_new (G_LIST_MODEL (list)));
++}
++
+ static GtkWidget *
+ create_view (GType              type,
+              GtkSelectionModel *model)
+@@ -617,6 +627,85 @@ test_model_in_items_changed (gconstpointer type)
+     }
+ }
+ 
++static const struct {
++  guint position;
++  guint removed;
++  const char *added[3];
++} item_changes[] = {
++  { 0, 0, { "a", "b", NULL } },
++  { 20, 0, { "a", "b", NULL } },
++  { 3, 5, { NULL } },
++  { 0, 20, { NULL } },
++};
++
++static void
++change_items (GtkStringList *list,
++              guint          change)
++{
++  guint n_items = g_list_model_get_n_items (G_LIST_MODEL (list));
++  guint position = MIN (item_changes[change].position, n_items);
++
++  gtk_string_list_splice (list, position, MIN (item_changes[change].removed, n_items - position), item_changes[change].added);
++}
++
++typedef struct
++{
++  GtkStringList *list;
++  guint next_change;
++} ChangeAgain;
++
++static void
++change_again_cb (GtkSelectionModel *model,
++                 guint              position,
++                 guint              removed,
++                 guint              added,
++                 ChangeAgain       *data)
++{
++  g_signal_handlers_disconnect_by_data (model, data);
++  change_items (data->list, data->next_change);
++}
++
++static void
++assert_rows_match_items (Fixture    *fixture,
++                         GListModel *model)
++{
++  GtkWidget *child = gtk_widget_get_first_child (GTK_IS_COLUMN_VIEW (fixture->view) ? gtk_widget_get_last_child (fixture->view) : fixture->view);
++
++  for (guint i = 0; i < g_list_model_get_n_items (model); i++)
++    {
++      GtkStringObject *item = g_list_model_get_item (model, i);
++
++      g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (find_label (child))), ==, gtk_string_object_get_string (item));
++      child = gtk_widget_get_next_sibling (child);
++      g_object_unref (item);
++    }
++  g_assert_null (child);
++}
++
++/* Changes the items again before the list has seen the first change */
++static void
++test_change_in_items_changed (gconstpointer type)
++{
++  for (guint i = 0; i < G_N_ELEMENTS (item_changes) * G_N_ELEMENTS (item_changes); i++)
++    {
++      Fixture fixture;
++      GtkSelectionModel *model = create_multi_selection (20);
++      ChangeAgain data;
++
++      data.list = GTK_STRING_LIST (gtk_multi_selection_get_model (GTK_MULTI_SELECTION (model)));
++      data.next_change = i % G_N_ELEMENTS (item_changes);
++      g_signal_connect (model, "items-changed", G_CALLBACK (change_again_cb), &data);
++      open_view (&fixture, type, model, GTK_LIST_TAB_ITEM);
++
++      change_items (data.list, i / G_N_ELEMENTS (item_changes));
++      gtk_test_widget_wait_for_draw (fixture.window);
++
++      assert_rows_match_items (&fixture, G_LIST_MODEL (model));
++
++      gtk_window_destroy (GTK_WINDOW (fixture.window));
++    }
++}
++
+ /* Adds a list to an open window, and moves the focus into it before
+  * it has a size
+  */
+@@ -1027,16 +1116,6 @@ assert_selection (GtkSelectionModel *model,
+   g_string_free (selection, TRUE);
+ }
+ 
+-static GtkSelectionModel *
+-create_multi_selection (guint n_items)
+-{
+-  GtkStringList *list = gtk_string_list_new (NULL);
+-
+-  fill_list (list, n_items);
+-
+-  return GTK_SELECTION_MODEL (gtk_multi_selection_new (G_LIST_MODEL (list)));
+-}
+-
+ static GtkAdjustment *
+ get_adjustment (Fixture *fixture)
+ {
+@@ -1870,6 +1949,46 @@ test_header_early_use (gconstpointer use)
+     }
+ }
+ 
++static void
++remove_items_cb (GListModel    *model,
++                 guint          position,
++                 guint          n_items,
++                 GtkStringList *list)
++{
++  gtk_string_list_splice (list, 0, 40, NULL);
++}
++
++/* Removes items before the list has seen that the sections changed */
++static void
++test_header_change_in_sections_changed (void)
++{
++  Fixture fixture;
++  GtkStringList *list = gtk_string_list_new (NULL);
++  GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
++  GtkSortListModel *sections;
++  GtkSelectionModel *model;
++
++  fill_list (list, 50);
++  sections = gtk_sort_list_model_new (G_LIST_MODEL (list), NULL);
++  model = GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (sections)));
++  g_signal_connect (model, "sections-changed", G_CALLBACK (remove_items_cb), list);
++  g_signal_connect (factory, "setup", G_CALLBACK (setup_header), NULL);
++  g_signal_connect (factory, "bind", G_CALLBACK (bind_header_item), NULL);
++
++  open_view (&fixture, GSIZE_TO_POINTER (GTK_TYPE_LIST_VIEW), model, GTK_LIST_TAB_ALL);
++  gtk_list_view_set_header_factory (GTK_LIST_VIEW (fixture.view), factory);
++  g_object_unref (factory);
++  gtk_test_widget_wait_for_draw (fixture.window);
++
++  gtk_sort_list_model_set_section_sorter (sections, GTK_SORTER (gtk_custom_sorter_new (compare_tens, NULL, NULL)));
++  gtk_test_widget_wait_for_draw (fixture.window);
++
++  g_assert_cmpuint (g_list_model_get_n_items (G_LIST_MODEL (model)), ==, 10);
++  assert_headers_match_sections (&fixture, G_LIST_MODEL (model));
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
+ static void
+ test_header_at_start (gconstpointer filled_later)
+ {
+@@ -2180,6 +2299,7 @@ add_tests (const char *name,
+     { "scroll-in-items-changed", test_scroll_in_items_changed },
+     { "use-in-items-changed", test_use_in_items_changed },
+     { "model-in-items-changed", test_model_in_items_changed },
++    { "change-in-items-changed", test_change_in_items_changed },
+     { "select-range", test_select_range },
+     { "accessible-positions", test_accessible_positions },
+     { "accessible-selected", test_accessible_selected },
+@@ -2229,6 +2349,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listview/header/focus/tab-item", test_header_tab_item);
+   g_test_add_func ("/listview/header/focus/keys", test_header_keys);
+   g_test_add_func ("/listview/header/focus/scrolled-away-keys", test_header_scrolled_away_keys);
++  g_test_add_func ("/listview/header/change-in-sections-changed", test_header_change_in_sections_changed);
+   for (guint i = 0; i < G_N_ELEMENTS (early_uses); i++)
+     {
+       char *path = g_strdup_printf ("/listview/header/early-use/%s", early_uses[i].name);

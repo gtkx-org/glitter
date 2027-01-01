@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:30:56 +0100
+Subject: [PATCH] stackswitcher, stacksidebar: Handle pages removed during a
+ page change
+
+When an app removes pages in a handler of selection-changed, the handlers
+of GtkStackSwitcher and GtkStackSidebar can run later, with the positions
+from before the removal. They logged criticals for the positions that no
+longer exist, and the switcher could show two tabs as selected.
+
+Go through the pages that the stack has now. A page that was just added can
+still be without a row in the sidebar, so skip it there.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4171
+Packet: gtk-stack-switcher-page-removal
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkstacksidebar.c b/gtk/gtkstacksidebar.c
+index 627ab7460ab7b44edcb2c96f4283d31e8817eddf..052824c86128bbf2a4fa3668713ff8bc26d11179 100644
+--- a/gtk/gtkstacksidebar.c
++++ b/gtk/gtkstacksidebar.c
+@@ -297,17 +297,23 @@ selection_changed_cb (GtkSelectionModel *model,
+ {
+   guint i;
+ 
+-  for (i = position; i < position + n_items; i++)
++  /* An earlier handler can have changed the pages, which makes position
++   * and n_items stale
++   */
++  for (i = 0; i < g_list_model_get_n_items (G_LIST_MODEL (self->pages)); i++)
+     {
+       GtkStackPage *page;
+       GtkWidget *row;
+ 
+       page = g_list_model_get_item (G_LIST_MODEL (self->pages), i);
+       row = g_hash_table_lookup (self->rows, page);
+-      if (gtk_selection_model_is_selected (self->pages, i))
+-        gtk_list_box_select_row (self->list, GTK_LIST_BOX_ROW (row));
+-      else
+-        gtk_list_box_unselect_row (self->list, GTK_LIST_BOX_ROW (row));
++      if (row)
++        {
++          if (gtk_selection_model_is_selected (self->pages, i))
++            gtk_list_box_select_row (self->list, GTK_LIST_BOX_ROW (row));
++          else
++            gtk_list_box_unselect_row (self->list, GTK_LIST_BOX_ROW (row));
++        }
+       g_object_unref (page);
+     }
+ }
+diff --git a/gtk/gtkstackswitcher.c b/gtk/gtkstackswitcher.c
+index 8f5d7331cf67a2ed61282a879c8eba777e67d972..9d9851dc822d19ac419f8cced84075cb7540f586 100644
+--- a/gtk/gtkstackswitcher.c
++++ b/gtk/gtkstackswitcher.c
+@@ -371,7 +371,10 @@ selection_changed_cb (GtkSelectionModel *model,
+ {
+   guint i;
+ 
+-  for (i = position; i < position + n_items; i++)
++  /* An earlier handler can have changed the pages, which makes position
++   * and n_items stale
++   */
++  for (i = 0; i < g_list_model_get_n_items (G_LIST_MODEL (switcher->pages)); i++)
+     {
+       GtkStackPage *page;
+       GtkWidget *button;
+diff --git a/testsuite/gtk/stackswitcher.c b/testsuite/gtk/stackswitcher.c
+index 35635331f9abb106aee77e749a818ff26f340fda..92f293aac72c88aa30eec1009db41f02b8d6f583 100644
+--- a/testsuite/gtk/stackswitcher.c
++++ b/testsuite/gtk/stackswitcher.c
+@@ -60,12 +60,118 @@ test_keep_tabs (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++remove_first_page (GtkStack *stack)
++{
++  GtkWidget *first = gtk_stack_get_child_by_name (stack, "first");
++
++  if (first)
++    gtk_stack_remove (stack, first);
++}
++
++static gboolean
++is_selected (GtkWidget *tab)
++{
++  if (GTK_IS_LIST_BOX_ROW (tab))
++    return gtk_list_box_row_is_selected (GTK_LIST_BOX_ROW (tab));
++  else
++    return gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (tab));
++}
++
++static void
++check_tabs (GtkWidget *switcher,
++            guint      n_tabs,
++            guint      selected)
++{
++  GtkWidget *tabs, *tab;
++  guint i;
++
++  tabs = switcher;
++  while (!GTK_IS_STACK_SWITCHER (tabs) && !GTK_IS_LIST_BOX (tabs))
++    tabs = gtk_widget_get_first_child (tabs);
++
++  for (i = 0, tab = gtk_widget_get_first_child (tabs); tab; i++, tab = gtk_widget_get_next_sibling (tab))
++    g_assert_cmpint (is_selected (tab), ==, i == selected);
++
++  g_assert_cmpuint (i, ==, n_tabs);
++}
++
++static void
++check_tabs_after_removal (GType       switcher_type,
++                          gpointer    instance,
++                          GtkStack   *stack,
++                          const char *signal)
++{
++  GtkWidget *switcher;
++
++  gtk_stack_add_titled (stack, gtk_label_new ("First page"), "first", "First");
++  gtk_stack_add_titled (stack, gtk_label_new ("Second page"), "second", "Second");
++  gtk_stack_add_titled (stack, gtk_label_new ("Third page"), "third", "Third");
++  gtk_stack_set_visible_child_name (stack, "second");
++
++  g_signal_connect_swapped (instance, signal, G_CALLBACK (remove_first_page), stack);
++  switcher = g_object_ref_sink (g_object_new (switcher_type, "stack", stack, NULL));
++  gtk_stack_set_visible_child_name (stack, "third");
++
++  check_tabs (switcher, 2, 1);
++
++  g_object_unref (switcher);
++}
++
++static void
++test_remove_in_selection_changed (gconstpointer data)
++{
++  GtkStack *stack = g_object_ref_sink (GTK_STACK (gtk_stack_new ()));
++  GtkSelectionModel *pages = gtk_stack_get_pages (stack);
++
++  check_tabs_after_removal (GPOINTER_TO_SIZE (data), pages, stack, "selection-changed");
++
++  g_object_unref (pages);
++  g_object_unref (stack);
++}
++
++static void
++show_page (GtkStack *stack)
++{
++  gtk_stack_set_visible_child_name (stack, g_object_get_data (G_OBJECT (stack), "page-to-show"));
++}
++
++static void
++test_show_page_in_items_changed (gconstpointer data)
++{
++  GtkStack *stack = g_object_ref_sink (GTK_STACK (gtk_stack_new ()));
++  GtkSelectionModel *pages = gtk_stack_get_pages (stack);
++  GtkWidget *switcher;
++
++  gtk_stack_add_titled (stack, gtk_label_new ("First page"), "first", "First");
++  gtk_stack_add_titled (stack, gtk_label_new ("Second page"), "second", "Second");
++
++  g_signal_connect_swapped (pages, "items-changed", G_CALLBACK (show_page), stack);
++  switcher = g_object_ref_sink (g_object_new (GPOINTER_TO_SIZE (data), "stack", stack, NULL));
++
++  g_object_set_data (G_OBJECT (stack), "page-to-show", (gpointer) "second");
++  gtk_stack_add_titled (stack, gtk_label_new ("Third page"), "third", "Third");
++  check_tabs (switcher, 3, 1);
++
++  g_object_set_data (G_OBJECT (stack), "page-to-show", (gpointer) "fourth");
++  gtk_stack_add_titled (stack, gtk_label_new ("Fourth page"), "fourth", "Fourth");
++  check_tabs (switcher, 4, 3);
++
++  g_object_unref (switcher);
++  g_object_unref (pages);
++  g_object_unref (stack);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+   gtk_test_init (&argc, &argv, NULL);
+ 
+   g_test_add_func ("/stackswitcher/keep-tabs", test_keep_tabs);
++  g_test_add_data_func ("/stackswitcher/remove-in-selection-changed", GSIZE_TO_POINTER (GTK_TYPE_STACK_SWITCHER), test_remove_in_selection_changed);
++  g_test_add_data_func ("/stackswitcher/show-page-in-items-changed", GSIZE_TO_POINTER (GTK_TYPE_STACK_SWITCHER), test_show_page_in_items_changed);
++  g_test_add_data_func ("/stacksidebar/remove-in-selection-changed", GSIZE_TO_POINTER (GTK_TYPE_STACK_SIDEBAR), test_remove_in_selection_changed);
++  g_test_add_data_func ("/stacksidebar/show-page-in-items-changed", GSIZE_TO_POINTER (GTK_TYPE_STACK_SIDEBAR), test_show_page_in_items_changed);
+ 
+   return g_test_run ();
+ }

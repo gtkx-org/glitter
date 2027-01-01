@@ -1,0 +1,770 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 08:05:08 +0100
+Subject: [PATCH] listitemmanager: Allow using the list in the handlers of its
+ items
+
+When the list updates an item, handlers of the application can change the
+model, set another one or scroll.
+
+Move the rows to their places before updating them, and look everything up
+again after an update in which a handler used the list. The handlers run in
+the same order as before.
+
+Test included.
+
+Packet: gtk-list-change-in-item-handlers
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkcolumnviewrowwidget.c b/gtk/gtkcolumnviewrowwidget.c
+index e67e0c862f8f03e2fcd3b305c90f7a25c41dadec..2dbf8619cea0ca145c823a8dc633df90472871e1 100644
+--- a/gtk/gtkcolumnviewrowwidget.c
++++ b/gtk/gtkcolumnviewrowwidget.c
+@@ -96,8 +96,8 @@ gtk_column_view_row_widget_update (GtkListItemBase *base,
+ 
+   GTK_LIST_ITEM_BASE_CLASS (gtk_column_view_row_widget_parent_class)->update (base, position, item, selected);
+ 
+-  /* A handler can update the row again or remove the cell. Then start over,
+-   * because that does nothing for cells that are up to date */
++  /* A handler can update the row again or remove the cell. Then update the
++   * cell again or start over, which does nothing for cells that are up to date */
+   child = gtk_widget_get_first_child (GTK_WIDGET (self));
+   while (child)
+     {
+@@ -109,10 +109,12 @@ gtk_column_view_row_widget_update (GtkListItemBase *base,
+                                  gtk_list_item_base_get_item (base),
+                                  gtk_list_item_base_get_selected (base));
+ 
+-      if (gtk_widget_get_parent (cell) == GTK_WIDGET (self))
+-        child = gtk_widget_get_next_sibling (cell);
+-      else
++      if (gtk_widget_get_parent (cell) != GTK_WIDGET (self))
+         child = gtk_widget_get_first_child (GTK_WIDGET (self));
++      else if (gtk_list_item_base_get_position (GTK_LIST_ITEM_BASE (cell)) == gtk_list_item_base_get_position (base) &&
++               gtk_list_item_base_get_item (GTK_LIST_ITEM_BASE (cell)) == gtk_list_item_base_get_item (base) &&
++               gtk_list_item_base_get_selected (GTK_LIST_ITEM_BASE (cell)) == gtk_list_item_base_get_selected (base))
++        child = gtk_widget_get_next_sibling (cell);
+ 
+       g_object_unref (cell);
+     }
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index 7734e35babab0bc861b3d6b02d4812b8c461e814..5fb0a449f9cd631d0c546258bcf6f7a68c488a58 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -3081,7 +3081,13 @@ gtk_list_base_set_model (GtkListBase       *self,
+   if (model)
+     {
+       priv->model = g_object_ref (model);
+-      gtk_list_item_manager_set_model (priv->item_manager, model);
++      /* Both the rows that go and the new ones have handlers that can set
++       * another model */
++      gtk_list_item_manager_set_model (priv->item_manager, NULL);
++      if (priv->model == model)
++        gtk_list_item_manager_set_model (priv->item_manager, model);
++      if (priv->model != model)
++        return TRUE;
+       /* This has to run after the handler of the item manager */
+       g_signal_connect_swapped (model, "items-changed", G_CALLBACK (gtk_list_base_model_items_changed_cb), self);
+       g_signal_connect_swapped (model, "selection-changed", G_CALLBACK (gtk_list_base_model_selection_changed_cb), self);
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f070a78c6e8 100644
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -40,6 +40,10 @@ struct _GtkListItemManager
+   GtkRbTree *items;
+   GSList *trackers;
+ 
++  /* These change when a handler uses the list while it updates the widgets */
++  guint tiles_serial; /* the tiles or their widgets */
++  guint items_serial; /* the items or their selection */
++
+   GtkListTile * (* split_func) (GtkWidget *, GtkListTile *, guint);
+   GtkListItemBase * (* create_widget) (GtkWidget *);
+   void (* prepare_section) (GtkWidget *, GtkListTile *, guint);
+@@ -1342,7 +1346,8 @@ gtk_list_tile_find_widget_before (GtkListTile *tile)
+        other;
+        other = gtk_rb_tree_node_get_previous (other))
+      {
+-       if (other->widget)
++       /* A new widget gets its parent after the handlers have seen it */
++       if (other->widget && gtk_widget_get_parent (other->widget))
+          return other->widget;
+      }
+ 
+@@ -1456,10 +1461,30 @@ gtk_list_item_manager_clear_sections (GtkListItemManager *self,
+     }
+ }
+ 
++static void
++gtk_list_item_manager_update_item (GtkListItemManager *self,
++                                   GtkListItemBase    *widget,
++                                   guint               position,
++                                   gpointer            item)
++{
++  g_object_ref (widget);
++
++  gtk_list_item_base_update (widget,
++                             position,
++                             item,
++                             gtk_selection_model_is_selected (self->model, position));
++  gtk_accessible_update_relation (GTK_ACCESSIBLE (widget),
++                                  GTK_ACCESSIBLE_RELATION_POS_IN_SET, gtk_list_item_base_get_position (widget) + 1,
++                                  GTK_ACCESSIBLE_RELATION_SET_SIZE, gtk_list_item_manager_get_n_items (self),
++                                  -1);
++
++  g_object_unref (widget);
++}
++
+ /* Gives the header of the section that has the item at position its new range */
+ static void
+ gtk_list_item_manager_update_header (GtkListItemManager *self,
+-                                     GtkListTile        *header,
++                                     GtkListHeaderBase  *widget,
+                                      guint               position)
+ {
+   guint start, end;
+@@ -1467,22 +1492,138 @@ gtk_list_item_manager_update_header (GtkListItemManager *self,
+ 
+   gtk_section_model_get_section (GTK_SECTION_MODEL (self->model), position, &start, &end);
+   item = g_list_model_get_item (G_LIST_MODEL (self->model), start);
+-  gtk_list_header_base_update (GTK_LIST_HEADER_BASE (header->widget), item, start, end);
++  gtk_list_header_base_update (widget, item, start, end);
+   g_object_unref (item);
+ }
+ 
+-static void
+-gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+-                                    GtkListItemChange  *change,
+-                                    guint               update_start)
++static GtkListTile *
++gtk_list_item_manager_find_widget (GtkListItemManager *self,
++                                   GtkWidget          *widget,
++                                   guint              *position)
++{
++  GtkListTile *tile;
++
++  *position = 0;
++
++  for (tile = gtk_rb_tree_get_first (self->items);
++       tile && tile->widget != widget;
++       tile = gtk_rb_tree_node_get_next (tile))
++    *position += tile->n_items;
++
++  return tile;
++}
++
++/* Gives the tile of a header or an item a widget, and updates that.
++ *
++ * This runs handlers of the application, and they can use the list. Returns
++ * FALSE if they did. The tile can be gone then.
++ */
++static gboolean
++gtk_list_item_manager_ensure_widget (GtkListItemManager *self,
++                                     GtkListItemChange  *change,
++                                     GtkListTile        *tile,
++                                     guint               position,
++                                     gboolean            update)
++{
++  GtkWidget *widget = tile->widget;
++  gboolean is_item = tile->type == GTK_LIST_TILE_ITEM;
++  gboolean is_new = widget == NULL || gtk_widget_get_parent (widget) == NULL;
++  gpointer item = NULL;
++  guint tiles_serial = self->tiles_serial;
++  guint items_serial = self->items_serial;
++
++  if (widget == NULL)
++    {
++      if (is_item)
++        {
++          item = g_list_model_get_item (G_LIST_MODEL (self->model), position);
++          widget = GTK_WIDGET (gtk_list_item_change_get (change, item));
++        }
++      else
++        {
++          widget = GTK_WIDGET (gtk_list_item_change_get_header (change));
++        }
++
++      if (widget == NULL)
++        {
++          gboolean can_select = !GTK_IS_NO_SELECTION (self->model);
++
++          if (is_item)
++            widget = GTK_WIDGET (self->create_widget (self->widget));
++          else
++            widget = GTK_WIDGET (self->create_header_widget (self->widget));
++
++          if (self->tiles_serial != tiles_serial)
++            {
++              g_object_ref_sink (widget);
++              g_object_unref (widget);
++              g_clear_object (&item);
++              return FALSE;
++            }
++
++          if (is_item)
++            gtk_list_item_base_set_can_select (GTK_LIST_ITEM_BASE (widget), can_select);
++        }
++
++      tile->widget = widget;
++    }
++  else if (update)
++    {
++      if (is_item)
++        item = g_object_ref (gtk_list_item_base_get_item (GTK_LIST_ITEM_BASE (widget)));
++    }
++  else if (!is_new)
++    {
++      return TRUE;
++    }
++
++  g_object_ref_sink (widget);
++
++  if (!is_item)
++    gtk_list_item_manager_update_header (self, GTK_LIST_HEADER_BASE (widget), position);
++  else if (item)
++    gtk_list_item_manager_update_item (self, GTK_LIST_ITEM_BASE (widget), position, item);
++  g_clear_object (&item);
++
++  /* The handlers changed the items, but the widget got the old one after that */
++  while (self->items_serial != items_serial &&
++         gtk_list_item_manager_find_widget (self, widget, &position))
++    {
++      items_serial = self->items_serial;
++
++      if (is_item)
++        {
++          item = g_list_model_get_item (G_LIST_MODEL (self->model), position);
++          gtk_list_item_manager_update_item (self, GTK_LIST_ITEM_BASE (widget), position, item);
++          g_object_unref (item);
++        }
++      else
++        {
++          gtk_list_item_manager_update_header (self, GTK_LIST_HEADER_BASE (widget), position);
++        }
++    }
++
++  if (self->tiles_serial != tiles_serial)
++    tile = gtk_list_item_manager_find_widget (self, widget, &position);
++  if (tile && is_new)
++    gtk_widget_insert_after (widget, self->widget, gtk_list_tile_find_widget_before (tile));
++
++  g_object_unref (widget);
++
++  return self->tiles_serial == tiles_serial;
++}
++
++/* Returns FALSE if a handler used the list before all widgets were there */
++static gboolean
++gtk_list_item_manager_try_ensure_items (GtkListItemManager *self,
++                                        GtkListItemChange  *change,
++                                        guint               update_start)
+ {
+   GtkListTile *tile, *header;
+-  GtkWidget *insert_after;
+   guint position, i, n_items, query_n_items, offset;
+   gboolean tracked, has_sections;
+ 
+-  if (self->model == NULL || gtk_list_item_manager_is_outdated (self))
+-    return;
++  self->tiles_serial++;
+ 
+   n_items = g_list_model_get_n_items (G_LIST_MODEL (self->model));
+   position = 0;
+@@ -1512,7 +1653,6 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+           if (header->type == GTK_LIST_TILE_UNMATCHED_HEADER)
+             {
+               guint start, end;
+-              gpointer item;
+ 
+               gtk_section_model_get_section (GTK_SECTION_MODEL (self->model), position, &start, &end);
+               header = gtk_list_item_manager_insert_section (self,
+@@ -1520,30 +1660,15 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+                                                              GTK_LIST_TILE_UNMATCHED_FOOTER,
+                                                              GTK_LIST_TILE_HEADER);
+               g_assert (header != NULL && header->widget == NULL);
+-              header->widget = GTK_WIDGET (gtk_list_item_change_get_header (change));
+-              if (header->widget == NULL)
+-                header->widget = GTK_WIDGET (self->create_header_widget (self->widget));
+-              item = g_list_model_get_item (G_LIST_MODEL (self->model), start);
+-              gtk_list_header_base_update (GTK_LIST_HEADER_BASE (header->widget),
+-                                           item,
+-                                           start, end);
+-              g_object_unref (item);
+-              gtk_widget_insert_after (header->widget,
+-                                       self->widget,
+-                                       gtk_list_tile_find_widget_before (header));
+-
+               gtk_list_item_manager_insert_section (self,
+                                                     end,
+                                                     GTK_LIST_TILE_FOOTER,
+                                                     GTK_LIST_TILE_UNMATCHED_HEADER);
+             }
+-          else if (update_start != G_MAXUINT)
+-            {
+-              gtk_list_item_manager_update_header (self, header, position);
+-            }
+-        }
+ 
+-      insert_after = gtk_list_tile_find_widget_before (tile);
++          if (!gtk_list_item_manager_ensure_widget (self, change, header, position, update_start != G_MAXUINT))
++            return FALSE;
++        }
+ 
+       for (i = 0; i < query_n_items;)
+         {
+@@ -1555,42 +1680,8 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+               if (tile->n_items > 1)
+                 gtk_list_item_manager_ensure_split (self, tile, 1);
+ 
+-              if (tile->widget == NULL)
+-                {
+-                  gpointer item = g_list_model_get_item (G_LIST_MODEL (self->model), position + i);
+-                  tile->widget = GTK_WIDGET (gtk_list_item_change_get (change, item));
+-                  if (tile->widget == NULL)
+-                    {
+-                      tile->widget = GTK_WIDGET (self->create_widget (self->widget));
+-                      gtk_list_item_base_set_can_select (GTK_LIST_ITEM_BASE (tile->widget),
+-                                                         !GTK_IS_NO_SELECTION (self->model));
+-                    }
+-                  gtk_list_item_base_update (GTK_LIST_ITEM_BASE (tile->widget),
+-                                             position + i,
+-                                             item,
+-                                             gtk_selection_model_is_selected (self->model, position + i));
+-                  gtk_accessible_update_relation (GTK_ACCESSIBLE (tile->widget),
+-                                                  GTK_ACCESSIBLE_RELATION_POS_IN_SET, position + i + 1,
+-                                                  GTK_ACCESSIBLE_RELATION_SET_SIZE, g_list_model_get_n_items (G_LIST_MODEL (self->model)),
+-                                                  -1);
+-
+-                  g_object_unref (item);
+-                  gtk_widget_insert_after (tile->widget, self->widget, insert_after);
+-                }
+-              else
+-                {
+-                  if (update_start <= position + i)
+-                    {
+-                      gtk_list_item_base_update (GTK_LIST_ITEM_BASE (tile->widget),
+-                                                 position + i,
+-                                                 gtk_list_item_base_get_item (GTK_LIST_ITEM_BASE (tile->widget)),
+-                                                 gtk_selection_model_is_selected (self->model, position + i));
+-                      gtk_accessible_update_relation (GTK_ACCESSIBLE (tile->widget),
+-                                                      GTK_ACCESSIBLE_RELATION_POS_IN_SET, position + i + 1,
+-                                                      -1);
+-                    }
+-                }
+-              insert_after = tile->widget;
++              if (!gtk_list_item_manager_ensure_widget (self, change, tile, position + i, update_start <= position + i))
++                return FALSE;
+               i++;
+               break;
+ 
+@@ -1598,34 +1689,23 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+               if (has_sections)
+                 {
+                   guint start, end;
+-                  gpointer item;
+ 
+                   gtk_section_model_get_section (GTK_SECTION_MODEL (self->model), position + i, &start, &end);
+ 
+                   gtk_list_tile_set_type (tile, GTK_LIST_TILE_HEADER);
+                   g_assert (tile->widget == NULL);
+-                  tile->widget = GTK_WIDGET (gtk_list_item_change_get_header (change));
+-                  if (tile->widget == NULL)
+-                    tile->widget = GTK_WIDGET (self->create_header_widget (self->widget));
+-                  item = g_list_model_get_item (G_LIST_MODEL (self->model), start);
+-                  gtk_list_header_base_update (GTK_LIST_HEADER_BASE (tile->widget),
+-                                               item,
+-                                               start, end);
+-                  g_object_unref (item);
+-                  gtk_widget_insert_after (tile->widget, self->widget, insert_after);
+-                  insert_after = tile->widget;
+-
+                   gtk_list_item_manager_insert_section (self,
+                                                         end,
+                                                         GTK_LIST_TILE_FOOTER,
+                                                         GTK_LIST_TILE_UNMATCHED_HEADER);
++                  if (!gtk_list_item_manager_ensure_widget (self, change, tile, position + i, FALSE))
++                    return FALSE;
+                 }
+               break;
+ 
+             case GTK_LIST_TILE_HEADER:
+-              if (update_start != G_MAXUINT)
+-                gtk_list_item_manager_update_header (self, tile, position + i);
+-              insert_after = tile->widget;
++              if (!gtk_list_item_manager_ensure_widget (self, change, tile, position + i, update_start != G_MAXUINT))
++                return FALSE;
+               break;
+ 
+             case GTK_LIST_TILE_FOOTER:
+@@ -1642,11 +1722,32 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+ 
+       position += query_n_items;
+     }
++
++  return TRUE;
++}
++
++static void
++gtk_list_item_manager_ensure_items (GtkListItemManager *self,
++                                    GtkListItemChange  *change,
++                                    guint               update_start)
++{
++  GtkWidget *widget = g_object_ref (self->widget);
++
++  g_object_ref (self);
++
++  while (self->model != NULL &&
++         !gtk_list_item_manager_is_outdated (self) &&
++         !gtk_list_item_manager_try_ensure_items (self, change, update_start))
++    { }
++
++  g_object_unref (self);
++  g_object_unref (widget);
+ }
+ 
+ /* An item that was removed and added again in the same change */
+ typedef struct
+ {
++  GtkListItemBase *widget;
+   guint old_position;
+   guint new_position;
+ } GtkListItemMove;
+@@ -1736,7 +1837,12 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+   GtkWidget *focus_child;
+   GArray *moves;
+   GSList *l;
+-  guint n_items, n_tile_items;
++  guint i, n_items, n_tile_items, items_serial;
++
++  g_object_ref (self);
++  g_object_ref (self->widget);
++  self->tiles_serial++;
++  items_serial = ++self->items_serial;
+ 
+   n_items = g_list_model_get_n_items (G_LIST_MODEL (self->model));
+   n_tile_items = gtk_list_item_manager_get_n_items (self);
+@@ -1779,11 +1885,11 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+     {
+       GtkListTile *tile, *new_tile;
+       GtkWidget *insert_after;
+-      guint i, offset;
++      guint offset;
+ 
+       tile = gtk_list_item_manager_get_nth (self, position, &offset);
+       for (new_tile = tile ? gtk_rb_tree_node_get_previous (tile) : gtk_rb_tree_get_last (self->items);
+-           new_tile && new_tile->widget == NULL;
++           new_tile && (new_tile->widget == NULL || gtk_widget_get_parent (new_tile->widget) == NULL);
+            new_tile = gtk_rb_tree_node_get_previous (new_tile))
+         { }
+       if (new_tile)
+@@ -1824,19 +1930,9 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+           else
+             tile = gtk_list_item_manager_ensure_split (self, tile, 1);
+ 
+-          g_array_append_val (moves, ((GtkListItemMove) { gtk_list_item_base_get_position (widget) - position, i }));
++          g_array_append_val (moves, ((GtkListItemMove) { widget, gtk_list_item_base_get_position (widget) - position, i }));
+ 
+           new_tile->widget = GTK_WIDGET (widget);
+-          gtk_list_item_base_update (widget,
+-                                     position + i,
+-                                     item,
+-                                     gtk_selection_model_is_selected (self->model, position + i));
+-
+-          gtk_accessible_update_relation (GTK_ACCESSIBLE (widget),
+-                                          GTK_ACCESSIBLE_RELATION_POS_IN_SET, position + i + 1,
+-                                          GTK_ACCESSIBLE_RELATION_SET_SIZE, g_list_model_get_n_items (G_LIST_MODEL (self->model)),
+-                                          -1);
+-
+           gtk_widget_insert_after (new_tile->widget, self->widget, insert_after);
+           insert_after = new_tile->widget;
+         }
+@@ -1881,10 +1977,14 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+             }
+           else
+             {
+-              /* item was put in its right place in the expensive loop above,
+-               * and we updated its position while at it. So grab it from there.
+-               */
+-              tracker->position = gtk_list_item_base_get_position (tracker->widget);
++              /* item was put in its right place in the expensive loop above */
++              for (i = 0; i < moves->len; i++)
++                {
++                  GtkListItemMove *move = &g_array_index (moves, GtkListItemMove, i);
++
++                  if (move->widget == tracker->widget)
++                    tracker->position = position + move->new_position;
++                }
+             }
+         }
+       else
+@@ -1893,13 +1993,30 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+         }
+     }
+ 
+-  gtk_list_item_manager_ensure_items (self, &change, position + added);
++  /* Handlers of the application run from here on. They can use the list, now
++   * that the tiles and the trackers match the model. */
++  for (i = 0; i < moves->len && self->items_serial == items_serial; i++)
++    {
++      GtkListItemMove *move = &g_array_index (moves, GtkListItemMove, i);
++      GtkListTile *tile = gtk_list_item_manager_get_nth (self, position + move->new_position, NULL);
++
++      if (tile->widget)
++        gtk_list_item_manager_update_item (self,
++                                           GTK_LIST_ITEM_BASE (tile->widget),
++                                           position + move->new_position,
++                                           gtk_list_item_base_get_item (GTK_LIST_ITEM_BASE (tile->widget)));
++    }
++
++  /* If the items changed again, the places of the moves are outdated */
++  gtk_list_item_manager_ensure_items (self, &change,
++                                      self->items_serial == items_serial ? position + added : position);
+ 
+   /* final loop through the trackers: Grab the missing widgets.
+    * For items that had been removed and a new position was set, grab
+-   * their item now that we ensured it exists.
++   * their item now that we ensured it exists. If a handler changed the
++   * model before us, that is left to the change that we have yet to see.
+    */
+-  for (l = self->trackers; l; l = l->next)
++  for (l = gtk_list_item_manager_is_outdated (self) ? NULL : self->trackers; l; l = l->next)
+     {
+       GtkListItemTracker *tracker = l->data;
+       GtkListTile *tile;
+@@ -1925,6 +2042,8 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+   g_clear_object (&focus_child);
+ 
+   gtk_widget_queue_resize (self->widget);
++  g_object_unref (self->widget);
++  g_object_unref (self);
+ }
+ 
+ static void
+@@ -1970,6 +2089,11 @@ gtk_list_item_manager_model_sections_changed_cb (GListModel         *model,
+   if (n_items == 0)
+     return;
+ 
++  g_object_ref (self);
++  g_object_ref (self->widget);
++  self->tiles_serial++;
++  self->items_serial++;
++
+   gtk_list_item_change_init (&change);
+ 
+   tile = gtk_list_item_manager_get_nth (self, position, &offset);
+@@ -2016,6 +2140,8 @@ gtk_list_item_manager_model_sections_changed_cb (GListModel         *model,
+   gtk_list_item_change_finish (&change);
+ 
+   gtk_widget_queue_resize (GTK_WIDGET (self->widget));
++  g_object_unref (self->widget);
++  g_object_unref (self);
+ }
+ 
+ static void
+@@ -2027,6 +2153,8 @@ gtk_list_item_manager_model_selection_changed_cb (GListModel         *model,
+   guint end = position + n_items;
+ 
+   g_object_ref (self);
++  self->tiles_serial++;
++  self->items_serial++;
+ 
+   /* An item can have a handler that changes the list, so find each tile again.
+    * The selection can also change before we have seen the items change. An item
+@@ -2063,9 +2191,11 @@ gtk_list_item_manager_clear_model (GtkListItemManager *self)
+   if (self->model == NULL)
+     return;
+ 
++  self->tiles_serial++;
++  self->items_serial++;
++
+   gtk_list_item_change_init (&change);
+   gtk_list_item_manager_remove_items (self, &change, 0, gtk_list_item_manager_get_n_items (self));
+-  gtk_list_item_change_finish (&change);
+   for (l = self->trackers; l; l = l->next)
+     {
+       gtk_list_item_tracker_unset_position (self, l->data);
+@@ -2088,6 +2218,9 @@ gtk_list_item_manager_clear_model (GtkListItemManager *self)
+   gtk_list_item_manager_gc_tiles (self);
+ 
+   g_assert (gtk_rb_tree_get_root (self->items) == NULL);
++
++  /* This runs handlers of the application, and they can set a model */
++  gtk_list_item_change_finish (&change);
+ }
+ 
+ static void
+@@ -2261,7 +2394,11 @@ gtk_list_item_tracker_set_position (GtkListItemManager *self,
+   gtk_list_item_manager_ensure_items (self, &change, G_MAXUINT);
+   gtk_list_item_change_finish (&change);
+ 
+-  tile = gtk_list_item_manager_get_nth (self, position, NULL);
++  /* A handler can have moved the tracker, or freed it */
++  if (!g_slist_find (self->trackers, tracker))
++    return;
++
++  tile = gtk_list_item_manager_get_nth (self, tracker->position, NULL);
+   if (tile)
+     tracker->widget = GTK_LIST_ITEM_BASE (tile->widget);
+ 
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index cf3968c0c4113d33e698882c8e5d71031f02fac8..c0583c8bf352155f148bd3f16fdf8e8732f08e1d 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -1430,6 +1430,148 @@ test_change_in_cell_selected (void)
+   g_object_unref (column);
+ }
+ 
++static void
++handler_remove (GtkWidget     *view,
++                GtkStringList *list)
++{
++  guint n_items = g_list_model_get_n_items (G_LIST_MODEL (list));
++
++  gtk_string_list_splice (list, 2, n_items - 2, NULL);
++}
++
++static void
++handler_insert (GtkWidget     *view,
++                GtkStringList *list)
++{
++  const char *added[] = { "x", "y", "z", NULL };
++
++  gtk_string_list_splice (list, 0, 1, added);
++}
++
++static void
++handler_unset_model (GtkWidget     *view,
++                     GtkStringList *list)
++{
++  g_object_set (view, "model", NULL, NULL);
++}
++
++static void
++handler_scroll (GtkWidget     *view,
++                GtkStringList *list)
++{
++  scroll_to (view, g_list_model_get_n_items (G_LIST_MODEL (list)) - 1, GTK_LIST_SCROLL_FOCUS);
++}
++
++typedef struct
++{
++  const char *signal;
++  void (* change) (GtkWidget     *view,
++                   GtkStringList *list);
++  GtkWidget *view;
++  GtkStringList *list;
++  gboolean armed;
++  guint n_changes;
++} ChangeInHandler;
++
++static void
++change_in_handler_cb (ChangeInHandler *data)
++{
++  if (!data->armed)
++    return;
++
++  data->armed = FALSE;
++  data->n_changes++;
++  data->change (data->view, data->list);
++}
++
++static void
++setup_change_in_handler (GtkSignalListItemFactory *factory,
++                         GObject                  *item,
++                         ChangeInHandler          *data)
++{
++  g_signal_connect_swapped (item, data->signal, G_CALLBACK (change_in_handler_cb), data);
++}
++
++static int
++compare_backward (gconstpointer a,
++                  gconstpointer b,
++                  gpointer      data)
++{
++  return strcmp (gtk_string_object_get_string ((GtkStringObject *) b),
++                 gtk_string_object_get_string ((GtkStringObject *) a));
++}
++
++/* Uses the list in the handlers of its items while it updates them */
++static void
++test_change_in_handler (gconstpointer type)
++{
++  const char *signals[] = { "setup", "bind", "unbind", "notify::item", "notify::position", "notify::selected" };
++  void (* changes[]) (GtkWidget *, GtkStringList *) = { handler_remove, handler_insert, handler_unset_model, handler_scroll };
++  const char *added[] = { "a", "b", "c", NULL };
++
++  for (guint i = 0; i < G_N_ELEMENTS (signals) * G_N_ELEMENTS (changes); i++)
++    {
++      Fixture fixture;
++      GtkStringList *list = gtk_string_list_new (NULL);
++      GtkSortListModel *sorted = gtk_sort_list_model_new (g_object_ref (G_LIST_MODEL (list)), NULL);
++      GtkSelectionModel *model = GTK_SELECTION_MODEL (gtk_multi_selection_new (G_LIST_MODEL (sorted)));
++      GtkWidget *view = create_view (GPOINTER_TO_SIZE (type), g_object_ref (model));
++      GtkListItemFactory *factory = create_factory ();
++      ChangeInHandler data = {
++        .signal = signals[i / G_N_ELEMENTS (changes)],
++        .change = changes[i % G_N_ELEMENTS (changes)],
++        .view = view,
++        .list = list,
++      };
++
++      fill_list (list, 20);
++
++      if (g_str_has_prefix (data.signal, "notify"))
++        g_signal_connect (factory, "setup", G_CALLBACK (setup_change_in_handler), &data);
++      else
++        g_signal_connect_swapped (factory, data.signal, G_CALLBACK (change_in_handler_cb), &data);
++
++      if (GTK_IS_COLUMN_VIEW (view))
++        {
++          GtkColumnViewColumn *column = g_list_model_get_item (gtk_column_view_get_columns (GTK_COLUMN_VIEW (view)), 0);
++
++          gtk_column_view_column_set_factory (column, factory);
++          g_object_unref (column);
++        }
++      else
++        {
++          g_object_set (view, "factory", factory, NULL);
++        }
++
++      open_window (&fixture, view, GTK_LIST_TAB_ALL);
++
++      for (guint change = 0; change < 3; change++)
++        {
++          scroll_to (view, 1, GTK_LIST_SCROLL_FOCUS);
++          data.armed = TRUE;
++
++          if (change == 0)
++            gtk_string_list_splice (list, 0, 1, added);
++          else if (change == 1)
++            gtk_sort_list_model_set_sorter (sorted, GTK_SORTER (gtk_custom_sorter_new (compare_backward, NULL, NULL)));
++          else
++            gtk_selection_model_select_range (model, 0, 2, TRUE);
++
++          data.armed = FALSE;
++          g_object_set (view, "model", model, NULL);
++          gtk_test_widget_wait_for_draw (fixture.window);
++          assert_rows_match_items (&fixture, G_LIST_MODEL (model));
++        }
++
++      g_assert_cmpuint (data.n_changes, >, 0);
++
++      gtk_window_destroy (GTK_WINDOW (fixture.window));
++      g_object_unref (factory);
++      g_object_unref (model);
++      g_object_unref (list);
++    }
++}
++
+ static void
+ bind_unselectable (GtkSignalListItemFactory *factory,
+                    GObject                  *item,
+@@ -2305,6 +2447,7 @@ add_tests (const char *name,
+     { "accessible-selected", test_accessible_selected },
+     { "accessible-unselectable", test_accessible_unselectable },
+     { "change-in-selected", test_change_in_selected },
++    { "change-in-handler", test_change_in_handler },
+     { "before-size/grab", test_grab_before_size },
+     { "before-size/scroll-to", test_scroll_to_before_size },
+     { "multi-selection", test_multi_selection },

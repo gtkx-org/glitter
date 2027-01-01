@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:36:42 +0100
+Subject: [PATCH] layout: Move the cursor between right-to-left lines
+
+When pango_layout_move_cursor_visually() moved to another line, it placed the
+cursor at the edge of that line only in left-to-right text. In right-to-left
+text it kept the position from the line before. Moving left from the end of a
+paragraph went to the end of the next one, and moving right from the start of
+a wrapped line did not move at all.
+
+Enter the new line at the edge that matches the direction of the movement,
+whatever the direction of the text.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4164
+Packet: pango-rtl-line-changes
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/pango/pango-layout.c b/pango/pango-layout.c
+index c4a3141c66b5796a6a2f9708f7f5952722fb611c..f9c41b3a01a5a47469d9a06496b0d18d81581efa 100644
+--- a/pango/pango-layout.c
++++ b/pango/pango-layout.c
+@@ -2225,18 +2225,13 @@ pango_layout_move_cursor_visually (PangoLayout *layout,
+ 
+       n_vis = cursors->len;
+ 
+-      if (off_start && direction < 0)
+-        {
+-          vis_pos = n_vis;
+-          if (paragraph_boundary)
+-            vis_pos++;
+-        }
+-      else if (off_end && direction > 0)
+-        {
+-          vis_pos = 0;
+-          if (paragraph_boundary)
+-            vis_pos--;
+-        }
++      /* The cursors of a line that is wrapped leave out its end, which is
++       * the start of the next line
++       */
++      if (direction < 0)
++        vis_pos = off_end && !paragraph_boundary ? n_vis - 1 : n_vis;
++      else
++        vis_pos = off_end && !paragraph_boundary ? 0 : -1;
+     }
+ 
+   if (direction < 0)
+diff --git a/tests/test-bidi.c b/tests/test-bidi.c
+index febb5384f3313f70859306a696711c968f081b5b..acce71f29823b3a58a1855a24714b37707d71390 100644
+--- a/tests/test-bidi.c
++++ b/tests/test-bidi.c
+@@ -463,6 +463,75 @@ test_move_cursor_para (void)
+   g_object_unref (fontmap);
+ }
+ 
++static int
++move_cursor (PangoLayout *layout,
++             gboolean     strong,
++             int          index,
++             int          direction)
++{
++  const char *text = pango_layout_get_text (layout);
++  int new_index, trailing;
++
++  pango_layout_move_cursor_visually (layout, strong, index, 0, direction, &new_index, &trailing);
++
++  if (new_index == -1 || new_index == G_MAXINT)
++    return new_index;
++
++  return g_utf8_offset_to_pointer (text + new_index, trailing) - text;
++}
++
++/* Check that we get to every position of right-to-left text that has
++ * several lines, in both directions
++ */
++static void
++test_move_cursor_rtl_lines (void)
++{
++  struct {
++    const char *text;
++    int width;
++  } tests[] = {
++    { "אב גד הו", 1 }, // a line for each word
++    { "אב\nגד\n\nהו", -1 },
++  };
++  PangoFontMap *fontmap;
++  PangoContext *context;
++  PangoLayout *layout;
++
++  fontmap = pango_cairo_font_map_new ();
++  context = pango_font_map_create_context (fontmap);
++  layout = pango_layout_new (context);
++
++  for (int i = 0; i < G_N_ELEMENTS (tests); i++)
++    {
++      const char *text = tests[i].text;
++
++      pango_layout_set_text (layout, text, -1);
++      pango_layout_set_width (layout, tests[i].width);
++      g_assert_cmpint (pango_layout_get_line_count (layout), >, 2);
++
++      for (int strong = 0; strong < 2; strong++)
++        {
++          const char *p;
++
++          for (p = text; *p; p = g_utf8_next_char (p))
++            {
++              int index = p - text;
++              int next_index = g_utf8_next_char (p) - text;
++
++              g_assert_cmpint (move_cursor (layout, strong, index, -1), ==, next_index);
++              g_assert_cmpint (move_cursor (layout, strong, next_index, 1), ==, index);
++            }
++
++          g_assert_cmpint (move_cursor (layout, strong, 0, 1), ==, -1);
++          g_assert_cmpint (move_cursor (layout, strong, p - text, -1), ==, G_MAXINT);
++        }
++    }
++
++  g_object_unref (layout);
++  g_object_unref (context);
++  g_object_unref (fontmap);
++}
++
+ static void
+ test_sinhala_cursor (void)
+ {
+@@ -656,6 +725,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/bidi/embedding-levels", test_bidi_embedding_levels);
+   g_test_add_func ("/bidi/move-cursor-line", test_move_cursor_line);
+   g_test_add_func ("/bidi/move-cursor-para", test_move_cursor_para);
++  g_test_add_func ("/bidi/move-cursor-rtl-lines", test_move_cursor_rtl_lines);
+   g_test_add_func ("/bidi/sinhala-cursor", test_sinhala_cursor);
+   g_test_add_func ("/bidi/nested", test_bidi_nested);
+ 

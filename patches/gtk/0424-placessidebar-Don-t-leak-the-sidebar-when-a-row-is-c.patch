@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:30:56 +0100
+Subject: [PATCH] placessidebar: Don't leak the sidebar when a row is clicked
+
+Every click on a place took a reference to the sidebar and never dropped
+it, so a file chooser left its sidebar in memory once it was closed. The
+handler does not need the sidebar, so don't ask the row for it.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4170
+Packet: gtk-places-sidebar-kept
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtkplacessidebar.c b/gtk/gtkplacessidebar.c
+index 0e694eccadc01411e482734d560e3c9e5b4b6750..be8d640e5bb19b4c2e67f06001c2c8a797398233 100644
+--- a/gtk/gtkplacessidebar.c
++++ b/gtk/gtkplacessidebar.c
+@@ -3428,16 +3428,10 @@ on_row_released (GtkGestureClick *gesture,
+                  double           y,
+                  GtkSidebarRow   *row)
+ {
+-  GtkPlacesSidebar *sidebar;
+-  GtkPlacesSectionType section_type;
+   GtkPlacesPlaceType row_type;
+   guint button, state;
+ 
+-  g_object_get (row,
+-                "sidebar", &sidebar,
+-                "section_type", &section_type,
+-                "place-type", &row_type,
+-                NULL);
++  g_object_get (row, "place-type", &row_type, NULL);
+ 
+   button = gtk_gesture_single_get_current_button (GTK_GESTURE_SINGLE (gesture));
+   state = gtk_event_controller_get_current_event_state (GTK_EVENT_CONTROLLER (gesture));
+diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
+index bab64f355a5baec883bdc40fbb5f9b2c73c0562c..f5985352aad17f3f0b30e944941fe536e121e72e 100644
+--- a/testsuite/gtk/gestures.c
++++ b/testsuite/gtk/gestures.c
+@@ -2806,6 +2806,53 @@ test_touch_calendar (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static GtkWidget *
++find_child_of_type (GtkWidget  *widget,
++                    const char *type_name)
++{
++  if (g_str_equal (G_OBJECT_TYPE_NAME (widget), type_name))
++    return widget;
++
++  for (GtkWidget *child = gtk_widget_get_first_child (widget); child; child = gtk_widget_get_next_sibling (child))
++    {
++      GtkWidget *found = find_child_of_type (child, type_name);
++
++      if (found)
++        return found;
++    }
++
++  return NULL;
++}
++
++static void
++test_places_sidebar (void)
++{
++  GtkWidget *window, *sidebar, *row;
++  double x, y;
++
++  window = gtk_window_new ();
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++  gtk_window_set_child (GTK_WINDOW (window), gtk_file_chooser_widget_new (GTK_FILE_CHOOSER_ACTION_OPEN));
++G_GNUC_END_IGNORE_DEPRECATIONS
++  show_toplevel (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  sidebar = find_child_of_type (window, "GtkPlacesSidebar");
++  row = find_child_of_type (sidebar, "GtkSidebarRow");
++  while (!gtk_widget_get_mapped (row))
++    row = gtk_widget_get_next_sibling (row);
++
++  widget_to_surface_coords (row, 5, 5, &x, &y);
++  point_update (&mouse_state, window, x, y);
++  point_press (&mouse_state, window, GDK_BUTTON_SECONDARY);
++  point_release (&mouse_state, GDK_BUTTON_SECONDARY);
++
++  g_object_add_weak_pointer (G_OBJECT (sidebar), (gpointer *) &sidebar);
++  gtk_window_destroy (GTK_WINDOW (window));
++  while (g_main_context_iteration (NULL, FALSE));
++  g_assert_null (sidebar);
++}
++
+ static void
+ test_middle_click_without_text (void)
+ {
+@@ -2883,6 +2930,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/gestures/stylus/mouse/secondary", GUINT_TO_POINTER (GDK_BUTTON_SECONDARY), test_stylus_mouse);
+   g_test_add_data_func ("/gestures/stylus/second-touch/lifts-first", GINT_TO_POINTER (TRUE), test_stylus_second_touch);
+   g_test_add_data_func ("/gestures/stylus/second-touch/lifts-last", GINT_TO_POINTER (FALSE), test_stylus_second_touch);
++  g_test_add_func ("/gestures/click/places-sidebar", test_places_sidebar);
+   g_test_add_func ("/gestures/click/middle-click-without-text", test_middle_click_without_text);
+ #if 0
+   g_test_add_func ("/gestures/grabs/gestures-outside-grab", test_gestures_outside_grab);

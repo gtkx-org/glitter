@@ -1,0 +1,380 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:28:08 +0100
+Subject: [PATCH] listbase: Scroll to the edge with Home and End
+
+The keys for the cursor relied on the focus to scroll the list, and that
+only happens when the focus goes to another item. After scrolling away from
+the last item, End did nothing if it had the focus already. So did Home on
+the first item, Page Up and Page Down at the edges, and Down from a header
+to the first item of its section.
+
+Home and End also stopped before the edge if the item there can't take the
+focus, or is larger than the view.
+
+Scroll to the item that the cursor goes to, also if it has the focus. With
+Home and End, scroll to the edge of the list.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/3988
+Packet: gtk-list-home-end-scrolled-away
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+index ce4f6c6b4ef1935df748bb2db8e60e2723863fa4..7734e35babab0bc861b3d6b02d4812b8c461e814 100644
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -831,6 +831,13 @@ gtk_list_base_get_next_focus_position (GtkListBase      *self,
+   return next == pos ? GTK_INVALID_LIST_POSITION : next;
+ }
+ 
++static void gtk_list_base_scroll_to_item (GtkListBase   *self,
++                                          guint          pos,
++                                          GtkScrollInfo *scroll);
++static void gtk_list_base_scroll_to_edge (GtkListBase *self,
++                                          guint        pos,
++                                          GtkPackType  edge);
++
+ /*
+  * gtk_list_base_grab_focus_from_item:
+  * @self: a `GtkListBase`
+@@ -846,6 +853,9 @@ gtk_list_base_get_next_focus_position (GtkListBase      *self,
+  * take the focus. An item needs a widget to know if it can, so this
+  * tries no more items than the list keeps widgets for.
+  *
++ * The list scrolls to the item, also if it has the focus already. From the
++ * first item forward, or from the last one backward, it scrolls to its edge.
++ *
+  * Returns: %TRUE if focusing an item succeeded
+  **/
+ static gboolean
+@@ -857,11 +867,25 @@ gtk_list_base_grab_focus_from_item (GtkListBase      *self,
+                                     gboolean          extend)
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  guint start = pos;
+ 
+   for (guint i = 0; i < priv->center_widgets && pos != GTK_INVALID_LIST_POSITION; i++)
+     {
+-      if (gtk_list_base_grab_focus_on_item (self, pos, select, modify, extend))
+-        return TRUE;
++      if (gtk_list_base_grab_focus_on_item (self, pos, FALSE, FALSE, FALSE))
++        {
++          /* Focusing an item doesn't scroll to it if it has the focus already */
++          if (start == 0 && direction == GTK_DIR_TAB_FORWARD)
++            gtk_list_base_scroll_to_edge (self, pos, GTK_PACK_START);
++          else if (start + 1 == gtk_list_base_get_n_items (self) && direction == GTK_DIR_TAB_BACKWARD)
++            gtk_list_base_scroll_to_edge (self, pos, GTK_PACK_END);
++          else
++            gtk_list_base_scroll_to_item (self, pos, NULL);
++
++          if (select)
++            activate_listitem_select_action (priv, pos, modify, extend);
++
++          return TRUE;
++        }
+ 
+       pos = gtk_list_base_get_next_focus_position (self, pos, direction);
+     }
+@@ -1395,10 +1419,20 @@ gtk_list_base_set_anchor_in_place (GtkListBase *self,
+   gtk_list_base_set_anchor_in_view (self, pos, &area, x, y);
+ }
+ 
++/*
++ * gtk_list_base_scroll_to_item_from:
++ * @self: a `GtkListBase`
++ * @pos: position of the item
++ * @scroll: (nullable) (transfer full): details of how to scroll
++ * @start: where the visible area starts in the direction of the list
++ *
++ * Scrolls to the item as if the list was scrolled to @start.
++ **/
+ static void
+-gtk_list_base_scroll_to_item (GtkListBase   *self,
+-                              guint          pos,
+-                              GtkScrollInfo *scroll)
++gtk_list_base_scroll_to_item_from (GtkListBase   *self,
++                                   guint          pos,
++                                   GtkScrollInfo *scroll,
++                                   int            start)
+ {
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+   GdkRectangle area, viewport;
+@@ -1412,9 +1446,10 @@ gtk_list_base_scroll_to_item (GtkListBase   *self,
+       return;
+     }
+ 
++  viewport.y = start;
+   gtk_list_base_get_adjustment_values (GTK_LIST_BASE (self),
+                                        gtk_list_base_get_orientation (GTK_LIST_BASE (self)),
+-                                       &viewport.y, NULL, &viewport.height);
++                                       NULL, NULL, &viewport.height);
+   gtk_list_base_get_adjustment_values (GTK_LIST_BASE (self),
+                                        gtk_list_base_get_opposite_orientation (GTK_LIST_BASE (self)),
+                                        &viewport.x, NULL, &viewport.width);
+@@ -1450,6 +1485,31 @@ gtk_list_base_scroll_to_item (GtkListBase   *self,
+   g_clear_pointer (&scroll, gtk_scroll_info_unref);
+ }
+ 
++static void
++gtk_list_base_scroll_to_item (GtkListBase   *self,
++                              guint          pos,
++                              GtkScrollInfo *scroll)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  int start;
++
++  gtk_list_base_get_adjustment_values (self, priv->orientation, &start, NULL, NULL);
++  gtk_list_base_scroll_to_item_from (self, pos, scroll, start);
++}
++
++/* Scrolls to the start or the end of the list, or as close to it as the item stays visible */
++static void
++gtk_list_base_scroll_to_edge (GtkListBase *self,
++                              guint        pos,
++                              GtkPackType  edge)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  int size, page_size;
++
++  gtk_list_base_get_adjustment_values (self, priv->orientation, NULL, &size, &page_size);
++  gtk_list_base_scroll_to_item_from (self, pos, NULL, edge == GTK_PACK_START ? 0 : size - page_size);
++}
++
+ static void
+ gtk_list_base_scroll_to_item_action (GtkWidget  *widget,
+                                      const char *action_name,
+@@ -1639,7 +1699,10 @@ gtk_list_base_move_cursor_page_up (GtkWidget *widget,
+     {
+       new_pos = gtk_list_base_move_focus_along (self, new_pos, -1);
+       if (new_pos == pos)
+-        return TRUE;
++        {
++          gtk_list_base_scroll_to_item (self, pos, NULL);
++          return TRUE;
++        }
+     }
+ 
+   g_variant_get (args, "(bbb)", &select, &modify, &extend);
+@@ -1686,7 +1749,10 @@ gtk_list_base_move_cursor_page_down (GtkWidget *widget,
+     {
+       new_pos = gtk_list_base_move_focus_along (self, new_pos, 1);
+       if (new_pos == pos)
+-        return TRUE;
++        {
++          gtk_list_base_scroll_to_item (self, pos, NULL);
++          return TRUE;
++        }
+     }
+ 
+   g_variant_get (args, "(bbb)", &select, &modify, &extend);
+@@ -1779,7 +1845,7 @@ gtk_list_base_move_cursor (GtkWidget *widget,
+ 
+   /* From a header, moving forward goes to the first item of its section */
+   if (from_header && amount > 0 && orientation == gtk_list_base_get_orientation (self) &&
+-      gtk_list_base_grab_focus_on_item (self, old_pos, select, modify, extend))
++      gtk_list_base_grab_focus_from_item (self, old_pos, direction, select, modify, extend))
+     return TRUE;
+ 
+   if (old_pos != new_pos &&
+diff --git a/testsuite/gtk/listview.c b/testsuite/gtk/listview.c
+index a7893f474b4e2cc6b87d92229399d9b7441a6ba6..33aa3add962569512e77457126b16603cc83ca4a 100644
+--- a/testsuite/gtk/listview.c
++++ b/testsuite/gtk/listview.c
+@@ -977,6 +977,129 @@ create_multi_selection (guint n_items)
+   return GTK_SELECTION_MODEL (gtk_multi_selection_new (G_LIST_MODEL (list)));
+ }
+ 
++static GtkAdjustment *
++get_adjustment (Fixture *fixture)
++{
++  return gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (fixture->scrolled_window));
++}
++
++static double
++get_end (Fixture *fixture)
++{
++  return gtk_adjustment_get_upper (get_adjustment (fixture)) - gtk_adjustment_get_page_size (get_adjustment (fixture));
++}
++
++static void
++scroll_to_value (Fixture *fixture,
++                 double   value)
++{
++  gtk_adjustment_set_value (get_adjustment (fixture), value);
++  gtk_test_widget_wait_for_draw (fixture->window);
++}
++
++static void
++assert_scrolled_to (Fixture *fixture,
++                    double   value)
++{
++  gtk_test_widget_wait_for_draw (fixture->window);
++  g_assert_cmpfloat (gtk_adjustment_get_value (get_adjustment (fixture)), ==, value);
++}
++
++/* The keys also scroll to an item that has the focus already */
++static void
++test_scrolled_away_keys (gconstpointer type)
++{
++  const char *end_keys[] = { "End", "<Shift>End", "<Control>End", "<Shift><Control>End", "Page_Down" };
++  const char *start_keys[] = { "Home", "<Shift>Home", "<Control>Home", "<Shift><Control>Home", "Page_Up" };
++  Fixture fixture;
++
++  open_view (&fixture, type, create_multi_selection (100), GTK_LIST_TAB_ALL);
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++
++  press_key (&fixture, "End");
++  assert_scrolled_to (&fixture, get_end (&fixture));
++  for (guint i = 0; i < G_N_ELEMENTS (end_keys); i++)
++    {
++      scroll_to_value (&fixture, get_end (&fixture) - 1000);
++      press_key (&fixture, end_keys[i]);
++      assert_focus_item (&fixture, "99");
++      assert_scrolled_to (&fixture, get_end (&fixture));
++    }
++
++  press_key (&fixture, "Home");
++  assert_scrolled_to (&fixture, 0);
++  for (guint i = 0; i < G_N_ELEMENTS (start_keys); i++)
++    {
++      scroll_to_value (&fixture, 1000);
++      press_key (&fixture, start_keys[i]);
++      assert_focus_item (&fixture, "0");
++      assert_scrolled_to (&fixture, 0);
++    }
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++/* The list goes to its edge, and not only to the item next to it that can take the focus */
++static void
++test_unfocusable_edges (gconstpointer type)
++{
++  Fixture fixture;
++
++  open_window (&fixture, create_unfocusable_view (GPOINTER_TO_SIZE (type), 100, "0 99"), GTK_LIST_TAB_ALL);
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++
++  press_key (&fixture, "End");
++  assert_focus_item (&fixture, "98");
++  assert_scrolled_to (&fixture, get_end (&fixture));
++  scroll_to_value (&fixture, get_end (&fixture) - 1000);
++  press_key (&fixture, "End");
++  assert_scrolled_to (&fixture, get_end (&fixture));
++
++  press_key (&fixture, "Home");
++  assert_focus_item (&fixture, "1");
++  assert_scrolled_to (&fixture, 0);
++  scroll_to_value (&fixture, 1000);
++  press_key (&fixture, "Home");
++  assert_scrolled_to (&fixture, 0);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
++static void
++bind_large_ends (GtkSignalListItemFactory *factory,
++                 GtkListItem              *item)
++{
++  guint position = gtk_list_item_get_position (item);
++
++  gtk_widget_set_size_request (gtk_list_item_get_child (item), -1, position == 0 || position == 99 ? 500 : -1);
++}
++
++/* Items at the edges that are larger than the view */
++static void
++test_large_ends (void)
++{
++  Fixture fixture;
++  GtkListItemFactory *factory = create_factory ();
++
++  g_signal_connect (factory, "bind", G_CALLBACK (bind_large_ends), NULL);
++  open_window (&fixture, gtk_list_view_new (create_multi_selection (100), factory), GTK_LIST_TAB_ALL);
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++
++  press_key (&fixture, "End");
++  assert_scrolled_to (&fixture, get_end (&fixture));
++  scroll_to_value (&fixture, get_end (&fixture) - 200);
++  press_key (&fixture, "End");
++  assert_scrolled_to (&fixture, get_end (&fixture));
++
++  press_key (&fixture, "Home");
++  assert_scrolled_to (&fixture, 0);
++  scroll_to_value (&fixture, 200);
++  press_key (&fixture, "Home");
++  assert_scrolled_to (&fixture, 0);
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
+ static void
+ test_select_range (gconstpointer type)
+ {
+@@ -1370,6 +1493,32 @@ test_header_keys (void)
+   gtk_window_destroy (GTK_WINDOW (fixture.window));
+ }
+ 
++/* The first item of a section has the focus position of its header */
++static void
++test_header_scrolled_away_keys (void)
++{
++  Fixture fixture;
++
++  open_sections (&fixture, GTK_LIST_TAB_ALL, "");
++  move_focus (&fixture, GTK_DIR_TAB_FORWARD);
++  assert_focus_header (&fixture, "0");
++
++  scroll_to_value (&fixture, 1000);
++  press_key (&fixture, "Home");
++  assert_focus_item (&fixture, "0");
++  assert_scrolled_to (&fixture, 0);
++
++  move_focus (&fixture, GTK_DIR_TAB_BACKWARD);
++  assert_focus_header (&fixture, "0");
++  scroll_to_value (&fixture, 1000);
++  press_key (&fixture, "Down");
++  assert_focus_item (&fixture, "0");
++  gtk_test_widget_wait_for_draw (fixture.window);
++  g_assert_true (is_focus_visible (&fixture));
++
++  gtk_window_destroy (GTK_WINDOW (fixture.window));
++}
++
+ static void
+ test_header_at_start (gconstpointer filled_later)
+ {
+@@ -1676,6 +1825,7 @@ add_tests (const char *name,
+     { "last-focused", test_last_focused },
+     { "scroll-to", test_scroll_to },
+     { "scrolled-away", test_scrolled_away },
++    { "scrolled-away/keys", test_scrolled_away_keys },
+     { "scroll-in-items-changed", test_scroll_in_items_changed },
+     { "use-in-items-changed", test_use_in_items_changed },
+     { "select-range", test_select_range },
+@@ -1687,6 +1837,7 @@ add_tests (const char *name,
+     { "keynav-failed", test_keynav_failed },
+     { "unfocusable/tab", test_unfocusable_tab },
+     { "unfocusable/keys", test_unfocusable_keys },
++    { "unfocusable/edges", test_unfocusable_edges },
+   };
+ 
+   for (guint i = 0; i < G_N_ELEMENTS (tests); i++)
+@@ -1712,6 +1863,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/gridview/focus/selected/arrow", GSIZE_TO_POINTER (GTK_TYPE_GRID_VIEW), test_selected_arrow);
+ 
+   g_test_add_func ("/listview/focus/unfocusable/out-of-view", test_unfocusable_out_of_view);
++  g_test_add_func ("/listview/focus/large-ends", test_large_ends);
+   g_test_add_func ("/listview/focus/tree-outline", test_tree_focus_outline);
+   g_test_add_func ("/gridview/focus/unfocusable/columns", test_unfocusable_columns);
+   g_test_add_func ("/gridview/focus/last-row", test_last_row);
+@@ -1722,6 +1874,7 @@ main (int argc, char *argv[])
+   g_test_add_func ("/listview/header/focus/tab-all", test_header_tab_all);
+   g_test_add_func ("/listview/header/focus/tab-item", test_header_tab_item);
+   g_test_add_func ("/listview/header/focus/keys", test_header_keys);
++  g_test_add_func ("/listview/header/focus/scrolled-away-keys", test_header_scrolled_away_keys);
+   g_test_add_data_func ("/listview/header/at-start", GINT_TO_POINTER (FALSE), test_header_at_start);
+   g_test_add_data_func ("/listview/header/at-start-filled-later", GINT_TO_POINTER (TRUE), test_header_at_start);
+ 

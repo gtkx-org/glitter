@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 07:30:56 +0100
+Subject: [PATCH] text, textbuffer: Forget the position of a paste without text
+
+A middle click pastes the primary selection at the pointer. When that
+selection had no text, GtkText remembered the position, and the next paste
+from the keyboard went there instead of to the cursor. GtkTextBuffer did
+the same when the selection was an empty text.
+
+Forget the position when there is nothing to paste.
+
+Tests included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4172
+Packet: gtk-paste-position-after-empty-paste
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gtk/gtktext.c b/gtk/gtktext.c
+index 3310039149965fb802f991130e629d2e7a5ff5e2..b33b7783a11343bae3f4aab6b9f7dc417eb87add 100644
+--- a/gtk/gtktext.c
++++ b/gtk/gtktext.c
+@@ -5592,6 +5592,7 @@ paste_received (GObject      *clipboard,
+   if (text == NULL)
+     {
+       gtk_widget_error_bell (GTK_WIDGET (self));
++      priv->insert_pos = -1;
+       g_object_unref (self);
+       return;
+     }
+diff --git a/gtk/gtktextbuffer.c b/gtk/gtktextbuffer.c
+index ba69823e4aee95acac9fdbf2f9682e1e3543f687..8d570a21eae66ab3e44b5ed8061aa2a6a0f787af 100644
+--- a/gtk/gtktextbuffer.c
++++ b/gtk/gtktextbuffer.c
+@@ -3986,29 +3986,20 @@ gtk_text_buffer_paste_clipboard_finish (GObject      *source,
+   ClipboardRequest *request_data = data;
+   GtkTextBuffer *src_buffer;
+   GtkTextIter start, end;
+-  GtkTextMark *paste_point_override;
+   const GValue *value;
+ 
+   value = gdk_clipboard_read_value_finish (clipboard, result, NULL);
+-  if (value == NULL)
+-    {
+-      /* Clear paste point override from empty middle-click paste */
+-      paste_point_override = gtk_text_buffer_get_mark (request_data->buffer,
+-                                                       "gtk_paste_point_override");
+-      if (paste_point_override != NULL)
+-        gtk_text_buffer_delete_mark (request_data->buffer, paste_point_override);
+-
+-      free_clipboard_request (request_data);
+-      return;
+-    }
+-
+-  src_buffer = g_value_get_object (value);
++  src_buffer = value ? g_value_get_object (value) : NULL;
+ 
+-  if (gtk_text_buffer_get_selection_bounds (src_buffer, &start, &end))
++  if (src_buffer && gtk_text_buffer_get_selection_bounds (src_buffer, &start, &end))
+     paste_from_buffer (clipboard, request_data, src_buffer,
+                        &start, &end);
+   else
+-    free_clipboard_request (request_data);
++    {
++      /* Clear paste point override from empty middle-click paste */
++      get_paste_point (request_data->buffer, &start, TRUE);
++      free_clipboard_request (request_data);
++    }
+ }
+ 
+ typedef struct
+diff --git a/testsuite/gtk/gestures.c b/testsuite/gtk/gestures.c
+index 67e2ffe7aa60c7dcba2b756fa41415a59dd0f9ec..bab64f355a5baec883bdc40fbb5f9b2c73c0562c 100644
+--- a/testsuite/gtk/gestures.c
++++ b/testsuite/gtk/gestures.c
+@@ -2806,6 +2806,41 @@ test_touch_calendar (void)
+   gtk_window_destroy (GTK_WINDOW (window));
+ }
+ 
++static void
++test_middle_click_without_text (void)
++{
++  GtkWidget *window, *text;
++  GdkClipboard *primary;
++  double x, y;
++
++  window = gtk_window_new ();
++  text = gtk_text_new ();
++  gtk_editable_set_text (GTK_EDITABLE (text), "abc");
++  gtk_window_set_child (GTK_WINDOW (window), text);
++  show_toplevel (GTK_WINDOW (window));
++  gtk_test_widget_wait_for_draw (window);
++
++  primary = gtk_widget_get_primary_clipboard (text);
++  gdk_clipboard_set_content (primary, NULL);
++
++  widget_to_surface_coords (text, 0, 5, &x, &y);
++  point_update (&mouse_state, window, x, y);
++  point_press (&mouse_state, window, GDK_BUTTON_MIDDLE);
++  point_release (&mouse_state, GDK_BUTTON_MIDDLE);
++  while (g_main_context_iteration (NULL, FALSE));
++  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (text)), ==, "abc");
++
++  /* The next paste goes to the cursor */
++  gtk_editable_set_position (GTK_EDITABLE (text), -1);
++  gdk_clipboard_set_text (gtk_widget_get_clipboard (text), "d");
++  g_signal_emit_by_name (text, "paste-clipboard");
++  while (strlen (gtk_editable_get_text (GTK_EDITABLE (text))) == 3)
++    g_main_context_iteration (NULL, TRUE);
++  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (text)), ==, "abcd");
++
++  gtk_window_destroy (GTK_WINDOW (window));
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -2848,6 +2883,7 @@ main (int argc, char *argv[])
+   g_test_add_data_func ("/gestures/stylus/mouse/secondary", GUINT_TO_POINTER (GDK_BUTTON_SECONDARY), test_stylus_mouse);
+   g_test_add_data_func ("/gestures/stylus/second-touch/lifts-first", GINT_TO_POINTER (TRUE), test_stylus_second_touch);
+   g_test_add_data_func ("/gestures/stylus/second-touch/lifts-last", GINT_TO_POINTER (FALSE), test_stylus_second_touch);
++  g_test_add_func ("/gestures/click/middle-click-without-text", test_middle_click_without_text);
+ #if 0
+   g_test_add_func ("/gestures/grabs/gestures-outside-grab", test_gestures_outside_grab);
+   g_test_add_func ("/gestures/grabs/gestures-inside-grab", test_gestures_inside_grab);
+diff --git a/testsuite/gtk/textbuffer.c b/testsuite/gtk/textbuffer.c
+index 1c42b52e669dcefdc2476e4abf4889bdb57001cd..f451ec60668d8b9b12c1ce70eea81c29cf8fa67f 100644
+--- a/testsuite/gtk/textbuffer.c
++++ b/testsuite/gtk/textbuffer.c
+@@ -1486,6 +1486,15 @@ test_paste_without_text (gconstpointer data)
+   while (!done)
+     g_main_context_iteration (NULL, TRUE);
+ 
++  check_buffer_contents (buffer, "abc");
++
++  /* The next paste goes to the cursor again */
++  gdk_clipboard_set_text (clipboard, "d");
++  gtk_text_buffer_paste_clipboard (buffer, clipboard, NULL, TRUE);
++  wait_for_changed (buffer);
++  check_buffer_contents (buffer, "abcd");
++
++  while (g_main_context_iteration (NULL, FALSE));
+   g_assert_finalize_object (buffer);
+ }
+ 
