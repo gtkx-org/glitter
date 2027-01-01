@@ -72,10 +72,10 @@ index edde6b04ece23485ccea9788cafc4d3001d3cdec..ef796bad7f2dcc8e78308b095e99ae5e
  
  /*<private>
 diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
-index c389638a94afd51a50117a6e9b5330b95adfc0a1..e1176446883407671d18f864481bf50e700b50e5 100644
+index bd633558f2ce3482ed469a68ac2196e617aaab4d..09bed9228b713360bc755bc7ae162ad5cd09834b 100644
 --- a/gtk/gtklistitemmanager.c
 +++ b/gtk/gtklistitemmanager.c
-@@ -1926,36 +1926,34 @@ gtk_list_item_manager_model_selection_changed_cb (GListModel         *model,
+@@ -1883,36 +1883,34 @@ gtk_list_item_manager_model_selection_changed_cb (GListModel         *model,
                                                    guint               n_items,
                                                    GtkListItemManager *self)
  {

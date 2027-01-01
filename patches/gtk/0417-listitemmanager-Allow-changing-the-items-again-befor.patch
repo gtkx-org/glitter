@@ -18,10 +18,10 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
-index b580a9c8ba57fd24054a2d976f961def49514b1b..56794c0a9bd19e990250234fc4df346c9e176c5e 100644
+index 0383101d98e724547e49f5c43817501aefde2356..d621de63bca276b7cbba494ec8604d3078bb302f 100644
 --- a/gtk/gtklistitemmanager.c
 +++ b/gtk/gtklistitemmanager.c
-@@ -1736,7 +1736,19 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+@@ -1685,7 +1685,19 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
    GtkWidget *focus_child;
    GArray *moves;
    GSList *l;
@@ -42,7 +42,7 @@ index b580a9c8ba57fd24054a2d976f961def49514b1b..56794c0a9bd19e990250234fc4df346c
  
    moves = g_array_new (FALSE, FALSE, sizeof (GtkListItemMove));
  
-@@ -1745,7 +1757,6 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+@@ -1694,7 +1706,6 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
      g_object_ref (focus_child);
  
    gtk_list_item_change_init (&change);
@@ -50,7 +50,7 @@ index b580a9c8ba57fd24054a2d976f961def49514b1b..56794c0a9bd19e990250234fc4df346c
  
    gtk_list_item_manager_remove_items (self, &change, position, removed);
    gtk_list_item_manager_add_items (self, &change, position, added);
-@@ -1943,11 +1954,22 @@ gtk_list_item_manager_model_sections_changed_cb (GListModel         *model,
+@@ -1900,11 +1911,22 @@ gtk_list_item_manager_model_sections_changed_cb (GListModel         *model,
  {
    GtkListItemChange change;
    GtkListTile *tile, *header;

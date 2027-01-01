@@ -19,10 +19,10 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
-index e1176446883407671d18f864481bf50e700b50e5..1d765d8120ba2b0b544a7e844d3f68418d96cf15 100644
+index 09bed9228b713360bc755bc7ae162ad5cd09834b..64636f3286cf5a45205eb88eadeec4ba9c562090 100644
 --- a/gtk/gtklistitemmanager.c
 +++ b/gtk/gtklistitemmanager.c
-@@ -1383,6 +1383,79 @@ gtk_list_item_manager_is_outdated (GtkListItemManager *self)
+@@ -1332,6 +1332,79 @@ gtk_list_item_manager_is_outdated (GtkListItemManager *self)
           gtk_list_item_manager_get_n_items (self) != g_list_model_get_n_items (G_LIST_MODEL (self->model));
  }
  
@@ -102,7 +102,7 @@ index e1176446883407671d18f864481bf50e700b50e5..1d765d8120ba2b0b544a7e844d3f6841
  /* Gives the header of the section that has the item at position its new range */
  static void
  gtk_list_item_manager_update_header (GtkListItemManager *self,
-@@ -1415,6 +1488,9 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+@@ -1364,6 +1437,9 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
    position = 0;
    has_sections = gtk_list_item_manager_has_sections (self);
  
@@ -112,7 +112,7 @@ index e1176446883407671d18f864481bf50e700b50e5..1d765d8120ba2b0b544a7e844d3f6841
    gtk_list_item_manager_release_items (self, change);
  
    while (position < n_items)
-@@ -2073,7 +2149,6 @@ gtk_list_item_manager_set_has_sections (GtkListItemManager *self,
+@@ -2030,7 +2106,6 @@ gtk_list_item_manager_set_has_sections (GtkListItemManager *self,
                                          gboolean            has_sections)
  {
    GtkListItemChange change;
@@ -120,7 +120,7 @@ index e1176446883407671d18f864481bf50e700b50e5..1d765d8120ba2b0b544a7e844d3f6841
    gboolean had_sections;
  
    if (self->has_sections == has_sections)
-@@ -2086,43 +2161,7 @@ gtk_list_item_manager_set_has_sections (GtkListItemManager *self,
+@@ -2043,43 +2118,7 @@ gtk_list_item_manager_set_has_sections (GtkListItemManager *self,
    gtk_list_item_change_init (&change);
  
    if (had_sections && !gtk_list_item_manager_has_sections (self))

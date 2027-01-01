@@ -68,7 +68,7 @@ index 7734e35babab0bc861b3d6b02d4812b8c461e814..5fb0a449f9cd631d0c546258bcf6f7a6
        g_signal_connect_swapped (model, "items-changed", G_CALLBACK (gtk_list_base_model_items_changed_cb), self);
        g_signal_connect_swapped (model, "selection-changed", G_CALLBACK (gtk_list_base_model_selection_changed_cb), self);
 diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
-index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f070a78c6e8 100644
+index d621de63bca276b7cbba494ec8604d3078bb302f..e5910bea34b4c6c6c2062b5f25aca3097695a8aa 100644
 --- a/gtk/gtklistitemmanager.c
 +++ b/gtk/gtklistitemmanager.c
 @@ -40,6 +40,10 @@ struct _GtkListItemManager
@@ -82,7 +82,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
    GtkListTile * (* split_func) (GtkWidget *, GtkListTile *, guint);
    GtkListItemBase * (* create_widget) (GtkWidget *);
    void (* prepare_section) (GtkWidget *, GtkListTile *, guint);
-@@ -1342,7 +1346,8 @@ gtk_list_tile_find_widget_before (GtkListTile *tile)
+@@ -1291,7 +1295,8 @@ gtk_list_tile_find_widget_before (GtkListTile *tile)
         other;
         other = gtk_rb_tree_node_get_previous (other))
       {
@@ -92,7 +92,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
           return other->widget;
       }
  
-@@ -1456,10 +1461,30 @@ gtk_list_item_manager_clear_sections (GtkListItemManager *self,
+@@ -1405,10 +1410,30 @@ gtk_list_item_manager_clear_sections (GtkListItemManager *self,
      }
  }
  
@@ -124,7 +124,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
                                       guint               position)
  {
    guint start, end;
-@@ -1467,22 +1492,138 @@ gtk_list_item_manager_update_header (GtkListItemManager *self,
+@@ -1416,22 +1441,138 @@ gtk_list_item_manager_update_header (GtkListItemManager *self,
  
    gtk_section_model_get_section (GTK_SECTION_MODEL (self->model), position, &start, &end);
    item = g_list_model_get_item (G_LIST_MODEL (self->model), start);
@@ -271,7 +271,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
  
    n_items = g_list_model_get_n_items (G_LIST_MODEL (self->model));
    position = 0;
-@@ -1512,7 +1653,6 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+@@ -1461,7 +1602,6 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
            if (header->type == GTK_LIST_TILE_UNMATCHED_HEADER)
              {
                guint start, end;
@@ -279,7 +279,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
  
                gtk_section_model_get_section (GTK_SECTION_MODEL (self->model), position, &start, &end);
                header = gtk_list_item_manager_insert_section (self,
-@@ -1520,30 +1660,15 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+@@ -1469,30 +1609,15 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
                                                               GTK_LIST_TILE_UNMATCHED_FOOTER,
                                                               GTK_LIST_TILE_HEADER);
                g_assert (header != NULL && header->widget == NULL);
@@ -313,7 +313,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
  
        for (i = 0; i < query_n_items;)
          {
-@@ -1555,42 +1680,8 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+@@ -1504,42 +1629,8 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
                if (tile->n_items > 1)
                  gtk_list_item_manager_ensure_split (self, tile, 1);
  
@@ -358,7 +358,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
                i++;
                break;
  
-@@ -1598,34 +1689,23 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+@@ -1547,34 +1638,23 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
                if (has_sections)
                  {
                    guint start, end;
@@ -397,7 +397,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
                break;
  
              case GTK_LIST_TILE_FOOTER:
-@@ -1642,11 +1722,32 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
+@@ -1591,11 +1671,32 @@ gtk_list_item_manager_ensure_items (GtkListItemManager *self,
  
        position += query_n_items;
      }
@@ -430,7 +430,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
    guint old_position;
    guint new_position;
  } GtkListItemMove;
-@@ -1736,7 +1837,12 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+@@ -1685,7 +1786,12 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
    GtkWidget *focus_child;
    GArray *moves;
    GSList *l;
@@ -444,7 +444,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
  
    n_items = g_list_model_get_n_items (G_LIST_MODEL (self->model));
    n_tile_items = gtk_list_item_manager_get_n_items (self);
-@@ -1779,11 +1885,11 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+@@ -1728,11 +1834,11 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
      {
        GtkListTile *tile, *new_tile;
        GtkWidget *insert_after;
@@ -458,7 +458,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
             new_tile = gtk_rb_tree_node_get_previous (new_tile))
          { }
        if (new_tile)
-@@ -1824,19 +1930,9 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+@@ -1773,19 +1879,9 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
            else
              tile = gtk_list_item_manager_ensure_split (self, tile, 1);
  
@@ -479,7 +479,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
            gtk_widget_insert_after (new_tile->widget, self->widget, insert_after);
            insert_after = new_tile->widget;
          }
-@@ -1881,10 +1977,14 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+@@ -1838,10 +1934,14 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
              }
            else
              {
@@ -498,7 +498,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
              }
          }
        else
-@@ -1893,13 +1993,30 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+@@ -1850,13 +1950,30 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
          }
      }
  
@@ -532,7 +532,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
      {
        GtkListItemTracker *tracker = l->data;
        GtkListTile *tile;
-@@ -1925,6 +2042,8 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
+@@ -1882,6 +1999,8 @@ gtk_list_item_manager_model_items_changed_cb (GListModel         *model,
    g_clear_object (&focus_child);
  
    gtk_widget_queue_resize (self->widget);
@@ -541,7 +541,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
  }
  
  static void
-@@ -1970,6 +2089,11 @@ gtk_list_item_manager_model_sections_changed_cb (GListModel         *model,
+@@ -1927,6 +2046,11 @@ gtk_list_item_manager_model_sections_changed_cb (GListModel         *model,
    if (n_items == 0)
      return;
  
@@ -553,7 +553,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
    gtk_list_item_change_init (&change);
  
    tile = gtk_list_item_manager_get_nth (self, position, &offset);
-@@ -2016,6 +2140,8 @@ gtk_list_item_manager_model_sections_changed_cb (GListModel         *model,
+@@ -1973,6 +2097,8 @@ gtk_list_item_manager_model_sections_changed_cb (GListModel         *model,
    gtk_list_item_change_finish (&change);
  
    gtk_widget_queue_resize (GTK_WIDGET (self->widget));
@@ -562,7 +562,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
  }
  
  static void
-@@ -2027,6 +2153,8 @@ gtk_list_item_manager_model_selection_changed_cb (GListModel         *model,
+@@ -1984,6 +2110,8 @@ gtk_list_item_manager_model_selection_changed_cb (GListModel         *model,
    guint end = position + n_items;
  
    g_object_ref (self);
@@ -571,7 +571,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
  
    /* An item can have a handler that changes the list, so find each tile again.
     * The selection can also change before we have seen the items change. An item
-@@ -2063,9 +2191,11 @@ gtk_list_item_manager_clear_model (GtkListItemManager *self)
+@@ -2020,9 +2148,11 @@ gtk_list_item_manager_clear_model (GtkListItemManager *self)
    if (self->model == NULL)
      return;
  
@@ -584,7 +584,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
    for (l = self->trackers; l; l = l->next)
      {
        gtk_list_item_tracker_unset_position (self, l->data);
-@@ -2088,6 +2218,9 @@ gtk_list_item_manager_clear_model (GtkListItemManager *self)
+@@ -2045,6 +2175,9 @@ gtk_list_item_manager_clear_model (GtkListItemManager *self)
    gtk_list_item_manager_gc_tiles (self);
  
    g_assert (gtk_rb_tree_get_root (self->items) == NULL);
@@ -594,7 +594,7 @@ index 56794c0a9bd19e990250234fc4df346c9e176c5e..19f69417abb3f3d4936b834afafd6f07
  }
  
  static void
-@@ -2261,7 +2394,11 @@ gtk_list_item_tracker_set_position (GtkListItemManager *self,
+@@ -2218,7 +2351,11 @@ gtk_list_item_tracker_set_position (GtkListItemManager *self,
    gtk_list_item_manager_ensure_items (self, &change, G_MAXUINT);
    gtk_list_item_change_finish (&change);
  
