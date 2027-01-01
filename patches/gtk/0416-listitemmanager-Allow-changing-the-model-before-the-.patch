@@ -16,10 +16,10 @@ Forwarded: no
 Applied-Upstream: no
 
 diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
-index 1d765d8120ba2b0b544a7e844d3f68418d96cf15..b580a9c8ba57fd24054a2d976f961def49514b1b 100644
+index 64636f3286cf5a45205eb88eadeec4ba9c562090..0383101d98e724547e49f5c43817501aefde2356 100644
 --- a/gtk/gtklistitemmanager.c
 +++ b/gtk/gtklistitemmanager.c
-@@ -2042,7 +2042,7 @@ gtk_list_item_manager_clear_model (GtkListItemManager *self)
+@@ -1999,7 +1999,7 @@ gtk_list_item_manager_clear_model (GtkListItemManager *self)
      return;
  
    gtk_list_item_change_init (&change);
