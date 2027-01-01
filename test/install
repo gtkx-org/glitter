@@ -1,6 +1,6 @@
 #!/bin/bash
 # install <folder> [distribution]...: install the deb or rpm of a folder on each distribution, start its
-# application and check that it shows a window and uses Glitter's GTK and libadwaita. The logs are in <folder>/logs.
+# application and check that it shows a window and uses Glitter's GTK, libadwaita and cairo. The logs are in <folder>/logs.
 set -euo pipefail
 folder=$(realpath "$1")
 shift
