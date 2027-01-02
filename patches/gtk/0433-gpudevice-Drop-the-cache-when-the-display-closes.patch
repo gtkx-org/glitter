@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugenio Depalo <eugeniodepalo@gmail.com>
+Date: Fri, 1 Jan 2027 18:04:19 +0100
+Subject: [PATCH] gpudevice: Drop the cache when the display closes
+
+The cache of a GPU device holds a reference to the device, and the
+device to the display. After the display closed, the timer that collects
+the cache went on, without the GL context and the Vulkan device of the
+display. It then used the context of another display, or ended the
+process in libepoxy or the Vulkan loader.
+
+Drop the cache when the display closes, after the handlers in which
+windows unrealize their renderers. The device goes away with its last
+renderer.
+
+Test included.
+
+Bug-GTKX: https://github.com/gtkx-org/gtkx/issues/4263
+Packet: gsk-display-close-cache
+Forwarded: no
+Applied-Upstream: no
+
+diff --git a/gsk/gpu/gskgpudevice.c b/gsk/gpu/gskgpudevice.c
+index f108c590b49a5855a656f0ffef2c833bf5492831..51ea34c330934e8452b29c36b5da0aeba9ce483a 100644
+--- a/gsk/gpu/gskgpudevice.c
++++ b/gsk/gpu/gskgpudevice.c
+@@ -121,6 +121,24 @@ gsk_gpu_device_queue_gc (GskGpuDevice *self)
+     priv->cache_gc_source = g_timeout_add_seconds (priv->cache_timeout, cache_gc_cb, self);
+ }
+ 
++/* The cache keeps the device alive, and its GC needs the GL context or
++ * the Vulkan device that the display is about to release */
++static void
++display_closed_cb (GdkDisplay   *display,
++                   gboolean      is_error,
++                   GskGpuDevice *self)
++{
++  GskGpuDevicePrivate *priv = gsk_gpu_device_get_instance_private (self);
++
++  g_clear_handle_id (&priv->cache_gc_source, g_source_remove);
++
++  if (priv->cache == NULL)
++    return;
++
++  gsk_gpu_device_make_current (self);
++  g_clear_object (&priv->cache);
++}
++
+ static void
+ gsk_gpu_device_dispose (GObject *object)
+ {
+@@ -174,6 +192,10 @@ gsk_gpu_device_setup (GskGpuDevice *self,
+   const char *str;
+ 
+   priv->display = g_object_ref (display);
++  /* Windows unrealize their renderers when the display closes */
++  g_signal_connect_object (display, "closed",
++                           G_CALLBACK (display_closed_cb), self,
++                           G_CONNECT_AFTER);
+   priv->max_image_size = max_image_size;
+   priv->tile_size = tile_size;
+   priv->cache_timeout = CACHE_TIMEOUT;
+diff --git a/testsuite/gsk/misc.c b/testsuite/gsk/misc.c
+index d14700435092226bec2c1a09d988a0aaf69ed465..b1431d0b48061df244a79534db7c1b33c08cd5e1 100644
+--- a/testsuite/gsk/misc.c
++++ b/testsuite/gsk/misc.c
+@@ -929,6 +929,64 @@ test_gl_stroke_masks (void)
+   g_object_unref (renderer);
+ }
+ 
++/* The cache of the renderers doesn't outlive their display */
++static void
++test_display_close (GskRenderer *renderer,
++                    const char  *device_key)
++{
++  GdkDisplay *display;
++  gpointer device;
++  GError *error = NULL;
++
++  display = gdk_display_open (NULL);
++
++  if (!gsk_renderer_realize_for_display (renderer, display, &error))
++    {
++      g_test_skip_printf ("%s not available: %s", G_OBJECT_TYPE_NAME (renderer), error->message);
++      g_clear_error (&error);
++      gdk_display_close (display);
++      return;
++    }
++
++  draw_new_strokes (renderer);
++
++  device = g_object_get_data (G_OBJECT (display), device_key);
++  g_assert_nonnull (device);
++  g_object_add_weak_pointer (G_OBJECT (device), &device);
++
++  gsk_renderer_unrealize (renderer);
++  gdk_display_close (display);
++  g_assert_null (device);
++}
++
++static void
++test_gl_display_close (void)
++{
++#ifdef GDK_RENDERING_GL
++  GskRenderer *renderer;
++
++  renderer = gsk_gl_renderer_new ();
++  test_display_close (renderer, "-gsk-gl-device");
++  g_clear_object (&renderer);
++#else
++  g_test_skip ("no GL support");
++#endif
++}
++
++static void
++test_vulkan_display_close (void)
++{
++#ifdef GDK_RENDERING_VULKAN
++  GskRenderer *renderer;
++
++  renderer = gsk_vulkan_renderer_new ();
++  test_display_close (renderer, "-gsk-vulkan-device");
++  g_clear_object (&renderer);
++#else
++  g_test_skip ("no Vulkan support");
++#endif
++}
++
+ static void
+ test_vulkan_renderer (void)
+ {
+@@ -1051,6 +1109,8 @@ main (int argc, char *argv[])
+   g_test_add_func ("/renderer/cairo", test_cairo_renderer);
+   g_test_add_func ("/renderer/gl", test_gl_renderer);
+   g_test_add_func ("/renderer/vulkan", test_vulkan_renderer);
++  g_test_add_func ("/renderer/display-close/gl", test_gl_display_close);
++  g_test_add_func ("/renderer/display-close/vulkan", test_vulkan_display_close);
+   g_test_add_func ("/gradient/opaque", test_gradient_opaque);
+   g_test_add_func ("/rendernode/radial-gradient/opaque", test_radial_gradient_opaque);
+ 
